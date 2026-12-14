@@ -1,0 +1,357 @@
+import {
+  FormationKey,
+  Player,
+  PlayerRole,
+  Position,
+  TacticalMetrics,
+  TacticsConfig,
+} from '../types/game';
+
+export interface FormationSlot {
+  slotIndex: number;
+  label: string;
+  position: Position;
+  defaultRole: PlayerRole;
+  x: number; // 0 (own goal) to 100 (opponent goal)
+  y: number; // 0 (left touchline) to 100 (right touchline)
+}
+
+export const FORMATION_SLOTS: Record<FormationKey, FormationSlot[]> = {
+  '4-3-3': [
+    { slotIndex: 0, label: 'GOL', position: 'GOL', defaultRole: 'Goleiro Líbero', x: 7, y: 50 },
+    { slotIndex: 1, label: 'LE', position: 'LE', defaultRole: 'Lateral Ofensivo', x: 26, y: 15 },
+    { slotIndex: 2, label: 'ZAG', position: 'ZAG', defaultRole: 'Zagueiro Construtor', x: 22, y: 38 },
+    { slotIndex: 3, label: 'ZAG', position: 'ZAG', defaultRole: 'Zagueiro Rebatedor', x: 22, y: 62 },
+    { slotIndex: 4, label: 'LD', position: 'LD', defaultRole: 'Lateral Ofensivo', x: 26, y: 85 },
+    { slotIndex: 5, label: 'VOL', position: 'VOL', defaultRole: 'Volante Primeiro', x: 42, y: 50 },
+    { slotIndex: 6, label: 'MC', position: 'MC', defaultRole: 'Box-to-Box', x: 54, y: 31 },
+    { slotIndex: 7, label: 'MC', position: 'MC', defaultRole: 'Armador Avançado', x: 56, y: 69 },
+    { slotIndex: 8, label: 'PE', position: 'PE', defaultRole: 'Ponta Invertido', x: 76, y: 18 },
+    { slotIndex: 9, label: 'ATA', position: 'ATA', defaultRole: 'Centroavante Fixo', x: 83, y: 50 },
+    { slotIndex: 10, label: 'PD', position: 'PD', defaultRole: 'Ponta Invertido', x: 76, y: 82 },
+  ],
+  '4-2-3-1': [
+    { slotIndex: 0, label: 'GOL', position: 'GOL', defaultRole: 'Goleiro Líbero', x: 7, y: 50 },
+    { slotIndex: 1, label: 'LE', position: 'LE', defaultRole: 'Lateral Ofensivo', x: 25, y: 15 },
+    { slotIndex: 2, label: 'ZAG', position: 'ZAG', defaultRole: 'Zagueiro Construtor', x: 21, y: 38 },
+    { slotIndex: 3, label: 'ZAG', position: 'ZAG', defaultRole: 'Zagueiro Rebatedor', x: 21, y: 62 },
+    { slotIndex: 4, label: 'LD', position: 'LD', defaultRole: 'Lateral Ofensivo', x: 25, y: 85 },
+    { slotIndex: 5, label: 'VOL', position: 'VOL', defaultRole: 'Volante Primeiro', x: 41, y: 36 },
+    { slotIndex: 6, label: 'VOL', position: 'VOL', defaultRole: 'Box-to-Box', x: 41, y: 64 },
+    { slotIndex: 7, label: 'PE', position: 'PE', defaultRole: 'Ponta Invertido', x: 65, y: 18 },
+    { slotIndex: 8, label: 'MEI', position: 'MEI', defaultRole: 'Armador Avançado', x: 64, y: 50 },
+    { slotIndex: 9, label: 'PD', position: 'PD', defaultRole: 'Extremo Clássico', x: 65, y: 82 },
+    { slotIndex: 10, label: 'ATA', position: 'ATA', defaultRole: 'Centroavante Fixo', x: 84, y: 50 },
+  ],
+  '3-5-2': [
+    { slotIndex: 0, label: 'GOL', position: 'GOL', defaultRole: 'Goleiro Líbero', x: 7, y: 50 },
+    { slotIndex: 1, label: 'ZAG', position: 'ZAG', defaultRole: 'Zagueiro Construtor', x: 22, y: 26 },
+    { slotIndex: 2, label: 'ZAG', position: 'ZAG', defaultRole: 'Zagueiro Rebatedor', x: 20, y: 50 },
+    { slotIndex: 3, label: 'ZAG', position: 'ZAG', defaultRole: 'Zagueiro Construtor', x: 22, y: 74 },
+    { slotIndex: 4, label: 'LE', position: 'LE', defaultRole: 'Lateral Ofensivo', x: 47, y: 12 },
+    { slotIndex: 5, label: 'VOL', position: 'VOL', defaultRole: 'Volante Primeiro', x: 42, y: 38 },
+    { slotIndex: 6, label: 'MC', position: 'MC', defaultRole: 'Box-to-Box', x: 48, y: 62 },
+    { slotIndex: 7, label: 'MEI', position: 'MEI', defaultRole: 'Armador Avançado', x: 62, y: 50 },
+    { slotIndex: 8, label: 'LD', position: 'LD', defaultRole: 'Lateral Ofensivo', x: 47, y: 88 },
+    { slotIndex: 9, label: 'ATA', position: 'ATA', defaultRole: 'Falso 9', x: 80, y: 37 },
+    { slotIndex: 10, label: 'ATA', position: 'ATA', defaultRole: 'Centroavante Fixo', x: 82, y: 63 },
+  ],
+  '4-4-2': [
+    { slotIndex: 0, label: 'GOL', position: 'GOL', defaultRole: 'Goleiro Líbero', x: 7, y: 50 },
+    { slotIndex: 1, label: 'LE', position: 'LE', defaultRole: 'Lateral Ofensivo', x: 25, y: 15 },
+    { slotIndex: 2, label: 'ZAG', position: 'ZAG', defaultRole: 'Zagueiro Rebatedor', x: 21, y: 38 },
+    { slotIndex: 3, label: 'ZAG', position: 'ZAG', defaultRole: 'Zagueiro Construtor', x: 21, y: 62 },
+    { slotIndex: 4, label: 'LD', position: 'LD', defaultRole: 'Lateral Ofensivo', x: 25, y: 85 },
+    { slotIndex: 5, label: 'PE', position: 'PE', defaultRole: 'Extremo Clássico', x: 52, y: 15 },
+    { slotIndex: 6, label: 'MC', position: 'MC', defaultRole: 'Volante Primeiro', x: 46, y: 39 },
+    { slotIndex: 7, label: 'MC', position: 'MC', defaultRole: 'Box-to-Box', x: 46, y: 61 },
+    { slotIndex: 8, label: 'PD', position: 'PD', defaultRole: 'Extremo Clássico', x: 52, y: 85 },
+    { slotIndex: 9, label: 'ATA', position: 'ATA', defaultRole: 'Falso 9', x: 79, y: 38 },
+    { slotIndex: 10, label: 'ATA', position: 'ATA', defaultRole: 'Centroavante Fixo', x: 82, y: 62 },
+  ],
+  '5-3-2': [
+    { slotIndex: 0, label: 'GOL', position: 'GOL', defaultRole: 'Goleiro Líbero', x: 7, y: 50 },
+    { slotIndex: 1, label: 'LE', position: 'LE', defaultRole: 'Lateral Ofensivo', x: 32, y: 12 },
+    { slotIndex: 2, label: 'ZAG', position: 'ZAG', defaultRole: 'Zagueiro Rebatedor', x: 20, y: 30 },
+    { slotIndex: 3, label: 'ZAG', position: 'ZAG', defaultRole: 'Zagueiro Construtor', x: 18, y: 50 },
+    { slotIndex: 4, label: 'ZAG', position: 'ZAG', defaultRole: 'Zagueiro Rebatedor', x: 20, y: 70 },
+    { slotIndex: 5, label: 'LD', position: 'LD', defaultRole: 'Lateral Ofensivo', x: 32, y: 88 },
+    { slotIndex: 6, label: 'VOL', position: 'VOL', defaultRole: 'Volante Primeiro', x: 45, y: 50 },
+    { slotIndex: 7, label: 'MC', position: 'MC', defaultRole: 'Box-to-Box', x: 55, y: 30 },
+    { slotIndex: 8, label: 'MC', position: 'MC', defaultRole: 'Armador Avançado', x: 55, y: 70 },
+    { slotIndex: 9, label: 'ATA', position: 'ATA', defaultRole: 'Falso 9', x: 80, y: 38 },
+    { slotIndex: 10, label: 'ATA', position: 'ATA', defaultRole: 'Centroavante Fixo', x: 82, y: 62 },
+  ],
+  '4-1-4-1': [
+    { slotIndex: 0, label: 'GOL', position: 'GOL', defaultRole: 'Goleiro Líbero', x: 7, y: 50 },
+    { slotIndex: 1, label: 'LE', position: 'LE', defaultRole: 'Lateral Ofensivo', x: 25, y: 15 },
+    { slotIndex: 2, label: 'ZAG', position: 'ZAG', defaultRole: 'Zagueiro Construtor', x: 21, y: 38 },
+    { slotIndex: 3, label: 'ZAG', position: 'ZAG', defaultRole: 'Zagueiro Rebatedor', x: 21, y: 62 },
+    { slotIndex: 4, label: 'LD', position: 'LD', defaultRole: 'Lateral Ofensivo', x: 25, y: 85 },
+    { slotIndex: 5, label: 'VOL', position: 'VOL', defaultRole: 'Volante Primeiro', x: 39, y: 50 },
+    { slotIndex: 6, label: 'PE', position: 'PE', defaultRole: 'Extremo Clássico', x: 61, y: 15 },
+    { slotIndex: 7, label: 'MC', position: 'MC', defaultRole: 'Box-to-Box', x: 56, y: 38 },
+    { slotIndex: 8, label: 'MEI', position: 'MEI', defaultRole: 'Armador Avançado', x: 58, y: 62 },
+    { slotIndex: 9, label: 'PD', position: 'PD', defaultRole: 'Ponta Invertido', x: 61, y: 85 },
+    { slotIndex: 10, label: 'ATA', position: 'ATA', defaultRole: 'Centroavante Fixo', x: 83, y: 50 },
+  ],
+};
+
+const POSITION_COMPATIBILITY: Record<Position, Position[]> = {
+  GOL: ['GOL'],
+  ZAG: ['ZAG', 'VOL', 'LD', 'LE'],
+  LD: ['LD', 'LE', 'ZAG', 'PD'],
+  LE: ['LE', 'LD', 'ZAG', 'PE'],
+  VOL: ['VOL', 'MC', 'ZAG', 'MEI'],
+  MC: ['MC', 'VOL', 'MEI'],
+  MEI: ['MEI', 'MC', 'PD', 'PE', 'ATA'],
+  PD: ['PD', 'PE', 'MEI', 'ATA', 'LD'],
+  PE: ['PE', 'PD', 'MEI', 'ATA', 'LE'],
+  ATA: ['ATA', 'PD', 'PE', 'MEI'],
+};
+
+export function getPositionFitFactor(playerPos: Position, slotPos: Position): number {
+  if (playerPos === slotPos) return 1.0;
+  const compat = POSITION_COMPATIBILITY[slotPos] || [];
+  const idx = compat.indexOf(playerPos);
+  if (idx === 1) return 0.92;
+  if (idx > 1) return 0.84;
+  if (slotPos === 'GOL' || playerPos === 'GOL') return 0.45;
+  return 0.72;
+}
+
+export function getAdjustedSlotCoordinates(
+  slot: FormationSlot,
+  tactics: TacticsConfig,
+): { x: number; y: number } {
+  let x = slot.x;
+  let y = slot.y;
+
+  if (slot.position !== 'GOL') {
+    const lineShift =
+      tactics.defensiveLine === 'alta' ? 7 : tactics.defensiveLine === 'baixa' ? -7 : 0;
+    const mentalityShift =
+      tactics.mentality === 'pressao_total'
+        ? 8
+        : tactics.mentality === 'ofensiva'
+          ? 4
+          : tactics.mentality === 'defensiva'
+            ? -6
+            : 0;
+
+    x = Math.max(14, Math.min(91, x + lineShift * 0.65 + mentalityShift * 0.75));
+
+    const widthScale =
+      tactics.width === 'larga' ? 1.15 : tactics.width === 'estreita' ? 0.84 : 1.0;
+    y = 50 + (y - 50) * widthScale;
+    y = Math.max(8, Math.min(92, y));
+  }
+
+  return { x, y };
+}
+
+export function autoPickBestLineup(
+  squadPlayers: Player[],
+  formation: FormationKey,
+): { starterIds: string[]; benchIds: string[] } {
+  const slots = FORMATION_SLOTS[formation];
+  const available = [...squadPlayers].sort((a, b) => b.overall - a.overall);
+  const used = new Set<string>();
+  const starterIds: string[] = new Array(11);
+
+  // First pass: exact position match
+  slots.forEach((slot, idx) => {
+    const match = available.find((p) => !used.has(p.id) && p.position === slot.position);
+    if (match) {
+      starterIds[idx] = match.id;
+      used.add(match.id);
+    }
+  });
+
+  // Second pass: best fit by compatibility
+  slots.forEach((slot, idx) => {
+    if (!starterIds[idx]) {
+      let bestPlayer: Player | null = null;
+      let bestScore = -1;
+      for (const p of available) {
+        if (used.has(p.id)) continue;
+        const score = p.overall * getPositionFitFactor(p.position, slot.position);
+        if (score > bestScore) {
+          bestScore = score;
+          bestPlayer = p;
+        }
+      }
+      if (bestPlayer) {
+        starterIds[idx] = bestPlayer.id;
+        used.add(bestPlayer.id);
+      }
+    }
+  });
+
+  const benchIds = available
+    .filter((p) => !used.has(p.id))
+    .slice(0, 7)
+    .map((p) => p.id);
+
+  return { starterIds, benchIds };
+}
+
+export function computeTacticalMetrics(
+  tactics: TacticsConfig,
+  playersMap: Record<string, Player>,
+): TacticalMetrics {
+  const slots = FORMATION_SLOTS[tactics.formation];
+  let atkSum = 0;
+  let atkCount = 0;
+  let midSum = 0;
+  let midCount = 0;
+  let defSum = 0;
+  let defCount = 0;
+  let fitSum = 0;
+  let paceSum = 0;
+
+  const coords: Array<{ x: number; y: number }> = [];
+
+  slots.forEach((slot, idx) => {
+    const pid = tactics.starterIds[idx];
+    const player = pid ? playersMap[pid] : undefined;
+    const adj = getAdjustedSlotCoordinates(slot, tactics);
+    coords.push(adj);
+
+    if (!player) return;
+
+    const fit = getPositionFitFactor(player.position, slot.position);
+    fitSum += fit * 100;
+    const moraleFactor = 0.92 + (player.morale / 100) * 0.1;
+    const fitnessFactor = 0.85 + (player.fitness / 100) * 0.15;
+    const effOvr = player.overall * fit * moraleFactor * fitnessFactor;
+    paceSum += player.attributes.pace;
+
+    if (slot.position === 'ATA' || slot.position === 'PD' || slot.position === 'PE' || slot.position === 'MEI') {
+      atkSum += effOvr * 0.65 + player.attributes.finishing * 0.2 + player.attributes.dribbling * 0.15;
+      atkCount++;
+    }
+    if (slot.position === 'VOL' || slot.position === 'MC' || slot.position === 'MEI') {
+      midSum += effOvr * 0.6 + player.attributes.passing * 0.25 + player.attributes.vision * 0.15;
+      midCount++;
+    }
+    if (slot.position === 'GOL' || slot.position === 'ZAG' || slot.position === 'LD' || slot.position === 'LE' || slot.position === 'VOL') {
+      const defAttr =
+        slot.position === 'GOL'
+          ? player.attributes.goalkeeping
+          : (player.attributes.tackling + player.attributes.marking) / 2;
+      defSum += effOvr * 0.65 + defAttr * 0.35;
+      defCount++;
+    }
+  });
+
+  const mentalityAtkMod =
+    tactics.mentality === 'pressao_total'
+      ? 9
+      : tactics.mentality === 'ofensiva'
+        ? 5
+        : tactics.mentality === 'defensiva'
+          ? -6
+          : 0;
+  const mentalityDefMod =
+    tactics.mentality === 'defensiva'
+      ? 7
+      : tactics.mentality === 'pressao_total'
+        ? -7
+        : tactics.mentality === 'ofensiva'
+          ? -3
+          : 0;
+
+  const passingMidMod =
+    tactics.passingStyle === 'curto' ? 5 : tactics.passingStyle === 'direto' ? -4 : 1;
+
+  const pressingIntensity = Math.min(
+    99,
+    Math.max(
+      35,
+      Math.round(
+        (tactics.pressing === 'gegenpress' ? 86 : tactics.pressing === 'padrao' ? 64 : 44) +
+          (tactics.defensiveLine === 'alta' ? 7 : tactics.defensiveLine === 'baixa' ? -8 : 0) +
+          (paceSum / 11 - 70) * 0.25,
+      ),
+    ),
+  );
+
+  // Compactness: inverse of average longitudinal spread between defense & attack
+  const outfieldX = coords.slice(1).map((c) => c.x);
+  const spreadX = Math.max(...outfieldX) - Math.min(...outfieldX);
+  const compactness = Math.min(98, Math.max(40, Math.round(115 - spreadX * 0.75)));
+
+  const widthSpread =
+    tactics.width === 'larga' ? 88 : tactics.width === 'estreita' ? 54 : 71;
+
+  const attackPower = Math.min(
+    99,
+    Math.max(40, Math.round((atkCount ? atkSum / atkCount : 68) + mentalityAtkMod)),
+  );
+  const midfieldControl = Math.min(
+    99,
+    Math.max(40, Math.round((midCount ? midSum / midCount : 68) + passingMidMod)),
+  );
+  const defenseSolidity = Math.min(
+    99,
+    Math.max(40, Math.round((defCount ? defSum / defCount : 68) + mentalityDefMod)),
+  );
+
+  const tacticalFit = Math.round(fitSum / 11);
+  const expectedPossession = Math.min(
+    72,
+    Math.max(
+      34,
+      Math.round(
+        48 +
+          (midfieldControl - 72) * 0.45 +
+          (tactics.passingStyle === 'curto' ? 6 : tactics.passingStyle === 'direto' ? -5 : 0) +
+          (tactics.pressing === 'gegenpress' ? 4 : -2),
+      ),
+    ),
+  );
+
+  const rawAtkZone =
+    26 +
+    (tactics.mentality === 'pressao_total' ? 10 : tactics.mentality === 'ofensiva' ? 6 : tactics.mentality === 'defensiva' ? -7 : 0) +
+    (tactics.defensiveLine === 'alta' ? 4 : -2);
+  const rawDefZone =
+    28 +
+    (tactics.mentality === 'defensiva' ? 10 : tactics.mentality === 'pressao_total' ? -6 : 0) +
+    (tactics.defensiveLine === 'baixa' ? 5 : -2);
+  const rawMidZone = 100 - rawAtkZone - rawDefZone;
+
+  const passingLinks: Array<{ fromSlot: number; toSlot: number; strength: number }> = [];
+  for (let i = 0; i < coords.length; i++) {
+    for (let j = i + 1; j < coords.length; j++) {
+      const dx = coords[i].x - coords[j].x;
+      const dy = coords[i].y - coords[j].y;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 32) {
+        const pA = playersMap[tactics.starterIds[i]];
+        const pB = playersMap[tactics.starterIds[j]];
+        const avgPass = pA && pB ? (pA.attributes.passing + pB.attributes.passing) / 2 : 72;
+        const strength = Math.min(100, Math.round((1 - dist / 38) * 65 + avgPass * 0.45));
+        passingLinks.push({ fromSlot: i, toSlot: j, strength });
+      }
+    }
+  }
+
+  return {
+    attackPower,
+    midfieldControl,
+    defenseSolidity,
+    pressingIntensity,
+    compactness,
+    widthSpread,
+    tacticalFit,
+    expectedPossession,
+    zoneControl: {
+      defensiveThird: Math.max(15, rawDefZone),
+      middleThird: Math.max(25, rawMidZone),
+      attackingThird: Math.max(15, rawAtkZone),
+    },
+    passingLinks: passingLinks.slice(0, 18),
+  };
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Tática Pro 3D",
+  "description": "Simulador de gerenciamento de futebol com motor de partidas 3D, táticas em tempo real, olheiros globais, finanças e estatísticas detalhadas.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

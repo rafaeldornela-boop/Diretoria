@@ -1,0 +1,907 @@
+import {
+  Club,
+  ClubEmployee,
+  ClubStaffCoach,
+  ExecutiveProposal,
+  GameState,
+  OwnerAsset,
+  OwnerProfile,
+  Player,
+  Position,
+  TownProjects,
+  TownState,
+} from '../types/game';
+import {
+  buildAttributesForPosition,
+  calculateMarketValue,
+  calculateWeeklyWage,
+  defaultRoleForPos,
+  emptySeasonStats,
+} from '../data/worldDatabase';
+import { autoPickBestLineup } from './tacticsEngine';
+import {
+  createCoachHiringNewsArticle,
+  createConversationNewsArticle,
+  createTownUpgradeNewsArticle,
+  createTransferNewsArticle,
+  prependNewsArticles,
+} from './newsEngine';
+
+export const TOWN_TIER_LABELS: Record<TownState['tier'], string> = {
+  1: 'Vila Local',
+  2: 'Cidade Pequena',
+  3: 'Polo Regional',
+  4: 'Grande Cidade',
+  5: 'Metrópole do Futebol',
+};
+
+export const TOWN_PROJECT_META: Array<{
+  key: keyof TownProjects;
+  name: string;
+  effect: string;
+  baseCost: number;
+}> = [
+  {
+    key: 'stadium',
+    name: 'Expansão do Estádio Municipal',
+    effect: 'Aumenta a capacidade das arquibancadas e a renda de bilheteria em jogos em casa.',
+    baseCost: 1_200_000,
+  },
+  {
+    key: 'commerce',
+    name: 'Polo Comercial & Patrocinadores',
+    effect: 'Aquece a economia da cidade, elevando a população e o patrocínio semanal do clube.',
+    baseCost: 900_000,
+  },
+  {
+    key: 'transport',
+    name: 'Mobilidade Urbana & Acesso',
+    effect: 'Melhora o fluxo de torcedores, ampliando a taxa de ocupação do estádio.',
+    baseCost: 750_000,
+  },
+  {
+    key: 'communityYouth',
+    name: 'Escolinhas Comunitárias da Cidade',
+    effect: 'Revela jovens promessas da própria cidade com maior potencial técnico.',
+    baseCost: 850_000,
+  },
+  {
+    key: 'healthPark',
+    name: 'Parque Esportivo & Saúde Pública',
+    effect: 'Aumenta a felicidade dos cidadãos e melhora a recuperação física do elenco.',
+    baseCost: 700_000,
+  },
+];
+
+export const INITIAL_OWNER_ASSETS: OwnerAsset[] = [
+  {
+    id: 'asset_apt',
+    name: 'Apartamento no Centro',
+    category: 'Imóvel',
+    cost: 650_000,
+    weeklyPassiveIncome: 4_500,
+    prestigeBonus: 2,
+    owned: false,
+  },
+  {
+    id: 'asset_car',
+    name: 'SUV Executivo Blindado',
+    category: 'Veículo',
+    cost: 420_000,
+    weeklyPassiveIncome: 0,
+    prestigeBonus: 3,
+    owned: false,
+  },
+  {
+    id: 'asset_bistro',
+    name: 'Churrascaria da Torcida',
+    category: 'Negócio',
+    cost: 1_400_000,
+    weeklyPassiveIncome: 18_000,
+    prestigeBonus: 5,
+    owned: false,
+  },
+  {
+    id: 'asset_farm',
+    name: 'Haras & Fazenda Regional',
+    category: 'Imóvel',
+    cost: 3_200_000,
+    weeklyPassiveIncome: 34_000,
+    prestigeBonus: 8,
+    owned: false,
+  },
+  {
+    id: 'asset_penthouse',
+    name: 'Cobertura Beira-Mar',
+    category: 'Imóvel',
+    cost: 6_800_000,
+    weeklyPassiveIncome: 55_000,
+    prestigeBonus: 14,
+    owned: false,
+  },
+];
+
+export const AVAILABLE_COACHES: ClubStaffCoach[] = [
+  {
+    name: 'Rafael Guanaes',
+    style: 'Posse & Base',
+    rating: 82,
+    preferredFormation: '4-2-3-1',
+    weeklyWage: 58_000,
+  },
+  {
+    name: 'Rogério Ceni',
+    style: 'Ofensivo',
+    rating: 84,
+    preferredFormation: '4-3-3',
+    weeklyWage: 85_000,
+  },
+  {
+    name: 'Filipe Luís',
+    style: 'Ofensivo',
+    rating: 86,
+    preferredFormation: '4-2-3-1',
+    weeklyWage: 110_000,
+  },
+  {
+    name: 'Léo Condé',
+    style: 'Equilibrado',
+    rating: 76,
+    preferredFormation: '4-4-2',
+    weeklyWage: 32_000,
+  },
+  {
+    name: 'Itamar Schülle',
+    style: 'Defesa Sólida',
+    rating: 72,
+    preferredFormation: '5-3-2',
+    weeklyWage: 18_000,
+  },
+];
+
+export function computeTownTier(projects: TownProjects): TownState['tier'] {
+  const avg =
+    (projects.stadium +
+      projects.commerce +
+      projects.transport +
+      projects.communityYouth +
+      projects.healthPark) /
+    5;
+  if (avg >= 4.4) return 5;
+  if (avg >= 3.5) return 4;
+  if (avg >= 2.6) return 3;
+  if (avg >= 1.7) return 2;
+  return 1;
+}
+
+export function createInitialClubStaff(isLowerTier: boolean): ClubEmployee[] {
+  return [
+    {
+      id: 'staff_director',
+      name: 'Paulo Bracks',
+      role: 'Diretor de Futebol',
+      rating: isLowerTier ? 72 : 82,
+      trust: 76,
+      weeklyWage: isLowerTier ? 14_000 : 45_000,
+      specialty: 'Olho Clínico no Mercado Nacional',
+    },
+    {
+      id: 'staff_cfo',
+      name: 'Marina Carvalho',
+      role: 'Diretor Financeiro',
+      rating: isLowerTier ? 74 : 84,
+      trust: 78,
+      weeklyWage: isLowerTier ? 12_000 : 38_000,
+      specialty: 'Equilíbrio Orçamentário & Sócios',
+    },
+    {
+      id: 'staff_fitness',
+      name: 'Dr. Rodrigo Alencar',
+      role: 'Preparador Físico',
+      rating: isLowerTier ? 71 : 83,
+      trust: 75,
+      weeklyWage: isLowerTier ? 10_000 : 32_000,
+      specialty: 'Fisiologia Esportiva & Prevenção',
+    },
+    {
+      id: 'staff_scout',
+      name: 'Sérgio Oliveira',
+      role: 'Chefe de Olheiros',
+      rating: isLowerTier ? 70 : 81,
+      trust: 74,
+      weeklyWage: isLowerTier ? 9_500 : 28_000,
+      specialty: 'Captação de Jovens & Base Regional',
+    },
+    {
+      id: 'staff_marketing',
+      name: 'Camila Nogueira',
+      role: 'Diretor de Marketing',
+      rating: isLowerTier ? 73 : 82,
+      trust: 77,
+      weeklyWage: isLowerTier ? 9_000 : 30_000,
+      specialty: 'Engajamento da Torcida & Patrocínios',
+    },
+  ];
+}
+
+export function createInitialTownAndOwner(
+  club: Club,
+  ownerName = 'Carlos Eduardo',
+): { town: TownState; owner: OwnerProfile } {
+  const isLowerTier = club.leagueId === 'br_d' || club.leagueId === 'br_c';
+  const baseLvl = club.isCustomHometown
+    ? 1
+    : club.leagueId === 'br_d'
+      ? 1
+      : club.leagueId === 'br_c'
+        ? 2
+        : club.leagueId === 'br_b'
+          ? 3
+          : 4;
+
+  const projects: TownProjects = {
+    stadium: baseLvl,
+    commerce: baseLvl,
+    transport: baseLvl,
+    communityYouth: baseLvl,
+    healthPark: baseLvl,
+  };
+
+  const basePop =
+    baseLvl === 1
+      ? 55_000
+      : baseLvl === 2
+        ? 240_000
+        : baseLvl === 3
+          ? 850_000
+          : 2_600_000;
+
+  const town: TownState = {
+    cityName: club.city || 'São Paulo',
+    stateCode: club.stateCode || 'BR',
+    tier: computeTownTier(projects),
+    population: basePop,
+    happiness: 68,
+    projects,
+    npcs: [
+      {
+        id: 'npc_mayor',
+        name: 'Prefeita Helena Duarte',
+        role: 'Prefeito(a)',
+        approval: 65,
+        perkSummary: 'Aprovação >= 75 concede 15% de desconto em obras na cidade.',
+      },
+      {
+        id: 'npc_fans',
+        name: 'Beto "Bandeirão"',
+        role: 'Líder da Torcida',
+        approval: 72,
+        perkSummary: 'Aprovação alta eleva a ocupação do estádio e o fator casa.',
+      },
+      {
+        id: 'npc_director',
+        name: 'Paulo Bracks',
+        role: 'Diretor de Futebol',
+        approval: 74,
+        perkSummary: 'Indica oportunidades de mercado e renovações na Mesa do Presidente.',
+      },
+      {
+        id: 'npc_tycoon',
+        name: 'Roberto Fonseca',
+        role: 'Empresário Local',
+        approval: 62,
+        perkSummary: 'Traz patrocínios regionais extras conforme a cidade evolui.',
+      },
+    ],
+  };
+
+  const defaultCoach: ClubStaffCoach = isLowerTier
+    ? {
+        name: 'Marcelo Cabo',
+        style: 'Equilibrado',
+        rating: club.leagueId === 'br_d' ? 68 : 73,
+        preferredFormation: club.tactics.formation,
+        weeklyWage: club.leagueId === 'br_d' ? 12_000 : 24_000,
+        trust: 76,
+      }
+    : {
+        name: 'Abel Mendes',
+        style: 'Ofensivo',
+        rating: club.reputation >= 82 ? 85 : 79,
+        preferredFormation: club.tactics.formation,
+        weeklyWage: club.reputation >= 82 ? 95_000 : 52_000,
+        trust: 78,
+      };
+
+  const staff = createInitialClubStaff(isLowerTier);
+
+  const owner: OwnerProfile = {
+    name: ownerName.trim() || 'Presidente',
+    age: 34,
+    generation: 1,
+    personalWealth: club.isCustomHometown ? 1_200_000 : 2_400_000,
+    weeklyDividend: isLowerTier ? 18_000 : 65_000,
+    married: true,
+    spouseName: 'Camila',
+    heirs: [
+      {
+        id: 'heir_1',
+        name: 'Lucas Filho',
+        age: 14,
+        ambition: 'Promessa da Base',
+        talent: 84,
+      },
+      {
+        id: 'heir_2',
+        name: 'Sofia',
+        age: 11,
+        ambition: 'Gestor do Clube',
+        talent: 88,
+      },
+    ],
+    assets: INITIAL_OWNER_ASSETS.map((a) => ({ ...a })),
+    delegateLineupToCoach: true,
+    coach: defaultCoach,
+    sportingDirector: {
+      name: staff[0].name,
+      rating: staff[0].rating,
+      specialty: staff[0].specialty,
+      weeklyWage: staff[0].weeklyWage,
+    },
+    staff,
+  };
+
+  return { town, owner };
+}
+
+export function getTownUpgradeCost(
+  key: keyof TownProjects,
+  currentLevel: number,
+  mayorApproval: number,
+): number {
+  const meta = TOWN_PROJECT_META.find((m) => m.key === key)!;
+  const discount = mayorApproval >= 75 ? 0.85 : 1.0;
+  return Math.round((meta.baseCost * currentLevel * currentLevel * discount) / 50_000) * 50_000;
+}
+
+export function upgradeTownProject(state: GameState, key: keyof TownProjects): GameState {
+  const club = state.clubs[state.userClubId];
+  const currentLvl = state.town.projects[key];
+  if (currentLvl >= 5) return state;
+
+  const mayor = state.town.npcs.find((n) => n.id === 'npc_mayor');
+  const cost = getTownUpgradeCost(key, currentLvl, mayor?.approval || 60);
+  if (club.balance < cost) return state;
+
+  const nextProjects: TownProjects = {
+    ...state.town.projects,
+    [key]: currentLvl + 1,
+  };
+  const nextTier = computeTownTier(nextProjects);
+  const popGain = key === 'commerce' ? 145_000 * currentLvl : 55_000 * currentLvl;
+
+  let nextStadiumCap = club.stadiumCapacity;
+  let nextSponsor = club.sponsorWeekly;
+  let nextYouthFacility = club.facilities.youth;
+
+  if (key === 'stadium') {
+    nextStadiumCap = Math.min(82_000, club.stadiumCapacity + (currentLvl <= 2 ? 7_500 : 12_000));
+  } else if (key === 'commerce') {
+    nextSponsor = Math.round(club.sponsorWeekly * 1.22);
+  } else if (key === 'communityYouth') {
+    nextYouthFacility = Math.min(5, club.facilities.youth + 1);
+  }
+
+  const meta = TOWN_PROJECT_META.find((m) => m.key === key)!;
+
+  return {
+    ...state,
+    clubs: {
+      ...state.clubs,
+      [club.id]: {
+        ...club,
+        balance: club.balance - cost,
+        stadiumCapacity: nextStadiumCap,
+        sponsorWeekly: nextSponsor,
+        reputation: Math.min(96, club.reputation + 1),
+        facilities: {
+          ...club.facilities,
+          youth: nextYouthFacility,
+        },
+      },
+    },
+    town: {
+      ...state.town,
+      tier: nextTier,
+      population: state.town.population + popGain,
+      happiness: Math.min(100, state.town.happiness + (key === 'healthPark' ? 8 : 4)),
+      projects: nextProjects,
+      npcs: state.town.npcs.map((n) => ({
+        ...n,
+        approval: Math.min(100, n.approval + (n.id === 'npc_mayor' || n.id === 'npc_fans' ? 6 : 3)),
+      })),
+    },
+    finances: [
+      {
+        id: `fin_town_${key}_${Date.now()}`,
+        round: state.currentRound,
+        season: state.season,
+        category: 'Cidade & Obras',
+        description: `${meta.name} (Nível ${currentLvl + 1}) em ${state.town.cityName}`,
+        amount: -cost,
+      },
+      ...state.finances,
+    ],
+    newsFeed: prependNewsArticles(state.newsFeed, [
+      createTownUpgradeNewsArticle(state, meta.name, currentLvl + 1, cost),
+    ]),
+  };
+}
+
+export function generateRoundProposals(state: GameState): ExecutiveProposal[] {
+  const club = state.clubs[state.userClubId];
+  const proposals: ExecutiveProposal[] = [];
+
+  // 1. Sporting Director recommends an affordable target player
+  const affordable = Object.values(state.players)
+    .filter(
+      (p) =>
+        p.clubId !== club.id &&
+        p.marketValue <= Math.max(club.transferBudget * 1.15, 1_500_000) &&
+        p.overall >= Math.max(60, club.reputation - 12),
+    )
+    .sort((a, b) => b.potential - a.potential);
+
+  const pickTarget = affordable[state.currentRound % Math.max(1, affordable.length)];
+  if (pickTarget) {
+    const bargainFee = Math.round(pickTarget.marketValue * 0.88);
+    proposals.push({
+      id: `prop_tr_${state.season}_${state.currentRound}_${pickTarget.id}`,
+      round: state.currentRound,
+      type: 'transfer_recommendation',
+      senderName: state.owner.sportingDirector.name,
+      senderRole: 'Diretor de Futebol',
+      title: `Oportunidade de Mercado: ${pickTarget.name} (${pickTarget.position})`,
+      description: `Negociei condições especiais por ${pickTarget.name} (${pickTarget.age} anos, OVR ${pickTarget.overall}, POT ${pickTarget.potential}). Se o senhor aprovar, fechamos hoje por desconto.`,
+      cost: bargainFee,
+      playerId: pickTarget.id,
+      npcId: 'npc_director',
+      npcApprovalDelta: 5,
+    });
+  }
+
+  // 2. Alternating City Event / Local Sponsor / Local Youth Gem
+  const cycle = (state.currentRound + state.season) % 3;
+  if (cycle === 0) {
+    const bonus = Math.round(Math.max(250_000, club.sponsorWeekly * 3.5));
+    const weeklyBoost = Math.round(Math.max(18_000, club.sponsorWeekly * 0.08));
+    proposals.push({
+      id: `prop_spon_${state.season}_${state.currentRound}`,
+      round: state.currentRound,
+      type: 'sponsor_deal',
+      senderName: 'Roberto Fonseca',
+      senderRole: 'Empresário Local',
+      title: `Patrocínio Regional de ${state.town.cityName}`,
+      description: `Empresas de ${state.town.cityName} querem estampar a marca na manga do uniforme com luvas imediatas e aumento semanal no patrocínio.`,
+      cost: -bonus,
+      sponsorWeeklyBonus: weeklyBoost,
+      npcId: 'npc_tycoon',
+      npcApprovalDelta: 6,
+      fanApprovalDelta: -1,
+    });
+  } else if (cycle === 1) {
+    const cost = Math.round(Math.max(120_000, club.balance * 0.03));
+    proposals.push({
+      id: `prop_city_${state.season}_${state.currentRound}`,
+      round: state.currentRound,
+      type: 'city_event',
+      senderName: 'Prefeita Helena Duarte',
+      senderRole: 'Prefeito(a)',
+      title: `Festival do Futebol Comunitário em ${state.town.cityName}`,
+      description: `Parceria entre o clube e a prefeitura para revitalizar quadras de bairro e atrair novos torcedores ao ${club.stadiumName}.`,
+      cost,
+      npcId: 'npc_mayor',
+      npcApprovalDelta: 9,
+      fanApprovalDelta: 7,
+      populationDelta: 22_000,
+    });
+  } else {
+    const positions: Position[] = ['ATA', 'MEI', 'PD', 'PE', 'MC', 'ZAG', 'VOL'];
+    const pos = positions[(state.currentRound + state.season) % positions.length];
+    const firstNames = ['Cauã', 'Enzo', 'Gabriel', 'Matheus', 'Ryan', 'Kauê', 'Vitor', 'Pedro'];
+    const lastNames = ['Oliveira', 'Silva', 'Pereira', 'Mendes', 'Almeida', 'Cardoso', 'Souza', 'Costa'];
+    const youthName = `${firstNames[(state.currentRound * 3) % firstNames.length]} ${lastNames[(state.currentRound * 5 + state.season) % lastNames.length]}`;
+    const baseOvr = Math.min(76, 58 + state.town.projects.communityYouth * 3 + Math.floor(club.reputation / 25));
+    const pot = Math.min(93, baseOvr + 12 + state.town.projects.communityYouth * 2);
+
+    proposals.push({
+      id: `prop_youth_${state.season}_${state.currentRound}`,
+      round: state.currentRound,
+      type: 'youth_promotion',
+      senderName: state.owner.coach.name,
+      senderRole: 'Treinador Principal',
+      title: `Joia de ${state.town.cityName}: Promover ${youthName}`,
+      description: `Garoto de 17 anos revelado nas escolinhas de ${state.town.cityName} está brilhando nos treinos. Aprova a assinatura do contrato profissional?`,
+      cost: 80_000,
+      youthCandidate: {
+        name: youthName,
+        position: pos,
+        age: 17,
+        overall: baseOvr,
+        potential: pot,
+      },
+      npcId: 'npc_fans',
+      npcApprovalDelta: 7,
+    });
+  }
+
+  return proposals;
+}
+
+export function resolveExecutiveProposal(
+  state: GameState,
+  proposalId: string,
+  approve: boolean,
+): GameState {
+  const proposal = state.proposals.find((p) => p.id === proposalId);
+  if (!proposal) return state;
+
+  const remaining = state.proposals.filter((p) => p.id !== proposalId);
+  const club = state.clubs[state.userClubId];
+
+  if (!approve) {
+    return {
+      ...state,
+      proposals: remaining,
+      town: {
+        ...state.town,
+        npcs: state.town.npcs.map((n) =>
+          n.id === proposal.npcId ? { ...n, approval: Math.max(15, n.approval - 3) } : n,
+        ),
+      },
+    };
+  }
+
+  if (proposal.cost > 0 && club.balance < proposal.cost) {
+    return state;
+  }
+
+  let nextClubs = { ...state.clubs };
+  let nextPlayers = { ...state.players };
+  let nextFinances = [...state.finances];
+  let nextNewsFeed = state.newsFeed || [];
+  let nextTown = {
+    ...state.town,
+    population: state.town.population + (proposal.populationDelta || 0),
+    happiness: Math.min(100, state.town.happiness + (proposal.fanApprovalDelta || 2)),
+    npcs: state.town.npcs.map((n) => {
+      let delta = 0;
+      if (n.id === proposal.npcId) delta += proposal.npcApprovalDelta || 5;
+      if (n.id === 'npc_fans' && proposal.fanApprovalDelta) delta += proposal.fanApprovalDelta;
+      return { ...n, approval: Math.max(10, Math.min(100, n.approval + delta)) };
+    }),
+  };
+
+  let updatedClub: Club = {
+    ...club,
+    balance: club.balance - proposal.cost,
+    sponsorWeekly: club.sponsorWeekly + (proposal.sponsorWeeklyBonus || 0),
+  };
+
+  if (proposal.type === 'transfer_recommendation' && proposal.playerId) {
+    const target = state.players[proposal.playerId];
+    if (target) {
+      if (updatedClub.transferBudget < proposal.cost) {
+        return state;
+      }
+      updatedClub = {
+        ...updatedClub,
+        transferBudget: Math.max(0, updatedClub.transferBudget - proposal.cost),
+        tactics: {
+          ...updatedClub.tactics,
+          benchIds:
+            updatedClub.tactics.benchIds.length < 7
+              ? [...updatedClub.tactics.benchIds, target.id]
+              : updatedClub.tactics.benchIds,
+        },
+      };
+      nextPlayers[target.id] = {
+        ...target,
+        clubId: club.id,
+        isTransferListed: false,
+        morale: 90,
+      };
+      nextFinances.unshift({
+        id: `fin_prop_tr_${Date.now()}`,
+        round: state.currentRound,
+        season: state.season,
+        category: 'Transferência',
+        description: `Aprovação Executiva: Contratação de ${target.name}`,
+        amount: -proposal.cost,
+      });
+      nextNewsFeed = prependNewsArticles(nextNewsFeed, [
+        createTransferNewsArticle(
+          state,
+          'buy',
+          nextPlayers[target.id],
+          target.clubId ? state.clubs[target.clubId] || null : null,
+          proposal.cost,
+        ),
+      ]);
+    }
+  } else if (proposal.type === 'youth_promotion' && proposal.youthCandidate) {
+    const yc = proposal.youthCandidate;
+    const newId = `p_hg_${Date.now()}`;
+    const pseudoRand = () => 0.5;
+    const youthPlayer: Player = {
+      id: newId,
+      name: yc.name,
+      nationality: 'Brasil',
+      region: 'América do Sul',
+      age: yc.age,
+      position: yc.position,
+      overall: yc.overall,
+      potential: yc.potential,
+      marketValue: calculateMarketValue(yc.overall, yc.potential, yc.age),
+      wage: calculateWeeklyWage(yc.overall),
+      contractYears: 4,
+      morale: 92,
+      fitness: 100,
+      form: [7.0, 7.1, 7.2, 7.0, 7.3],
+      attributes: buildAttributesForPosition(yc.position, yc.overall, pseudoRand),
+      role: defaultRoleForPos(yc.position),
+      trait: 'Cria da Cidade',
+      clubId: club.id,
+      isTransferListed: false,
+      isHomegrown: true,
+      seasonStats: emptySeasonStats(),
+      careerHistory: [],
+    };
+    nextPlayers[newId] = youthPlayer;
+    if (updatedClub.tactics.benchIds.length < 7) {
+      updatedClub = {
+        ...updatedClub,
+        tactics: {
+          ...updatedClub.tactics,
+          benchIds: [...updatedClub.tactics.benchIds, newId],
+        },
+      };
+    }
+    nextFinances.unshift({
+      id: `fin_prop_hg_${Date.now()}`,
+      round: state.currentRound,
+      season: state.season,
+      category: 'Infraestrutura',
+      description: `Contrato Profissional da Base: ${yc.name} (${state.town.cityName})`,
+      amount: -proposal.cost,
+    });
+    nextNewsFeed = prependNewsArticles(nextNewsFeed, [
+      createConversationNewsArticle(
+        state,
+        `Joia da cidade promovida: ${club.name} assina contrato profissional com ${yc.name}`,
+        `Aos 17 anos, o ${yc.position} (OVR ${yc.overall} / POT ${yc.potential}) revelado em ${state.town.cityName} sobe ao elenco principal com aval da presidência.`,
+        'mercado',
+        {
+          speaker: state.owner.coach.name,
+          role: `Técnico do ${club.shortName}`,
+          text: `${yc.name} tem personalidade e talento. Vamos lapidá-lo com cuidado no profissional.`,
+        },
+      ),
+    ]);
+  } else if (proposal.cost !== 0) {
+    nextFinances.unshift({
+      id: `fin_prop_${Date.now()}`,
+      round: state.currentRound,
+      season: state.season,
+      category: proposal.cost < 0 ? 'Patrocínio' : 'Cidade & Obras',
+      description: proposal.title,
+      amount: -proposal.cost,
+    });
+  }
+
+  nextClubs[club.id] = updatedClub;
+
+  return {
+    ...state,
+    clubs: nextClubs,
+    players: nextPlayers,
+    town: nextTown,
+    proposals: remaining,
+    finances: nextFinances.slice(0, 90),
+    newsFeed: nextNewsFeed,
+  };
+}
+
+export function buyOwnerAsset(state: GameState, assetId: string): GameState {
+  const asset = state.owner.assets.find((a) => a.id === assetId);
+  if (!asset || asset.owned || state.owner.personalWealth < asset.cost) return state;
+
+  const club = state.clubs[state.userClubId];
+  return {
+    ...state,
+    owner: {
+      ...state.owner,
+      personalWealth: state.owner.personalWealth - asset.cost,
+      assets: state.owner.assets.map((a) => (a.id === assetId ? { ...a, owned: true } : a)),
+    },
+    clubs: {
+      ...state.clubs,
+      [club.id]: {
+        ...club,
+        reputation: Math.min(97, club.reputation + Math.round(asset.prestigeBonus / 3)),
+      },
+    },
+  };
+}
+
+export function injectOwnerCapital(state: GameState, amount: number): GameState {
+  if (amount <= 0 || state.owner.personalWealth < amount) return state;
+  const club = state.clubs[state.userClubId];
+  return {
+    ...state,
+    owner: {
+      ...state.owner,
+      personalWealth: state.owner.personalWealth - amount,
+    },
+    clubs: {
+      ...state.clubs,
+      [club.id]: {
+        ...club,
+        balance: club.balance + amount,
+        transferBudget: club.transferBudget + Math.round(amount * 0.7),
+      },
+    },
+    finances: [
+      {
+        id: `fin_inject_${Date.now()}`,
+        round: state.currentRound,
+        season: state.season,
+        category: 'Aporte do Dono',
+        description: `Aporte de capital pessoal de ${state.owner.name}`,
+        amount,
+      },
+      ...state.finances,
+    ],
+  };
+}
+
+export function hireClubCoach(state: GameState, coach: ClubStaffCoach): GameState {
+  const club = state.clubs[state.userClubId];
+  const squad = Object.values(state.players).filter((p) => p.clubId === club.id);
+  const { starterIds, benchIds } = autoPickBestLineup(squad, coach.preferredFormation);
+  const hiredCoach: ClubStaffCoach = {
+    ...coach,
+    trust: 78,
+  };
+
+  return {
+    ...state,
+    owner: {
+      ...state.owner,
+      coach: hiredCoach,
+    },
+    conversations: {
+      ...(state.conversations || {}),
+      head_coach: {
+        contactId: 'head_coach',
+        category: 'coach',
+        lastTalkedRound: 0,
+        lastTalkedSeason: 0,
+        messages: [
+          {
+            id: `msg_hire_coach_${Date.now()}`,
+            round: state.currentRound,
+            season: state.season,
+            sender: 'contact',
+            senderName: hiredCoach.name,
+            text: `Presidente ${state.owner.name}, obrigado pela oportunidade no ${club.name}. Já comecei a implementar o esquema ${hiredCoach.preferredFormation} (${hiredCoach.style}). Pode contar comigo sempre que quiser alinhar o rumo do time.`,
+          },
+        ],
+      },
+    },
+    newsFeed: prependNewsArticles(state.newsFeed, [
+      createCoachHiringNewsArticle(
+        state,
+        hiredCoach.name,
+        hiredCoach.style,
+        hiredCoach.preferredFormation,
+      ),
+    ]),
+    clubs: {
+      ...state.clubs,
+      [club.id]: {
+        ...club,
+        tactics: state.owner.delegateLineupToCoach
+          ? {
+              ...club.tactics,
+              formation: hiredCoach.preferredFormation,
+              mentality:
+                hiredCoach.style === 'Ofensivo'
+                  ? 'ofensiva'
+                  : hiredCoach.style === 'Defesa Sólida'
+                    ? 'defensiva'
+                    : 'equilibrada',
+              starterIds,
+              benchIds,
+            }
+          : club.tactics,
+      },
+    },
+  };
+}
+
+export function promoteHeirToSquad(state: GameState, heirId: string): GameState {
+  const heir = state.owner.heirs.find((h) => h.id === heirId);
+  if (!heir || heir.age < 17 || heir.promotedToSquad || heir.ambition !== 'Promessa da Base') {
+    return state;
+  }
+
+  const club = state.clubs[state.userClubId];
+  const newId = `p_heir_${heir.id}`;
+  const ovr = Math.max(64, Math.min(78, Math.round(heir.talent - 12)));
+  const pseudoRand = () => 0.55;
+
+  const heirPlayer: Player = {
+    id: newId,
+    name: `${heir.name} (${state.owner.name.split(' ')[0]})`,
+    nationality: 'Brasil',
+    region: 'América do Sul',
+    age: heir.age,
+    position: 'MEI',
+    overall: ovr,
+    potential: heir.talent,
+    marketValue: calculateMarketValue(ovr, heir.talent, heir.age),
+    wage: calculateWeeklyWage(ovr),
+    contractYears: 5,
+    morale: 96,
+    fitness: 100,
+    form: [7.2, 7.4, 7.1, 7.3, 7.5],
+    attributes: buildAttributesForPosition('MEI', ovr, pseudoRand),
+    role: 'Armador Avançado',
+    trait: 'Herdeiro da Dinastia',
+    clubId: club.id,
+    isTransferListed: false,
+    isHomegrown: true,
+    seasonStats: emptySeasonStats(),
+    careerHistory: [],
+  };
+
+  return {
+    ...state,
+    players: {
+      ...state.players,
+      [newId]: heirPlayer,
+    },
+    owner: {
+      ...state.owner,
+      heirs: state.owner.heirs.map((h) =>
+        h.id === heirId ? { ...h, promotedToSquad: true } : h,
+      ),
+    },
+  };
+}
+
+export function passTorchToHeir(state: GameState, heirId: string): GameState {
+  const heir = state.owner.heirs.find((h) => h.id === heirId);
+  if (!heir || heir.age < 18) return state;
+
+  return {
+    ...state,
+    owner: {
+      ...state.owner,
+      name: heir.name,
+      age: heir.age,
+      generation: state.owner.generation + 1,
+      heirs: [
+        ...state.owner.heirs.filter((h) => h.id !== heirId),
+        {
+          id: `heir_gen${state.owner.generation + 1}`,
+          name: `Arthur ${state.owner.generation + 1}º`,
+          age: 12,
+          ambition: 'Gestor do Clube',
+          talent: 86,
+        },
+      ],
+    },
+  };
+}

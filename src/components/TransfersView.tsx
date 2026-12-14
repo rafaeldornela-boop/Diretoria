@@ -1,0 +1,241 @@
+import React, { useMemo, useState } from 'react';
+import { Club, League, Player, Position } from '../types/game';
+import { formatMoney } from '../utils/format';
+import { Search } from 'lucide-react';
+
+interface TransfersViewProps {
+  leagues: League[];
+  clubs: Record<string, Club>;
+  players: Record<string, Player>;
+  userClub: Club;
+  onInspectPlayer: (player: Player) => void;
+  onNegotiatePlayer: (player: Player) => void;
+}
+
+const POSITIONS: Array<'ALL' | Position> = [
+  'ALL',
+  'GOL',
+  'ZAG',
+  'LD',
+  'LE',
+  'VOL',
+  'MC',
+  'MEI',
+  'PD',
+  'PE',
+  'ATA',
+];
+
+export const TransfersView: React.FC<TransfersViewProps> = ({
+  leagues,
+  clubs,
+  players,
+  userClub,
+  onInspectPlayer,
+  onNegotiatePlayer,
+}) => {
+  const [search, setSearch] = useState('');
+  const [leagueFilter, setLeagueFilter] = useState<string>('ALL');
+  const [posFilter, setPosFilter] = useState<'ALL' | Position>('ALL');
+  const [maxAge, setMaxAge] = useState<number>(36);
+  const [onlyListed, setOnlyListed] = useState<boolean>(false);
+
+  const filteredPlayers = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return Object.values(players)
+      .filter((p) => {
+        if (p.clubId === userClub.id) return false;
+        if (onlyListed && !p.isTransferListed) return false;
+        if (posFilter !== 'ALL' && p.position !== posFilter) return false;
+        if (p.age > maxAge) return false;
+        if (leagueFilter === 'FREE') {
+          if (p.clubId !== null) return false;
+        } else if (leagueFilter !== 'ALL') {
+          const c = p.clubId ? clubs[p.clubId] : null;
+          if (!c || c.leagueId !== leagueFilter) return false;
+        }
+        if (q) {
+          const clubName = p.clubId ? clubs[p.clubId]?.name.toLowerCase() || '' : '';
+          if (
+            !p.name.toLowerCase().includes(q) &&
+            !p.nationality.toLowerCase().includes(q) &&
+            !clubName.includes(q)
+          ) {
+            return false;
+          }
+        }
+        return true;
+      })
+      .sort((a, b) => b.overall - a.overall)
+      .slice(0, 60);
+  }, [players, userClub.id, onlyListed, posFilter, maxAge, leagueFilter, search, clubs]);
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="font-display text-2xl font-bold text-white">
+            Mercado Global de Transferências
+          </h1>
+          <p className="text-xs text-slate-400 mt-0.5">
+            Explore atletas do Brasileirão Série A, B, C, D, clubes sul-americanos e das 5 ligas europeias.
+          </p>
+        </div>
+
+        <div className="bg-[#121A22] border border-white/10 rounded-lg px-4 py-2 font-mono tabular-nums text-xs">
+          <span className="text-slate-400 font-sans mr-2">Orçamento Disponível:</span>
+          <span className="font-bold text-emerald-400">
+            {formatMoney(userClub.transferBudget)}
+          </span>
+        </div>
+      </div>
+
+      {/* Filters Bar */}
+      <div className="bg-[#121A22] border border-white/10 rounded-xl p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-center">
+        <div className="relative">
+          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Buscar jogador, país ou clube..."
+            aria-label="Buscar jogador no mercado"
+            className="w-full bg-[#0B1117] border border-white/12 rounded-lg pl-8 pr-3 py-2 text-xs text-white placeholder:text-slate-500"
+          />
+        </div>
+
+        <select
+          value={leagueFilter}
+          onChange={(e) => setLeagueFilter(e.target.value)}
+          aria-label="Filtrar por liga"
+          className="bg-[#0B1117] border border-white/12 rounded-lg px-3 py-2 text-xs text-white"
+        >
+          <option value="ALL">Todas as Ligas Mundiais</option>
+          <option value="FREE">Jovens Promessas / Livres</option>
+          {leagues.map((lg) => (
+            <option key={lg.id} value={lg.id}>
+              {lg.name} ({lg.country})
+            </option>
+          ))}
+        </select>
+
+        <select
+          value={posFilter}
+          onChange={(e) => setPosFilter(e.target.value as 'ALL' | Position)}
+          aria-label="Filtrar por posição"
+          className="bg-[#0B1117] border border-white/12 rounded-lg px-3 py-2 text-xs text-white"
+        >
+          {POSITIONS.map((p) => (
+            <option key={p} value={p}>
+              {p === 'ALL' ? 'Todas as Posições' : `Posição: ${p}`}
+            </option>
+          ))}
+        </select>
+
+        <div className="flex items-center gap-2 text-xs">
+          <label htmlFor="max-age-filter" className="text-slate-400 whitespace-nowrap">
+            Idade máx: {maxAge}
+          </label>
+          <input
+            id="max-age-filter"
+            type="range"
+            min={18}
+            max={38}
+            value={maxAge}
+            onChange={(e) => setMaxAge(Number(e.target.value))}
+            className="w-full accent-emerald-500"
+          />
+        </div>
+
+        <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={onlyListed}
+            onChange={(e) => setOnlyListed(e.target.checked)}
+            className="accent-emerald-500"
+          />
+          Apenas listados à venda
+        </label>
+      </div>
+
+      {/* Results Table */}
+      <div className="bg-[#121A22] border border-white/10 rounded-xl overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs text-left">
+            <thead className="bg-[#0B1117] text-slate-400 border-b border-white/10">
+              <tr>
+                <th className="py-3 px-4 font-semibold">Jogador</th>
+                <th className="py-3 px-3 font-semibold">Pos</th>
+                <th className="py-3 px-3 font-semibold">Clube Atual</th>
+                <th className="py-3 px-3 font-semibold text-right">Idade</th>
+                <th className="py-3 px-3 font-semibold text-right">OVR</th>
+                <th className="py-3 px-3 font-semibold text-right">POT</th>
+                <th className="py-3 px-3 font-semibold text-right">Valor</th>
+                <th className="py-3 px-4 font-semibold text-right">Ação</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-white/6">
+              {filteredPlayers.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="py-8 text-center text-slate-400">
+                    Nenhum atleta encontrado para os filtros selecionados.
+                  </td>
+                </tr>
+              ) : (
+                filteredPlayers.map((p) => {
+                  const c = p.clubId ? clubs[p.clubId] : null;
+                  return (
+                    <tr key={p.id} className="hover:bg-white/[0.03] transition-colors">
+                      <td className="py-2.5 px-4">
+                        <button
+                          type="button"
+                          onClick={() => onInspectPlayer(p)}
+                          className="text-left hover:text-emerald-400 cursor-pointer"
+                        >
+                          <div className="font-semibold text-white">{p.name}</div>
+                          <div className="text-[11px] text-slate-400">
+                            {p.nationality} · {p.trait}
+                          </div>
+                        </button>
+                      </td>
+                      <td className="py-2.5 px-3 font-mono font-semibold text-slate-300">
+                        {p.position}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-300">
+                        {c ? c.name : 'Promessa Global'}
+                        {p.isTransferListed && c && (
+                          <span className="ml-1.5 text-[11px] text-amber-400">· À venda</span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-300">
+                        {p.age}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums text-white">
+                        {p.overall}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums text-emerald-400">
+                        {p.potential}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-200">
+                        {formatMoney(p.marketValue)}
+                      </td>
+                      <td className="py-2.5 px-4 text-right">
+                        <button
+                          type="button"
+                          onClick={() => onNegotiatePlayer(p)}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-[11px] cursor-pointer whitespace-nowrap"
+                        >
+                          Negociar
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+};
