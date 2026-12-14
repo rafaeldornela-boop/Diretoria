@@ -84,6 +84,13 @@ export function loadCharacterAssets(): Promise<LoadedCharacterAssets> {
     baseScene.updateMatrixWorld(true);
     animsGltf.scene.updateMatrixWorld(true);
 
+    const validBoneNames = new Set<string>();
+    baseScene.traverse((obj) => {
+      if ((obj as THREE.Bone).isBone && obj.name) {
+        validBoneNames.add(obj.name);
+      }
+    });
+
     const targetMesh = findFirstSkinnedMesh(baseScene);
     const sourceMesh = findFirstSkinnedMesh(animsGltf.scene);
     const clips: Partial<Record<FootballActionClipName, THREE.AnimationClip>> = {};
@@ -99,10 +106,21 @@ export function loadCharacterAssets(): Promise<LoadedCharacterAssets> {
             preserveHipPosition: false,
             useFirstFramePosition: false,
           });
-          // Strip root/pelvis horizontal translation so Match3DView controls position cleanly
-          retargeted.tracks = retargeted.tracks.filter(
-            (t) => !t.name.endsWith('.position') || t.name.startsWith('pelvis.position'),
-          );
+          // Normalize `.bones[boneName].prop` -> `boneName.prop` so AnimationMixer on the
+          // cloned scene Group binds directly to shared Bone nodes (fixing PropertyBinding errors),
+          // and strip translation tracks so Match3DView controls world position cleanly.
+          const normalizedTracks: THREE.KeyframeTrack[] = [];
+          for (const track of retargeted.tracks) {
+            const boneMatch = track.name.match(/\.bones\[([^\]]+)\]\.(.+)$/);
+            const boneName = boneMatch ? boneMatch[1] : track.name.split('.')[0];
+            const propName = boneMatch ? boneMatch[2] : track.name.split('.').slice(1).join('.');
+            if (!boneName || !propName) continue;
+            if (propName === 'position') continue;
+            if (validBoneNames.size > 0 && !validBoneNames.has(boneName)) continue;
+            track.name = `${boneName}.${propName}`;
+            normalizedTracks.push(track);
+          }
+          retargeted.tracks = normalizedTracks;
           retargeted.name = gameName;
           clips[gameName] = retargeted;
         } catch {
@@ -112,11 +130,16 @@ export function loadCharacterAssets(): Promise<LoadedCharacterAssets> {
     }
 
     const footballClips = buildFootballActionClips();
-    clips.pass = footballClips.pass;
-    clips.kick = footballClips.kick;
-    clips.header = footballClips.header;
-    clips.tackle = footballClips.tackle;
-    clips.gk_save = footballClips.gk_save;
+    const filterValidTracks = (clip: THREE.AnimationClip): THREE.AnimationClip => {
+      if (validBoneNames.size === 0) return clip;
+      clip.tracks = clip.tracks.filter((t) => validBoneNames.has(t.name.split('.')[0]));
+      return clip;
+    };
+    clips.pass = filterValidTracks(footballClips.pass);
+    clips.kick = filterValidTracks(footballClips.kick);
+    clips.header = filterValidTracks(footballClips.header);
+    clips.tackle = filterValidTracks(footballClips.tackle);
+    clips.gk_save = filterValidTracks(footballClips.gk_save);
 
     return { baseScene, clips };
   }).catch((err) => {

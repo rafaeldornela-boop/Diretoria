@@ -1,11 +1,12 @@
 import React from 'react';
-import { Club, Player } from '../types/game';
+import { Club, GameState, Player } from '../types/game';
 import { formatMoney } from '../utils/format';
 import { X, ArrowLeftRight, DollarSign, MessageSquare } from 'lucide-react';
 import { CharacterPortrait, CountryFlag } from './CharacterPortrait';
 import { ClubCrest } from './ClubCrest';
 
 interface PlayerDetailModalProps {
+  state?: GameState;
   player: Player;
   club: Club | null;
   isUserPlayer: boolean;
@@ -14,6 +15,8 @@ interface PlayerDetailModalProps {
   onToggleTransferList?: (playerId: string) => void;
   onSellPlayer?: (playerId: string) => void;
   onTalkToPlayer?: (player: Player) => void;
+  onToggleObservePlayer?: (playerId: string) => void;
+  onRequestScoutReport?: (playerId: string) => void;
 }
 
 const ATTR_LABELS: Array<{ key: keyof Player['attributes']; label: string }> = [

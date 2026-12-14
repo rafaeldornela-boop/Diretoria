@@ -106,6 +106,7 @@ export class LiveMatchEngine {
     awayClub: Club,
     players: Record<string, Player>,
     userClubId: string,
+    _options?: { rng?: () => number; isBigMatch?: boolean },
   ) {
     this.homeClub = structuredClone(homeClub);
     this.awayClub = structuredClone(awayClub);
