@@ -187,7 +187,7 @@ export const SeasonEndModal: React.FC<SeasonEndModalProps> = ({
                     <tr>
                       <th className="py-2.5 px-4 font-semibold">Atleta</th>
                       <th className="py-2.5 px-2.5 font-semibold">Pos</th>
-                      <th className="py-2.5 px-2.5 font-semibold text-right">OVR</th>
+                      <th className="py-2.5 px-2.5 font-semibold">Perfil</th>
                       <th className="py-2.5 px-2.5 font-semibold text-right">PJ</th>
                       <th className="py-2.5 px-2.5 font-semibold text-right">MIN</th>
                       <th className="py-2.5 px-2.5 font-semibold text-right">GOL</th>
@@ -214,7 +214,7 @@ export const SeasonEndModal: React.FC<SeasonEndModalProps> = ({
                             {p.name}
                           </td>
                           <td className="py-2 px-2.5 text-slate-400">{p.position}</td>
-                          <td className="py-2 px-2.5 text-right">{p.overall}</td>
+                          <td className="py-2 px-2.5 font-sans text-slate-300">{p.playingProfile}</td>
                           <td className="py-2 px-2.5 text-right">{s.matches}</td>
                           <td className="py-2 px-2.5 text-right text-slate-400">{s.minutes}</td>
                           <td className="py-2 px-2.5 text-right font-bold text-emerald-400">

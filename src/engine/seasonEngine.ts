@@ -13,12 +13,7 @@ import {
   SeasonAward,
   StateCupId,
 } from '../types/game';
-import {
-  calculateMarketValue,
-  calculateWeeklyWage,
-  emptySeasonStats,
-  generateWorldDatabase,
-} from '../data/worldDatabase';
+import { generateWorldDatabase } from '../data/worldDatabase';
 import { autoPickBestLineup, computeTacticalMetrics } from './tacticsEngine';
 import {
   createInitialTownAndOwner,
@@ -31,6 +26,19 @@ import {
   generateRoundNewsArticles,
   prependNewsArticles,
 } from './newsEngine';
+import {
+  buildScoutReport,
+  createOrAdvanceObserverReport,
+  deepenExistingScoutReport,
+  MAX_SIMULTANEOUS_OBSERVATIONS,
+} from './scoutingEngine';
+import { clamp } from './playerIdentityEngine';
+import {
+  DEFAULT_WORLD_SEED,
+  deriveCareerWorldSeed,
+  isPlayerActive,
+  runAnnualWorldPopulationCycle,
+} from './worldPopulationEngine';
 import { formatMoney } from '../utils/format';
 
 export const TOTAL_SEASON_ROUNDS = 32;
@@ -354,13 +362,24 @@ export function createInitialStandings(
   return standings;
 }
 
+export interface CreateNewGameOptions {
+  worldSeed?: number;
+}
+
 export function createNewGameState(
   userClubId = 'flamengo',
   customClub?: CustomClubOptions,
+  options?: CreateNewGameOptions,
 ): GameState {
   const { leagues, clubs, players, scouts } = generateWorldDatabase(customClub);
   const targetClubId = customClub ? 'hometown_fc' : userClubId;
   const userClub = clubs[targetClubId] || Object.values(clubs)[0];
+  const worldSeed =
+    options?.worldSeed ??
+    deriveCareerWorldSeed(
+      targetClubId,
+      customClub ? `${customClub.clubName}_${customClub.cityName}` : undefined,
+    );
 
   const standings = createInitialStandings(clubs);
   const fixtures: Fixture[] = [];
@@ -375,7 +394,7 @@ export function createNewGameState(
   const { cups, cupFixtures } = buildInitialCupBrackets(clubs, userClub.id, 1);
   fixtures.push(...cupFixtures);
 
-  // Seed 6 initial scout reports (Brazilian/South American gems + European targets)
+  // Seed 6 initial scout reports using multi-source uncertainty model (0-10 ranges + qualitative potential)
   const initialReports: ScoutReport[] = [];
   const saGems = Object.values(players)
     .filter((p) => p.clubId === null && p.region === 'América do Sul')
@@ -385,24 +404,19 @@ export function createNewGameState(
     .slice(0, 2);
   const gems = [...saGems, ...euGems];
   gems.forEach((gem, idx) => {
-    const knowledge = idx % 2 === 0 ? 95 : 65;
-    const spread = knowledge >= 90 ? 1 : 3;
-    initialReports.push({
-      id: `rep_init_${idx}`,
-      playerId: gem.id,
-      scoutId: gem.region === 'América do Sul' ? 'scout_1' : 'scout_2',
-      region: gem.region,
-      knowledge,
-      grade: gem.potential >= 88 ? 'A+' : gem.potential >= 82 ? 'A' : 'B+',
-      estimatedMinOvr: Math.max(55, gem.overall - spread),
-      estimatedMaxOvr: Math.min(99, gem.overall + spread),
-      estimatedMinPot: Math.max(68, gem.potential - spread),
-      estimatedMaxPot: Math.min(99, gem.potential + spread),
-      summary: `${gem.position} de ${gem.age} anos (${gem.nationality}) monitorado pela rede de olheiros.`,
-      recommendedFee: gem.marketValue,
-      shortlisted: idx === 0,
-      discoveredRound: 1,
-    });
+    const scoutId = gem.region === 'América do Sul' ? 'scout_1' : 'scout_2';
+    const scoutObj = scouts.find((s) => s.id === scoutId) ?? scouts[0];
+    const knowledge = idx % 2 === 0 ? 78 : 52;
+    initialReports.push(
+      buildScoutReport({
+        player: gem,
+        scout: scoutObj,
+        round: 1,
+        knowledge,
+        existingId: `rep_init_${idx}`,
+        shortlisted: idx === 0,
+      }),
+    );
   });
 
   const initialFinances: FinancialRecord[] = [
@@ -439,6 +453,8 @@ export function createNewGameState(
     cups,
     scouts,
     scoutReports: initialReports,
+    observerReports: {},
+    observedPlayerIds: [],
     finances: initialFinances,
     awardsHistory: [],
     lastMatchResult: null,
@@ -449,6 +465,8 @@ export function createNewGameState(
     conversations: {},
     playerTrust: {},
     newsFeed: [],
+    worldSeed,
+    populationSequence: 1,
   };
 
   baseState.proposals = generateRoundProposals(baseState);
@@ -526,8 +544,33 @@ export function simulateMatchInstant(
 
   for (const p of [...homeStarters, ...awayStarters]) {
     const isMid = p.position === 'MC' || p.position === 'VOL' || p.position === 'MEI';
-    const basePasses = isMid ? 44 + Math.floor(rng() * 24) : p.position === 'GOL' ? 22 + Math.floor(rng() * 12) : 26 + Math.floor(rng() * 20);
-    const passAcc = Math.min(0.95, 0.7 + (p.attributes.passing - 58) * 0.0055);
+    const builderBonus =
+      p.playingProfile === 'Zagueiro Construtor' ||
+      p.playingProfile === 'Volante Construtor' ||
+      p.playingProfile === 'Armador'
+        ? 10
+        : 0;
+    const basePasses =
+      (isMid ? 44 + Math.floor(rng() * 24) : p.position === 'GOL' ? 22 + Math.floor(rng() * 12) : 26 + Math.floor(rng() * 20)) +
+      builderBonus;
+    const passAcc = Math.min(
+      0.96,
+      0.66 + (p.attributes.passing - 56) * 0.0046 + (p.attributes.vision - 60) * 0.0018,
+    );
+    const defBase =
+      p.position === 'ZAG' || p.position === 'VOL' || p.position === 'LD' || p.position === 'LE'
+        ? 1 + Math.floor(((p.attributes.tackling + p.attributes.marking) / 140) * 3.2 + rng() * 2.4)
+        : Math.floor(rng() * 2);
+    const destroyerBonus =
+      p.playingProfile === 'Zagueiro Destruidor' ||
+      p.playingProfile === 'Volante Marcador' ||
+      p.playingProfile === 'Zagueiro de Antecipação'
+        ? 1
+        : 0;
+    const inconsistentSwing = p.specialTraits?.includes('Inconsistente')
+      ? (rng() - 0.5) * 1.1
+      : 0;
+
     statsMap[p.id] = {
       minutes: 90,
       goals: 0,
@@ -538,23 +581,36 @@ export function simulateMatchInstant(
       shotsOnTarget: 0,
       passesAttempted: basePasses,
       passesCompleted: Math.round(basePasses * passAcc),
-      tackles: p.position === 'ZAG' || p.position === 'VOL' || p.position === 'LD' || p.position === 'LE' ? 2 + Math.floor(rng() * 4) : Math.floor(rng() * 2),
-      interceptions: p.position === 'ZAG' || p.position === 'VOL' ? 2 + Math.floor(rng() * 3) : Math.floor(rng() * 2),
+      tackles: defBase + destroyerBonus,
+      interceptions:
+        p.position === 'ZAG' || p.position === 'VOL'
+          ? 1 + Math.floor((p.attributes.marking / 85) * 2.5 + rng() * 2) + (p.playingProfile === 'Zagueiro de Antecipação' ? 1 : 0)
+          : Math.floor(rng() * 2),
       saves: 0,
       yellowCards: 0,
       redCards: 0,
-      rating: 6.5 + (rng() - 0.45) * 0.8,
+      rating: 6.5 + (rng() - 0.45) * 0.75 + inconsistentSwing,
     };
   }
 
   const pickShooter = (squad: Player[]): Player => {
     const weights = squad.map((p) => {
-      if (p.position === 'ATA') return 6;
-      if (p.position === 'PD' || p.position === 'PE') return 4.5;
-      if (p.position === 'MEI') return 3.5;
-      if (p.position === 'MC') return 2;
-      if (p.position === 'GOL') return 0.02;
-      return 0.6;
+      let w =
+        p.position === 'ATA'
+          ? 6
+          : p.position === 'PD' || p.position === 'PE'
+            ? 4.4
+            : p.position === 'MEI'
+              ? 3.4
+              : p.position === 'MC'
+                ? 2
+                : p.position === 'GOL'
+                  ? 0.02
+                  : 0.55;
+      if (p.playingProfile === 'Finalizador' || p.playingProfile === 'Centroavante de Referência') w *= 1.2;
+      if (p.specialTraits?.includes('Individualista')) w *= 1.18;
+      w *= 0.75 + (p.attributes.finishing / 100) * 0.45 + (p.attributes.pace / 100) * 0.15;
+      return w;
     });
     const total = weights.reduce((a, b) => a + b, 0);
     let r = rng() * total;
@@ -568,9 +624,18 @@ export function simulateMatchInstant(
   const pickAssister = (squad: Player[], scorerId: string): Player | null => {
     const candidates = squad.filter((p) => p.id !== scorerId && p.position !== 'GOL');
     if (candidates.length === 0) return null;
-    const weights = candidates.map((p) =>
-      p.position === 'MEI' || p.position === 'MC' ? 4 : p.position === 'PD' || p.position === 'PE' || p.position === 'LD' || p.position === 'LE' ? 3 : 1,
-    );
+    const weights = candidates.map((p) => {
+      let w =
+        p.position === 'MEI' || p.position === 'MC'
+          ? 3.8
+          : p.position === 'PD' || p.position === 'PE' || p.position === 'LD' || p.position === 'LE'
+            ? 2.8
+            : 1.0;
+      if (p.playingProfile === 'Armador' || p.playingProfile === 'Lateral Ofensivo') w *= 1.3;
+      if (p.specialTraits?.includes('Individualista')) w *= 0.8;
+      w *= 0.7 + (p.attributes.vision / 100) * 0.45 + (p.attributes.passing / 100) * 0.35;
+      return w;
+    });
     const total = weights.reduce((a, b) => a + b, 0);
     let r = rng() * total;
     for (let i = 0; i < candidates.length; i++) {
@@ -609,9 +674,25 @@ export function simulateMatchInstant(
       shooterStats.xg += shotXg;
     }
 
+    const isPressure = Boolean(fixture.isKnockout) || (minute >= 70 && Math.abs(homeGoals - awayGoals) <= 1);
+    let mentalAdj = 0;
+    if (isPressure) {
+      if (shooter.specialTraits?.includes('Decisivo')) mentalAdj += 0.04;
+      if (shooter.specialTraits?.includes('Bom em jogos decisivos') && fixture.isKnockout) mentalAdj += 0.045;
+      if (shooter.specialTraits?.includes('Treme em grandes jogos')) mentalAdj -= 0.05;
+    }
+    // Late stamina fade if player has low stamina
+    const lateFade = minute >= 75 && shooter.attributes.stamina < 65 ? -0.025 : 0;
+
     const conversionProb = Math.min(
-      0.5,
-      Math.max(0.08, shotXg * (0.95 + (shooter.attributes.finishing - 70) * 0.012) - (gk.attributes.goalkeeping - 70) * 0.004),
+      0.52,
+      Math.max(
+        0.06,
+        shotXg * (0.94 + (shooter.attributes.finishing - 70) * 0.013) -
+          (gk.attributes.goalkeeping - 70) * 0.0044 +
+          mentalAdj +
+          lateFade,
+      ),
     );
     const roll = rng();
 
@@ -675,7 +756,12 @@ export function simulateMatchInstant(
   }
 
   for (const p of [...homeStarters, ...awayStarters]) {
-    if (p.position !== 'GOL' && rng() < 0.085) {
+    const cardRisk =
+      0.075 +
+      (p.specialTraits?.includes('Temperamental') ? 0.065 : 0) +
+      (p.playingProfile === 'Zagueiro Destruidor' || p.playingProfile === 'Volante Marcador' ? 0.025 : 0) -
+      (p.specialTraits?.includes('Profissional exemplar') ? 0.02 : 0);
+    if (p.position !== 'GOL' && rng() < cardRisk) {
       statsMap[p.id].yellowCards = 1;
       statsMap[p.id].rating -= 0.25;
       events.push({
@@ -1042,15 +1128,35 @@ export function advanceRoundAndSimulateOthers(
   // Advance any Cup brackets that just completed a stage in currentRound
   working = advanceCupBracketsAfterRound(working, working.currentRound);
 
-  // Recover player fitness across squads (Hometown healthPark boosts user club recovery)
+  // Recover player fitness & update ambition/personality morale dynamics
   const parkBonus = working.town.projects.healthPark;
+  const userStarterSet = new Set(working.clubs[working.userClubId].tactics.starterIds);
   const updatedPlayers: Record<string, Player> = { ...working.players };
   for (const p of Object.values(updatedPlayers)) {
-    if (p.fitness < 99) {
-      const recovery = p.clubId === working.userClubId ? 5 + parkBonus : 5;
+    const proRecovery = p.specialTraits?.includes('Profissional exemplar') ? 2 : 0;
+    const staminaRecovery = p.attributes.stamina >= 80 ? 1 : 0;
+    const baseRecovery = p.clubId === working.userClubId ? 5 + parkBonus + proRecovery + staminaRecovery : 5;
+    let nextMorale = p.morale;
+
+    if (p.clubId === working.userClubId) {
+      const isStarting = userStarterSet.has(p.id);
+      if (!isStarting && (p.ambition === 'Quer ser titular' || p.ambition === 'Quer ser a estrela do time')) {
+        nextMorale = clamp(nextMorale - 2, 30, 100);
+      } else if (isStarting && (p.ambition === 'Quer ser titular' || p.ambition === 'Quer ser a estrela do time')) {
+        nextMorale = clamp(nextMorale + 1, 30, 100);
+      } else if (!isStarting && p.ambition === 'Aceita ser reserva') {
+        nextMorale = clamp(nextMorale + (nextMorale < 75 ? 1 : 0), 40, 100);
+      }
+      if (p.specialTraits?.includes('Leal ao clube') && nextMorale < 72) {
+        nextMorale = clamp(nextMorale + 1, 45, 100);
+      }
+    }
+
+    if (p.fitness < 99 || nextMorale !== p.morale) {
       updatedPlayers[p.id] = {
         ...p,
-        fitness: Math.min(100, p.fitness + recovery),
+        fitness: Math.min(100, p.fitness + baseRecovery),
+        morale: nextMorale,
       };
     }
   }
@@ -1179,7 +1285,7 @@ export function advanceRoundAndSimulateOthers(
     personalWealth: working.owner.personalWealth + ownerDividend + passiveIncome,
   };
 
-  // Global Scout Missions Progress
+  // Global Scout Missions Progress (using multi-source uncertainty engine)
   let nextReports = [...working.scoutReports];
   const nextScouts = working.scouts.map((scout) => {
     if (!scout.hired || !scout.assignedRegion) return scout;
@@ -1190,6 +1296,7 @@ export function advanceRoundAndSimulateOthers(
       nextProg -= 100;
       const regionCandidates = Object.values(working.players).filter(
         (p) =>
+          isPlayerActive(p) &&
           p.region === scout.assignedRegion &&
           p.clubId !== working.userClubId &&
           (scout.missionFocus === 'wonderkids' ? p.age <= 22 : true),
@@ -1203,45 +1310,13 @@ export function advanceRoundAndSimulateOthers(
             : regionCandidates[Math.floor(Math.random() * regionCandidates.length)];
 
         const prevReport = existingMap.get(target.id);
-        const newKnowledge = prevReport
-          ? Math.min(100, prevReport.knowledge + 35)
-          : Math.min(95, 45 + scout.judgingAbility * 2);
-
-        const errorMargin = Math.max(
-          0,
-          Math.round((100 - newKnowledge) / 14) + Math.max(0, 18 - scout.judgingPotential),
-        );
-
-        const grade: ScoutReport['grade'] =
-          target.potential >= 88
-            ? 'A+'
-            : target.potential >= 82
-              ? 'A'
-              : target.overall >= 76
-                ? 'B+'
-                : target.overall >= 68
-                  ? 'B'
-                  : 'C';
-
-        const updatedReport: ScoutReport = {
-          id: prevReport ? prevReport.id : `rep_s${working.season}_r${working.currentRound}_${target.id}`,
-          playerId: target.id,
-          scoutId: scout.id,
-          region: target.region,
-          knowledge: newKnowledge,
-          grade,
-          estimatedMinOvr: Math.max(54, target.overall - errorMargin),
-          estimatedMaxOvr: Math.min(99, target.overall + errorMargin),
-          estimatedMinPot: Math.max(64, target.potential - errorMargin),
-          estimatedMaxPot: Math.min(99, target.potential + errorMargin),
-          summary:
-            target.potential >= 84
-              ? `Talento de alto potencial observado em ${target.region}.`
-              : `Relatório positivo para ${target.position} (${target.trait}).`,
-          recommendedFee: Math.round(target.marketValue * 1.05),
-          shortlisted: prevReport ? prevReport.shortlisted : false,
-          discoveredRound: working.currentRound,
-        };
+        const updatedReport = prevReport
+          ? deepenExistingScoutReport(prevReport, target, scout, working.currentRound)
+          : buildScoutReport({
+              player: target,
+              scout,
+              round: working.currentRound,
+            });
 
         nextReports = [
           updatedReport,
@@ -1256,6 +1331,28 @@ export function advanceRoundAndSimulateOthers(
     };
   });
 
+  // Individual Observer Progressive Reports
+  const nextObserverReports = { ...(working.observerReports || {}) };
+  const activeObservedIds = (working.observedPlayerIds || []).filter((pid) => {
+    const p = working.players[pid];
+    return Boolean(p && isPlayerActive(p) && p.clubId !== working.userClubId);
+  });
+  const chiefScout = working.owner.staff.find((s) => s.role === 'Chefe de Olheiros');
+  const observerName = chiefScout
+    ? `Observação · Equipe ${chiefScout.name.split(' ')[0]}`
+    : 'Celso Alencar (Observador)';
+  for (const pid of activeObservedIds) {
+    const target = working.players[pid];
+    if (!target) continue;
+    nextObserverReports[pid] = createOrAdvanceObserverReport({
+      player: target,
+      existing: nextObserverReports[pid],
+      round: working.currentRound,
+      observerName,
+      analyticsLevel: updatedClub.facilities.analytics,
+    });
+  }
+
   const nextRound = working.currentRound + 1;
 
   const afterTick: GameState = {
@@ -1269,6 +1366,8 @@ export function advanceRoundAndSimulateOthers(
     owner: updatedOwner,
     scouts: nextScouts,
     scoutReports: nextReports,
+    observerReports: nextObserverReports,
+    observedPlayerIds: activeObservedIds,
     finances: newFinances.slice(0, 90),
   };
 
@@ -1434,57 +1533,29 @@ export function startNextSeason(state: GameState): GameState {
     leagueObj.prizePoolFirst * Math.max(0.18, 1 - (leagueRank - 1) * 0.08),
   );
 
-  // Archive player stats, progress/regress OVR, age +1
-  const nextPlayers: Record<string, Player> = {};
-  for (const p of Object.values(state.players)) {
-    const club = p.clubId ? state.clubs[p.clubId] : null;
-    const league = club ? state.leagues.find((l) => l.id === club.leagueId) : null;
-    const avg =
-      p.seasonStats.ratingCount > 0
-        ? Number((p.seasonStats.ratingSum / p.seasonStats.ratingCount).toFixed(2))
-        : 6.5;
+  const nextSeasonNum = state.season + 1;
+  const worldSeed = state.worldSeed ?? DEFAULT_WORLD_SEED;
 
-    const historyEntry =
-      p.seasonStats.matches > 0
-        ? [
-            {
-              season: state.season,
-              clubName: club?.shortName || 'Livre',
-              leagueName: league?.name || 'Mundial',
-              matches: p.seasonStats.matches,
-              goals: p.seasonStats.goals,
-              assists: p.seasonStats.assists,
-              avgRating: avg,
-              xg: p.seasonStats.xg,
-            },
-          ]
-        : [];
+  // Steps 1-7 of annual world population cycle:
+  // archive history -> evolve/regress -> age -> retirements -> generate & replenish -> revalue -> rebuild lineups
+  const popCycle = runAnnualWorldPopulationCycle({
+    finishedSeason: state.season,
+    nextSeason: nextSeasonNum,
+    worldSeed,
+    populationSequence: state.populationSequence ?? 1,
+    userClubId: state.userClubId,
+    leagues: state.leagues,
+    clubs: state.clubs,
+    players: state.players,
+    scoutReports: state.scoutReports,
+    observedPlayerIds: state.observedPlayerIds || [],
+    observerReports: state.observerReports || {},
+  });
 
-    let ovrDelta = 0;
-    if (p.age <= 23 && p.overall < p.potential) {
-      const trainingBoost = club ? club.facilities.training * 0.4 : 0.5;
-      ovrDelta = p.seasonStats.matches >= 8 && avg >= 6.8 ? Math.min(3, Math.round(1 + trainingBoost)) : 1;
-    } else if (p.age >= 33) {
-      ovrDelta = p.age >= 36 ? -2 : -1;
-    }
-
-    const nextOvr = Math.max(55, Math.min(96, p.overall + ovrDelta));
-    const nextAge = p.age + 1;
-
-    nextPlayers[p.id] = {
-      ...p,
-      age: nextAge,
-      overall: nextOvr,
-      marketValue: calculateMarketValue(nextOvr, p.potential, nextAge),
-      wage: calculateWeeklyWage(nextOvr),
-      fitness: 100,
-      seasonStats: emptySeasonStats(),
-      careerHistory: [...p.careerHistory, ...historyEntry],
-    };
-  }
+  const nextPlayers = popCycle.players;
 
   // Apply Brazilian Pyramid Promotion & Relegation (Top 3 up, Bottom 3 down)
-  const nextClubs: Record<string, Club> = { ...state.clubs };
+  const nextClubs: Record<string, Club> = { ...popCycle.clubs };
   const prevBrAOrder = sortLeagueStandings(state.standings['br_a'] || {}).map((s) => s.clubId);
   const prevBrBOrder = sortLeagueStandings(state.standings['br_b'] || {}).map((s) => s.clubId);
 
@@ -1567,7 +1638,6 @@ export function startNextSeason(state: GameState): GameState {
     heirs: state.owner.heirs.map((h) => ({ ...h, age: h.age + 1 })),
   };
 
-  const nextSeasonNum = state.season + 1;
   const nextStandings = createInitialStandings(nextClubs);
   const nextFixtures: Fixture[] = [];
 
@@ -1613,11 +1683,16 @@ export function startNextSeason(state: GameState): GameState {
     standings: nextStandings,
     fixtures: nextFixtures,
     cups: nextCups,
+    scoutReports: popCycle.scoutReports,
+    observedPlayerIds: popCycle.observedPlayerIds,
+    observerReports: popCycle.observerReports,
     owner: nextOwner,
     trophyCabinet: nextTrophies,
     awardsHistory: [...state.awardsHistory, userLeagueAward],
     finances: newFinances.slice(0, 90),
     proposals: [],
+    worldSeed,
+    populationSequence: popCycle.populationSequence,
   };
 
   nextState.proposals = generateRoundProposals(nextState);
@@ -1646,6 +1721,12 @@ export function evaluateTransferOffer(
   offerFee: number,
   offeredWage: number,
 ): { accepted: boolean; reason: string; counterFee?: number } {
+  if (!isPlayerActive(player)) {
+    return {
+      accepted: false,
+      reason: `${player.name} já encerrou a carreira e não pode ser contratado.`,
+    };
+  }
   if (offerFee > buyingClub.transferBudget) {
     return {
       accepted: false,
@@ -1692,6 +1773,7 @@ export function executeTransfer(
   contractYears: number,
 ): GameState {
   const player = state.players[playerId];
+  if (!player || !isPlayerActive(player)) return state;
   const buyingClub = state.clubs[state.userClubId];
   const sellingClub = player.clubId ? state.clubs[player.clubId] : null;
 
@@ -1771,9 +1853,11 @@ export function executeTransfer(
 export function sellUserPlayer(state: GameState, playerId: string): GameState {
   const player = state.players[playerId];
   const userClub = state.clubs[state.userClubId];
-  if (!player || player.clubId !== userClub.id) return state;
+  if (!player || !isPlayerActive(player) || player.clubId !== userClub.id) return state;
 
-  const userSquad = Object.values(state.players).filter((p) => p.clubId === userClub.id);
+  const userSquad = Object.values(state.players).filter(
+    (p) => p.clubId === userClub.id && isPlayerActive(p),
+  );
   if (userSquad.length <= 13) return state;
 
   const saleFee = Math.round(player.marketValue * 0.95);
@@ -1835,3 +1919,138 @@ export function sellUserPlayer(state: GameState, playerId: string): GameState {
     ],
   };
 }
+
+export function toggleObservePlayer(
+  state: GameState,
+  playerId: string,
+): { state: GameState; message: string; active: boolean } {
+  const player = state.players[playerId];
+  const userClub = state.clubs[state.userClubId];
+  if (!player || !isPlayerActive(player)) {
+    return {
+      state,
+      message: 'Jogadores aposentados não podem ser colocados em observação.',
+      active: false,
+    };
+  }
+  if (player.clubId === userClub.id) {
+    return {
+      state,
+      message: 'Apenas atletas de fora do elenco precisam de observação individual.',
+      active: false,
+    };
+  }
+
+  const currentObserved = state.observedPlayerIds || [];
+  if (currentObserved.includes(playerId)) {
+    return {
+      state: {
+        ...state,
+        observedPlayerIds: currentObserved.filter((id) => id !== playerId),
+      },
+      message: `Observador liberado do acompanhamento de ${player.name}.`,
+      active: false,
+    };
+  }
+
+  if (currentObserved.length >= MAX_SIMULTANEOUS_OBSERVATIONS) {
+    return {
+      state,
+      message: `Limite de ${MAX_SIMULTANEOUS_OBSERVATIONS} alvos simultâneos em observação individual atingido.`,
+      active: false,
+    };
+  }
+
+  const chiefScout = state.owner.staff.find((s) => s.role === 'Chefe de Olheiros');
+  const observerName = chiefScout
+    ? `Observação · Equipe ${chiefScout.name.split(' ')[0]}`
+    : 'Celso Alencar (Observador)';
+
+  const existing = state.observerReports?.[playerId];
+  const initialObs =
+    existing ??
+    createOrAdvanceObserverReport({
+      player,
+      round: state.currentRound,
+      observerName,
+      analyticsLevel: userClub.facilities.analytics,
+    });
+
+  return {
+    state: {
+      ...state,
+      observedPlayerIds: [...currentObserved, playerId],
+      observerReports: {
+        ...(state.observerReports || {}),
+        [playerId]: initialObs,
+      },
+    },
+    message: `Observador designado para acompanhar ${player.name}. Relatório inicial disponível.`,
+    active: true,
+  };
+}
+
+export function requestScoutReportForPlayer(
+  state: GameState,
+  playerId: string,
+): { state: GameState; message: string } {
+  const player = state.players[playerId];
+  const userClub = state.clubs[state.userClubId];
+  const cost = 60_000;
+  if (!player || !isPlayerActive(player)) {
+    return { state, message: 'Jogador aposentado não pode receber relatório de contratação.' };
+  }
+  if (player.clubId === userClub.id) {
+    return { state, message: 'Jogador já pertence ao seu elenco.' };
+  }
+  if (userClub.balance < cost) {
+    return { state, message: 'Saldo insuficiente para deslocar um olheiro (R$ 60 mil).' };
+  }
+
+  const hiredScouts = state.scouts.filter((s) => s.hired);
+  const matchingScout =
+    hiredScouts.find((s) => s.specialtyRegion === player.region) ??
+    hiredScouts[0] ??
+    state.scouts[0];
+
+  const existing = state.scoutReports.find((r) => r.playerId === playerId);
+  const report = existing
+    ? deepenExistingScoutReport(existing, player, matchingScout, state.currentRound)
+    : buildScoutReport({
+        player,
+        scout: matchingScout,
+        round: state.currentRound,
+      });
+
+  return {
+    state: {
+      ...state,
+      clubs: {
+        ...state.clubs,
+        [userClub.id]: {
+          ...userClub,
+          balance: userClub.balance - cost,
+        },
+      },
+      scoutReports: [
+        report,
+        ...state.scoutReports.filter((r) => r.playerId !== playerId),
+      ],
+      finances: [
+        {
+          id: `fin_scout_req_${playerId}_${Date.now()}`,
+          round: state.currentRound,
+          season: state.season,
+          category: 'Olheiros' as const,
+          description: `Relatório de olheiro: ${player.name} (${matchingScout.name})`,
+          amount: -cost,
+        },
+        ...state.finances,
+      ].slice(0, 90),
+    },
+    message: existing
+      ? `Relatório de ${player.name} atualizado por ${matchingScout.name} (${report.knowledge}% de leitura).`
+      : `${matchingScout.name} enviou o primeiro relatório de ${player.name}.`,
+  };
+}
+

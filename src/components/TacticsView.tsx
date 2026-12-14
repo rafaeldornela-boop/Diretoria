@@ -20,6 +20,7 @@ import {
   getAdjustedSlotCoordinates,
   getPositionFitFactor,
 } from '../engine/tacticsEngine';
+import { formatTenScale, getTopAttributeHighlights } from '../engine/playerIdentityEngine';
 import { Sparkles, Play, Activity, MessageSquare } from 'lucide-react';
 
 interface TacticsViewProps {
@@ -307,8 +308,9 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
               const coords = slotCoords[idx];
               const leftPct = coords.y;
               const topPct = 100 - coords.x;
-              const fit = player ? getPositionFitFactor(player.position, slot.position) : 1;
+              const fit = player ? getPositionFitFactor(player, slot.position) : 1;
               const isSelected = selectedSlotIdx === idx;
+              const topSkill = player ? getTopAttributeHighlights(player, 1)[0] : null;
 
               return (
                 <button
@@ -321,10 +323,14 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
                     transform: 'translate(-50%, -50%)',
                   }}
                   className={`absolute flex flex-col items-center group cursor-pointer focus:outline-none`}
-                  title={player ? `${player.name} (${player.position} · OVR ${player.overall})` : slot.label}
+                  title={
+                    player
+                      ? `${player.name} (${player.position} · ${player.playingProfile}${topSkill ? ` · ${topSkill.label} ${formatTenScale(topSkill.value)}` : ''})`
+                      : slot.label
+                  }
                 >
                   <div
-                    className={`w-9 h-9 rounded-full flex items-center justify-center font-mono text-xs font-bold border-2 shadow-lg transition-transform ${
+                    className={`w-9 h-9 rounded-full flex items-center justify-center font-mono text-[11px] font-bold border-2 shadow-lg transition-transform ${
                       isSelected
                         ? 'scale-115 border-amber-400 bg-amber-500 text-slate-950'
                         : fit < 0.85
@@ -335,7 +341,7 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
                       backgroundColor: isSelected ? undefined : club.primaryColor,
                     }}
                   >
-                    {player ? player.overall : slot.label}
+                    {player ? player.position : slot.label}
                   </div>
                   <span className="mt-0.5 px-1.5 py-0.5 rounded bg-[#09111A]/90 text-[10px] font-semibold text-white whitespace-nowrap max-w-[78px] truncate">
                     {player ? player.name.split(' ').slice(-1)[0] : slot.label}
@@ -538,8 +544,11 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
               <div className="text-xs text-amber-400 font-semibold mb-1">
                 Função Individual · {slots[selectedSlotIdx].label}
               </div>
-              <div className="text-sm font-bold text-white mb-2">
+              <div className="text-sm font-bold text-white mb-0.5">
                 {playersMap[tactics.starterIds[selectedSlotIdx]]?.name}
+              </div>
+              <div className="text-[11px] text-slate-400 mb-2">
+                Perfil natural: <span className="text-emerald-300 font-medium">{playersMap[tactics.starterIds[selectedSlotIdx]]?.playingProfile}</span>
               </div>
               <select
                 value={tactics.slotRoles[selectedSlotIdx] || slots[selectedSlotIdx].defaultRole}
@@ -626,25 +635,31 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
               Banco & Reservas {selectedSlotIdx !== null ? '(Clique para entrar)' : ''}
             </div>
             <div className="space-y-1.5 max-h-[240px] overflow-y-auto pr-1">
-              {reservePool.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  disabled={selectedSlotIdx === null}
-                  onClick={() => handleBenchSwap(p.id)}
-                  className="w-full flex items-center justify-between px-3 py-2 rounded-lg bg-[#0B1117] border border-white/8 hover:border-emerald-500/60 disabled:opacity-75 text-xs cursor-pointer transition-colors"
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="font-mono text-[11px] text-slate-400 w-7 text-left shrink-0">
-                      {p.position}
+              {reservePool.map((p) => {
+                const topSkill = getTopAttributeHighlights(p, 1)[0];
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    disabled={selectedSlotIdx === null}
+                    onClick={() => handleBenchSwap(p.id)}
+                    className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#0B1117] border border-white/8 hover:border-emerald-500/60 disabled:opacity-75 text-xs cursor-pointer transition-colors"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-mono text-[11px] text-slate-400 w-7 text-left shrink-0">
+                        {p.position}
+                      </span>
+                      <div className="min-w-0 text-left">
+                        <div className="text-slate-100 font-medium truncate">{p.name}</div>
+                        <div className="text-[10px] text-slate-500 truncate">{p.playingProfile}</div>
+                      </div>
+                    </div>
+                    <span className="font-mono text-[11px] font-semibold text-emerald-400 tabular-nums shrink-0">
+                      {topSkill ? formatTenScale(topSkill.value) : '—'}
                     </span>
-                    <span className="text-slate-100 font-medium truncate">{p.name}</span>
-                  </div>
-                  <span className="font-mono font-bold text-emerald-400 tabular-nums shrink-0">
-                    {p.overall}
-                  </span>
-                </button>
-              ))}
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>

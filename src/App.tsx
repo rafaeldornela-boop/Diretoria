@@ -36,10 +36,12 @@ import {
   computeSeasonAwards,
   createNewGameState,
   executeTransfer,
+  requestScoutReportForPlayer,
   sellUserPlayer,
   simulateMatchInstant,
   sortLeagueStandings,
   startNextSeason,
+  toggleObservePlayer,
 } from './engine/seasonEngine';
 import {
   buyOwnerAsset,
@@ -60,6 +62,8 @@ import {
   createInitialNewsFeed,
   publishBoardStatement,
 } from './engine/newsEngine';
+import { migrateGameStateIdentity } from './engine/playerIdentityEngine';
+import { deepenExistingScoutReport } from './engine/scoutingEngine';
 import { formatMoney } from './utils/format';
 import { TitleScreen } from './components/TitleScreen';
 import { ClubCrest } from './components/ClubCrest';
@@ -110,7 +114,7 @@ function loadSavedState(): GameState | null {
       if (!Array.isArray(parsed.newsFeed) || parsed.newsFeed.length === 0) {
         parsed.newsFeed = createInitialNewsFeed(parsed);
       }
-      return parsed;
+      return migrateGameStateIdentity(parsed);
     }
   } catch {
     return null;
@@ -159,7 +163,10 @@ export default function App() {
   const userClub = gameState.clubs[gameState.userClubId];
   const userLeague = gameState.leagues.find((l) => l.id === userClub.leagueId);
   const userSquad = useMemo(
-    () => Object.values(gameState.players).filter((p) => p.clubId === userClub.id),
+    () =>
+      Object.values(gameState.players).filter(
+        (p) => p.clubId === userClub.id && p.careerStatus !== 'retired',
+      ),
     [gameState.players, userClub.id],
   );
 
@@ -200,14 +207,16 @@ export default function App() {
 
   // Career Handlers
   const handleStartNewCareer = (clubId: string) => {
-    const fresh = createNewGameState(clubId);
+    const careerSeed = (Math.floor(Math.random() * 1_900_000_000) + 1) ^ (Date.now() & 0x3fffffff);
+    const fresh = createNewGameState(clubId, undefined, { worldSeed: Math.abs(careerSeed) || 1 });
     setGameState(fresh);
     setScreen('playing');
     setActiveTab('overview');
   };
 
   const handleStartCustomHometown = (options: CustomClubOptions) => {
-    const fresh = createNewGameState('hometown_fc', options);
+    const careerSeed = (Math.floor(Math.random() * 1_900_000_000) + 1) ^ (Date.now() & 0x3fffffff);
+    const fresh = createNewGameState('hometown_fc', options, { worldSeed: Math.abs(careerSeed) || 1 });
     setGameState(fresh);
     setScreen('playing');
     setActiveTab('hometown');
@@ -438,7 +447,7 @@ export default function App() {
   const handleDeepenReport = (reportId: string) => {
     const cost = 150_000;
     if (userClub.balance < cost) {
-      showToast('Saldo insuficiente para observação intensiva.');
+      showToast('Saldo insuficiente para aprofundar a observação (R$ 150 mil).');
       return;
     }
     setGameState((prev) => ({
@@ -453,17 +462,24 @@ export default function App() {
       scoutReports: prev.scoutReports.map((r) => {
         if (r.id !== reportId) return r;
         const p = prev.players[r.playerId];
-        return {
-          ...r,
-          knowledge: 100,
-          estimatedMinOvr: p.overall,
-          estimatedMaxOvr: p.overall,
-          estimatedMinPot: p.potential,
-          estimatedMaxPot: p.potential,
-        };
+        if (!p) return r;
+        const scout = prev.scouts.find((s) => s.id === r.scoutId);
+        return deepenExistingScoutReport(r, p, scout, prev.currentRound);
       }),
     }));
-    showToast('Dossiê aprofundado: atributos 100% revelados!');
+    showToast('Dossiê aprofundado: margem de incerteza reduzida com novas observações!');
+  };
+
+  const handleToggleObservePlayer = (playerId: string) => {
+    const res = toggleObservePlayer(gameState, playerId);
+    setGameState(res.state);
+    showToast(res.message);
+  };
+
+  const handleRequestScoutReport = (playerId: string) => {
+    const res = requestScoutReportForPlayer(gameState, playerId);
+    setGameState(res.state);
+    showToast(res.message);
   };
 
   const handleToggleShortlist = (reportId: string) => {
@@ -1000,17 +1016,21 @@ export default function App() {
 
             {activeTab === 'transfers' && (
               <TransfersView
+                state={gameState}
                 leagues={gameState.leagues}
                 clubs={gameState.clubs}
                 players={gameState.players}
                 userClub={userClub}
                 onInspectPlayer={setInspectedPlayer}
                 onNegotiatePlayer={setNegotiatingPlayer}
+                onToggleObservePlayer={handleToggleObservePlayer}
+                onRequestScoutReport={handleRequestScoutReport}
               />
             )}
 
             {activeTab === 'scouting' && (
               <ScoutingView
+                state={gameState}
                 scouts={gameState.scouts}
                 reports={gameState.scoutReports}
                 players={gameState.players}
@@ -1020,6 +1040,7 @@ export default function App() {
                 onAssignScout={handleAssignScout}
                 onDeepenReport={handleDeepenReport}
                 onToggleShortlist={handleToggleShortlist}
+                onToggleObservePlayer={handleToggleObservePlayer}
                 onInspectPlayer={setInspectedPlayer}
                 onNegotiatePlayer={setNegotiatingPlayer}
               />
@@ -1056,6 +1077,7 @@ export default function App() {
       {/* Modals */}
       {inspectedPlayer && (
         <PlayerDetailModal
+          state={gameState}
           player={gameState.players[inspectedPlayer.id] || inspectedPlayer}
           club={
             inspectedPlayer.clubId
@@ -1068,6 +1090,8 @@ export default function App() {
           onToggleTransferList={handleToggleTransferList}
           onSellPlayer={handleSellPlayer}
           onTalkToPlayer={(p) => handleOpenConversation('players', p.id)}
+          onToggleObservePlayer={handleToggleObservePlayer}
+          onRequestScoutReport={handleRequestScoutReport}
         />
       )}
 

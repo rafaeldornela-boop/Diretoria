@@ -7,6 +7,7 @@ import {
   Player,
 } from '../types/game';
 import { formatMoney } from '../utils/format';
+import { potentialToBand } from './playerIdentityEngine';
 
 const MAX_NEWS_FEED = 60;
 
@@ -62,7 +63,7 @@ export function createInitialNewsFeed(state: GameState): NewsArticle[] {
   const club = state.clubs[state.userClubId];
   const league = state.leagues.find((l) => l.id === club.leagueId);
   const squad = Object.values(state.players)
-    .filter((p) => p.clubId === club.id)
+    .filter((p) => p.clubId === club.id && p.careerStatus !== 'retired')
     .sort((a, b) => b.overall - a.overall);
   const starPlayer = squad[0];
   const nextFixture = state.fixtures.find(
@@ -82,6 +83,7 @@ export function createInitialNewsFeed(state: GameState): NewsArticle[] {
   const marketTarget = Object.values(state.players)
     .filter(
       (p) =>
+        p.careerStatus !== 'retired' &&
         p.clubId !== club.id &&
         p.marketValue <= Math.max(club.transferBudget * 1.1, 2_000_000),
     )
@@ -124,7 +126,7 @@ export function createInitialNewsFeed(state: GameState): NewsArticle[] {
         ? `Estreia quente: ${club.name} prepara força máxima contra o ${oppClub.name}`
         : `Pré-temporada fechada: ${club.name} ajusta detalhes finais para a ${league?.name || 'temporada'}`,
       summary: oppClub
-        ? `No duelo de abertura pela ${nextFixture?.competitionName || league?.name || 'competição'} (${nextFixture?.stageName || 'Rodada 1'}), o técnico ${state.owner.coach.name} aposta em ${starPlayer ? `${starPlayer.name} (${starPlayer.position}, OVR ${starPlayer.overall})` : 'um coletivo compacto'} para largar com vitória.`
+        ? `No duelo de abertura pela ${nextFixture?.competitionName || league?.name || 'competição'} (${nextFixture?.stageName || 'Rodada 1'}), o técnico ${state.owner.coach.name} aposta em ${starPlayer ? `${starPlayer.name} (${starPlayer.playingProfile})` : 'um coletivo compacto'} para largar com vitória.`
         : `A comissão técnica de ${state.owner.coach.name} concluiu os últimos treinos táticos destacando ${starPlayer?.name || 'o equilíbrio defensivo'} como principal trunfo do plantel.`,
       quote: {
         speaker: state.owner.coach.name,
@@ -145,7 +147,7 @@ export function createInitialNewsFeed(state: GameState): NewsArticle[] {
         ? `Radar da janela: ${marketTarget.name} (${marketTarget.position}) entra na mira de clubes brasileiros`
         : `Janela aberta: clubes da ${league?.name || 'liga'} mapeiam oportunidades de mercado`,
       summary: marketTarget
-        ? `Avaliado em ${formatMoney(marketTarget.marketValue)}, o atleta de ${marketTarget.age} anos (OVR ${marketTarget.overall}) chama atenção pelo potencial (${marketTarget.potential}) e pode ser monitorado pelo diretor ${state.owner.sportingDirector.name}.`
+        ? `Avaliado em ${formatMoney(marketTarget.marketValue)}, o ${marketTarget.playingProfile.toLowerCase()} de ${marketTarget.age} anos chama atenção nos bastidores (${potentialToBand(marketTarget.potential, marketTarget.age)}) e pode entrar no radar do diretor ${state.owner.sportingDirector.name}.`
         : `Com a abertura oficial do calendário, executivos de futebol intensificam reuniões com olheiros globais em busca de reforços pontuais.`,
     },
     {
@@ -282,13 +284,18 @@ export function generateRoundNewsArticles(
   // 2. TRANSFER MARKET ARTICLE (dynamic rumor / scouting spotlight / rival transfer buzz)
   const marketCycle = (completedRound + state.season) % 3;
   const externalCandidates = Object.values(state.players)
-    .filter((p) => p.clubId !== club.id && p.overall >= Math.max(62, club.reputation - 10))
+    .filter(
+      (p) =>
+        p.careerStatus !== 'retired' &&
+        p.clubId !== club.id &&
+        p.overall >= Math.max(62, club.reputation - 10),
+    )
     .sort((a, b) => b.potential - a.potential);
   const pickedTarget =
     externalCandidates[(completedRound * 7 + state.season * 3) % Math.max(1, externalCandidates.length)];
 
   const userSquad = Object.values(state.players)
-    .filter((p) => p.clubId === club.id)
+    .filter((p) => p.clubId === club.id && p.careerStatus !== 'retired')
     .sort((a, b) => b.seasonStats.goals + b.seasonStats.assists - (a.seasonStats.goals + a.seasonStats.assists));
   const hotUserPlayer = userSquad[0];
 
@@ -304,7 +311,7 @@ export function generateRoundNewsArticles(
       read: false,
       relatedPlayerId: pickedTarget.id,
       headline: `Mercado da Bola: ${pickedTarget.name} (${pickedTarget.position}) se valoriza e desperta interesse`,
-      summary: `${ownerClub ? `Destaque do ${ownerClub.name}` : 'Monitorado por olheiros sul-americanos'}, o jogador de ${pickedTarget.age} anos (OVR ${pickedTarget.overall} / POT ${pickedTarget.potential}) tem passe estimado em ${formatMoney(pickedTarget.marketValue)} e aparece como opção estratégica na janela.`,
+      summary: `${ownerClub ? `Destaque do ${ownerClub.name}` : 'Monitorado por olheiros sul-americanos'}, o ${pickedTarget.playingProfile.toLowerCase()} de ${pickedTarget.age} anos tem passe estimado em ${formatMoney(pickedTarget.marketValue)} e aparece como opção estratégica na janela.`,
     });
   } else if (marketCycle === 1 && hotUserPlayer) {
     const rivalClubs = Object.values(state.clubs).filter(
@@ -435,11 +442,11 @@ export function createTransferNewsArticle(
       relatedClubId: club.id,
       relatedPlayerId: player.id,
       headline: `OFICIAL: ${club.name} anuncia contratação de ${player.name} por ${formatMoney(fee)}`,
-      summary: `${otherClub ? `Vindo do ${otherClub.name}` : 'Contratado como oportunidade de mercado'}, o ${player.position} de ${player.age} anos (OVR ${player.overall}) já está integrado ao grupo comandado por ${state.owner.coach.name}.`,
+      summary: `${otherClub ? `Vindo do ${otherClub.name}` : 'Contratado como oportunidade de mercado'}, o ${player.playingProfile} de ${player.age} anos já está integrado ao grupo comandado por ${state.owner.coach.name}.`,
       quote: {
         speaker: state.owner.sportingDirector.name,
         role: 'Diretor de Futebol',
-        text: `Trabalhamos junto ao Presidente ${state.owner.name} para viabilizar a chegada do ${player.name}. Ele eleva imediatamente o patamar técnico do nosso elenco.`,
+        text: `Trabalhamos junto ao Presidente ${state.owner.name} para viabilizar a chegada do ${player.name}. Ele agrega características raras ao nosso modelo de jogo.`,
       },
     };
   }
@@ -456,7 +463,7 @@ export function createTransferNewsArticle(
     relatedClubId: club.id,
     relatedPlayerId: player.id,
     headline: `Negócio fechado: ${club.name} acerta venda de ${player.name} ao ${otherClub?.name || 'mercado'} por ${formatMoney(fee)}`,
-    summary: `A diretoria confirmou a transferência definitiva do atleta (${player.position}, OVR ${player.overall}), reforçando o caixa do clube para novos investimentos no plantel e na cidade.`,
+    summary: `A diretoria confirmou a transferência definitiva do ${player.playingProfile.toLowerCase()} (${player.position}), reforçando o caixa do clube para novos investimentos no plantel e na cidade.`,
     quote: {
       speaker: state.owner.name,
       role: `Presidente do ${club.shortName}`,
@@ -610,7 +617,7 @@ export function publishBoardStatement(
   };
 
   const userSquadIds = Object.values(nextPlayers)
-    .filter((p) => p.clubId === club.id)
+    .filter((p) => p.clubId === club.id && p.careerStatus !== 'retired')
     .map((p) => p.id);
 
   let headline = '';

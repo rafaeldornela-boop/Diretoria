@@ -328,8 +328,8 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
                         <span className="text-xs font-bold text-white truncate">
                           {p.name}
                         </span>
-                        <span className="text-xs font-mono font-bold text-emerald-400 tabular-nums shrink-0">
-                          OVR {p.overall}
+                        <span className="text-[11px] text-emerald-400 font-medium truncate max-w-[130px] shrink-0">
+                          {p.playingProfile}
                         </span>
                       </div>
                       <div className="flex items-center justify-between text-[11px] text-slate-400 mt-0.5 font-mono tabular-nums">

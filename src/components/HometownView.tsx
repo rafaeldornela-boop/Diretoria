@@ -22,6 +22,7 @@ import {
   TOWN_TIER_LABELS,
 } from '../engine/hometownEngine';
 import { COACH_CONTACT_ID } from '../engine/presidentConversationEngine';
+import { potentialToBand } from '../engine/playerIdentityEngine';
 import { formatMoney } from '../utils/format';
 import { CharacterPortrait } from './CharacterPortrait';
 
@@ -262,7 +263,7 @@ export const HometownView: React.FC<Props> = ({
                           ) : null}
                           {prop.youthCandidate ? (
                             <span>
-                              Jovem {prop.youthCandidate.position} ({prop.youthCandidate.age}a) · OVR {prop.youthCandidate.overall} / POT {prop.youthCandidate.potential}
+                              Jovem {prop.youthCandidate.position} ({prop.youthCandidate.age}a) · {prop.youthCandidate.playingProfile || 'Promessa da Base'} · {prop.youthCandidate.potentialBand || potentialToBand(prop.youthCandidate.potential, prop.youthCandidate.age)}
                             </span>
                           ) : null}
                           {!prop.sponsorWeeklyBonus && !prop.populationDelta && !prop.npcApprovalDelta && !prop.youthCandidate ? (
@@ -559,7 +560,7 @@ export const HometownView: React.FC<Props> = ({
                       <div className="flex items-center justify-between">
                         <h4 className="text-sm font-bold text-white">{coach.name}</h4>
                         <span className="text-xs font-bold text-amber-300 tabular-nums">
-                          OVR {coach.rating}
+                          Tática {coach.rating}
                         </span>
                       </div>
                       <p className="text-xs text-slate-300">

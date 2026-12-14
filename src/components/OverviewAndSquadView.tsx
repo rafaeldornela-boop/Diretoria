@@ -4,6 +4,10 @@ import { Club, Fixture, LeagueStanding, NewsArticle, Player, TownState } from '.
 import { ClubCrest } from './ClubCrest';
 import { CharacterPortrait } from './CharacterPortrait';
 import { TOWN_TIER_LABELS } from '../engine/hometownEngine';
+import {
+  formatTenScale,
+  getTopAttributeHighlights,
+} from '../engine/playerIdentityEngine';
 import { formatMoney } from '../utils/format';
 import { ArrowUpRight, Building2, FastForward, MessageSquare, Newspaper, Play, SkipForward, Trophy, Users } from 'lucide-react';
 
@@ -301,11 +305,14 @@ export const OverviewAndSquadView: React.FC<OverviewAndSquadViewProps> = ({
               <span className="font-bold text-white">{squad.length} atletas</span>
             </div>
             <div className="flex justify-between">
-              <span className="text-slate-400 font-sans">Média de OVR</span>
+              <span className="text-slate-400 font-sans">Média de Idade</span>
               <span className="font-bold text-sky-400">
                 {(
-                  squad.reduce((acc, p) => acc + p.overall, 0) / Math.max(1, squad.length)
-                ).toFixed(1)}
+                  squad.reduce((acc, p) => acc + p.age, 0) / Math.max(1, squad.length)
+                )
+                  .toFixed(1)
+                  .replace('.', ',')}{' '}
+                anos
               </span>
             </div>
           </div>
@@ -480,12 +487,10 @@ export const OverviewAndSquadView: React.FC<OverviewAndSquadViewProps> = ({
                 <th className="py-2.5 px-4 font-semibold">Jogador</th>
                 <th className="py-2.5 px-2.5 font-semibold">Status</th>
                 <th className="py-2.5 px-2.5 font-semibold">Pos</th>
+                <th className="py-2.5 px-2.5 font-semibold">Perfil & Qualidades (0–10)</th>
                 <th className="py-2.5 px-2.5 font-semibold text-right">Idade</th>
-                <th className="py-2.5 px-2.5 font-semibold text-right">OVR</th>
-                <th className="py-2.5 px-2.5 font-semibold text-right">POT</th>
                 <th className="py-2.5 px-2.5 font-semibold text-right">Físico</th>
-                <th className="py-2.5 px-2.5 font-semibold text-right">Gols</th>
-                <th className="py-2.5 px-2.5 font-semibold text-right">Ast</th>
+                <th className="py-2.5 px-2.5 font-semibold text-right">G / A</th>
                 <th className="py-2.5 px-2.5 font-semibold text-right">Nota</th>
                 <th className="py-2.5 px-2.5 font-semibold text-right">Valor</th>
                 <th className="py-2.5 px-4 font-semibold text-right">Gabinete</th>
@@ -496,8 +501,9 @@ export const OverviewAndSquadView: React.FC<OverviewAndSquadViewProps> = ({
                 const isStarter = starterSet.has(p.id);
                 const avg =
                   p.seasonStats.ratingCount > 0
-                    ? (p.seasonStats.ratingSum / p.seasonStats.ratingCount).toFixed(1)
+                    ? (p.seasonStats.ratingSum / p.seasonStats.ratingCount).toFixed(1).replace('.', ',')
                     : '—';
+                const topQuals = getTopAttributeHighlights(p, 2);
                 return (
                   <tr
                     key={p.id}
@@ -511,7 +517,7 @@ export const OverviewAndSquadView: React.FC<OverviewAndSquadViewProps> = ({
                       >
                         <div className="font-semibold text-white">{p.name}</div>
                         <div className="text-[11px] text-slate-400">
-                          {p.nationality} · {p.role}
+                          {p.nationality} · {p.specialTraits?.[0] || p.trait}
                         </div>
                       </button>
                     </td>
@@ -526,13 +532,27 @@ export const OverviewAndSquadView: React.FC<OverviewAndSquadViewProps> = ({
                         {isStarter ? 'Titular' : 'Reserva'}
                       </span>
                     </td>
-                    <td className="py-2.5 px-2.5 text-slate-300 font-semibold">{p.position}</td>
+                    <td className="py-2.5 px-2.5 text-slate-300 font-semibold">
+                      {p.position}
+                      {p.secondaryPositions?.[0] && (
+                        <span className="text-[10px] text-slate-500 ml-0.5">
+                          /{p.secondaryPositions[0]}
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-2.5 font-sans">
+                      <div className="text-slate-100 font-medium">{p.playingProfile}</div>
+                      <div className="text-[11px] font-mono tabular-nums text-sky-300">
+                        {topQuals
+                          .map((q) => `${q.label.split(' ')[0]} ${formatTenScale(q.value)}`)
+                          .join(' · ')}
+                      </div>
+                    </td>
                     <td className="py-2.5 px-2.5 text-right">{p.age}</td>
-                    <td className="py-2.5 px-2.5 text-right font-bold text-white">{p.overall}</td>
-                    <td className="py-2.5 px-2.5 text-right text-emerald-400">{p.potential}</td>
                     <td className="py-2.5 px-2.5 text-right">{p.fitness}%</td>
-                    <td className="py-2.5 px-2.5 text-right">{p.seasonStats.goals}</td>
-                    <td className="py-2.5 px-2.5 text-right">{p.seasonStats.assists}</td>
+                    <td className="py-2.5 px-2.5 text-right">
+                      {p.seasonStats.goals} / {p.seasonStats.assists}
+                    </td>
                     <td className="py-2.5 px-2.5 text-right text-amber-400">{avg}</td>
                     <td className="py-2.5 px-2.5 text-right text-slate-200">
                       {formatMoney(p.marketValue)}

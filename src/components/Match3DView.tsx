@@ -1490,7 +1490,7 @@ export const Match3DView: React.FC<Match3DViewProps> = ({
                             {bp.position} · {bp.name}
                           </span>
                           <span className="font-mono text-[11px] text-sky-400 tabular-nums">
-                            {bp.overall}
+                            {bp.fitness}%
                           </span>
                         </button>
                       );

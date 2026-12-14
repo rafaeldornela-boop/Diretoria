@@ -39,6 +39,78 @@ export type PlayerRole =
   | 'Falso 9'
   | 'Centroavante Fixo';
 
+export type PlayingProfile =
+  | 'Goleiro Líbero'
+  | 'Goleiro Clássico'
+  | 'Zagueiro Destruidor'
+  | 'Zagueiro Construtor'
+  | 'Zagueiro de Antecipação'
+  | 'Lateral Ofensivo'
+  | 'Lateral Defensivo'
+  | 'Volante Marcador'
+  | 'Volante Construtor'
+  | 'Box-to-Box'
+  | 'Armador'
+  | 'Ponta Driblador'
+  | 'Ponta Velocista'
+  | 'Centroavante de Referência'
+  | 'Atacante Móvel'
+  | 'Finalizador';
+
+export type PlayerSpecialTrait =
+  | 'Líder nato'
+  | 'Profissional exemplar'
+  | 'Temperamental'
+  | 'Inconsistente'
+  | 'Decisivo'
+  | 'Treme em grandes jogos'
+  | 'Bom em jogos decisivos'
+  | 'Forte mentalmente'
+  | 'Individualista'
+  | 'Ambicioso'
+  | 'Leal ao clube'
+  | 'Propenso a perder a concentração';
+
+export type PlayerAmbition =
+  | 'Quer ser titular'
+  | 'Quer ser a estrela do time'
+  | 'Aceita ser reserva'
+  | 'Quer jogar em um clube maior'
+  | 'Deseja aumentar seu salário'
+  | 'Busca oportunidades na seleção';
+
+export type PersonalityArchetype =
+  | 'Líder de Vestiário'
+  | 'Profissional Exemplar'
+  | 'Competitivo & Ambicioso'
+  | 'Frio & Equilibrado'
+  | 'Leal ao Clube'
+  | 'Temperamental'
+  | 'Irregular';
+
+export interface PlayerPersonality {
+  archetype: PersonalityArchetype;
+  professionalism: number; // 0-100
+  ambition: number; // 0-100
+  temperament: number; // 0-100 (higher = calmer)
+  composure: number; // 0-100
+  loyalty: number; // 0-100
+  consistency: number; // 0-100
+}
+
+export interface AttributeRange {
+  min: number; // 0-100 internal scale
+  max: number;
+}
+
+export type PotentialBand =
+  | 'Limitado'
+  | 'Comum'
+  | 'Promissor'
+  | 'Alto Potencial'
+  | 'Diferenciado'
+  | 'Talento Raro';
+
 export type StateCupId =
   | 'est_sp'
   | 'est_rj'
@@ -106,6 +178,15 @@ export type ScoutingRegion =
   | 'Ásia & Oceania'
   | 'América do Norte';
 
+export type PlayerCareerStatus = 'active' | 'retired';
+
+export type PlayerOriginType =
+  | 'initial_world'
+  | 'club_youth_intake'
+  | 'regional_emergence'
+  | 'free_agent_pool'
+  | 'scout_discovery';
+
 export interface Player {
   id: string;
   name: string;
@@ -113,8 +194,11 @@ export interface Player {
   region: ScoutingRegion;
   age: number;
   position: Position;
-  overall: number;
-  potential: number;
+  secondaryPositions: Position[];
+  positionFamiliarity: Partial<Record<Position, number>>;
+  playingProfile: PlayingProfile;
+  overall: number; // hidden internal reference (0-99)
+  potential: number; // hidden internal ceiling (0-99)
   marketValue: number; // in BRL (Reais)
   wage: number; // weekly BRL
   contractYears: number;
@@ -124,9 +208,16 @@ export interface Player {
   attributes: PlayerAttributes;
   role: PlayerRole;
   trait: string;
-  clubId: string | null; // null = free agent / wonderkid prospect pool
+  specialTraits: PlayerSpecialTrait[];
+  personality: PlayerPersonality;
+  ambition: PlayerAmbition;
+  clubId: string | null; // null = free agent / wonderkid prospect pool / retired
   isTransferListed: boolean;
   isHomegrown?: boolean;
+  careerStatus?: PlayerCareerStatus; // defaults to 'active' for backward compatibility
+  retiredSeason?: number;
+  originType?: PlayerOriginType;
+  generatedSeason?: number;
   seasonStats: PlayerSeasonStats;
   careerHistory: SeasonHistoryEntry[];
 }
@@ -280,6 +371,8 @@ export interface ScoutReport {
   id: string;
   playerId: string;
   scoutId: string;
+  scoutName?: string;
+  scoutAccuracy?: number; // 1-20
   region: ScoutingRegion;
   knowledge: number; // 0-100
   grade: 'A+' | 'A' | 'B+' | 'B' | 'C';
@@ -287,10 +380,59 @@ export interface ScoutReport {
   estimatedMaxOvr: number;
   estimatedMinPot: number;
   estimatedMaxPot: number;
+  estimatedAttributes?: Record<keyof PlayerAttributes, AttributeRange>;
+  potentialBand?: PotentialBand;
+  observedProfile?: PlayingProfile;
+  discoveredTraits?: PlayerSpecialTrait[];
+  strengths?: string[];
+  weaknesses?: string[];
+  uncertainty?: number; // error half-width in 0-10 scale
   summary: string;
   recommendedFee: number;
   shortlisted: boolean;
   discoveredRound: number;
+}
+
+export type ObserverStage = 'inicial' | 'acompanhamento' | 'completo';
+
+export interface ObserverReport {
+  playerId: string;
+  observerName: string;
+  stage: ObserverStage;
+  roundsWatched: number;
+  startedRound: number;
+  lastUpdatedRound: number;
+  discoveredTraits: PlayerSpecialTrait[];
+  discoveredAmbition?: PlayerAmbition;
+  discoveredPersonality?: PersonalityArchetype;
+  observedProfile: PlayingProfile;
+  fieldStrengths: string[];
+  fieldLimitations: string[];
+  behavioralNotes: string;
+  reliability: number; // 0-100
+  refinedAttributes: Record<keyof PlayerAttributes, AttributeRange>;
+  potentialBand: PotentialBand;
+}
+
+export type DirectorVerdict =
+  | 'Recomenda Forte'
+  | 'Recomenda com Ressalvas'
+  | 'Monitorar'
+  | 'Desaconselha';
+
+export interface SportingDirectorAssessment {
+  playerId: string;
+  directorName: string;
+  verdict: DirectorVerdict;
+  tacticalFitScore: number; // 0-100
+  tacticalFitLabel: 'Encaixe Ideal' | 'Compatível' | 'Adaptação Necessária' | 'Fora do Modelo';
+  squadNeedLevel: 'Prioridade Alta' | 'Carência Moderada' | 'Elenco Coberto';
+  financialVerdict: string;
+  personalityNote: string;
+  agreesWithScouts: boolean;
+  disagreementReason?: string;
+  summary: string;
+  recommendedMaxFee: number;
 }
 
 export interface FinancialRecord {
@@ -491,6 +633,13 @@ export interface ExecutiveProposal {
     age: number;
     overall: number;
     potential: number;
+    playingProfile?: PlayingProfile;
+    potentialBand?: PotentialBand;
+    specialTraits?: PlayerSpecialTrait[];
+    ambition?: PlayerAmbition;
+    personality?: PlayerPersonality;
+    attributes?: PlayerAttributes;
+    secondaryPositions?: Position[];
   };
   npcId?: string;
   npcApprovalDelta?: number;
@@ -573,6 +722,8 @@ export interface GameState {
   cups: CupTournament[];
   scouts: Scout[];
   scoutReports: ScoutReport[];
+  observerReports: Record<string, ObserverReport>;
+  observedPlayerIds: string[];
   finances: FinancialRecord[];
   awardsHistory: SeasonAward[];
   lastMatchResult: Fixture | null;
@@ -585,4 +736,6 @@ export interface GameState {
   newsFeed: NewsArticle[];
   lastBoardStatementRound?: number;
   lastBoardStatementSeason?: number;
+  worldSeed?: number;
+  populationSequence?: number;
 }

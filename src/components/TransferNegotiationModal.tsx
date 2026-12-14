@@ -66,7 +66,7 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
               {sellingClub ? `Negociando com ${sellingClub.name}` : 'Contratação de Promessa Global'}
             </div>
             <h2 className="font-display text-lg font-bold text-white">
-              Proposta por {player.name} ({player.position} · OVR {player.overall})
+              Proposta por {player.name} ({player.position} · {player.age} anos)
             </h2>
           </div>
           <button

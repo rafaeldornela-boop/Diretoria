@@ -110,7 +110,22 @@ const POSITION_COMPATIBILITY: Record<Position, Position[]> = {
   ATA: ['ATA', 'PD', 'PE', 'MEI'],
 };
 
-export function getPositionFitFactor(playerPos: Position, slotPos: Position): number {
+export function getPositionFitFactor(
+  playerOrPos: Position | Player,
+  slotPos: Position,
+): number {
+  if (typeof playerOrPos !== 'string') {
+    const player = playerOrPos;
+    if (player.position === slotPos) return 1.0;
+    const explicitFam = player.positionFamiliarity?.[slotPos];
+    if (typeof explicitFam === 'number') {
+      // 60-92 familiarity maps smoothly to 0.84-0.97 fit
+      return Math.max(0.75, Math.min(0.98, 0.62 + (explicitFam / 100) * 0.37));
+    }
+    if (player.secondaryPositions?.includes(slotPos)) return 0.92;
+    return getPositionFitFactor(player.position, slotPos);
+  }
+  const playerPos = playerOrPos;
   if (playerPos === slotPos) return 1.0;
   const compat = POSITION_COMPATIBILITY[slotPos] || [];
   const idx = compat.indexOf(playerPos);
@@ -155,7 +170,9 @@ export function autoPickBestLineup(
   formation: FormationKey,
 ): { starterIds: string[]; benchIds: string[] } {
   const slots = FORMATION_SLOTS[formation];
-  const available = [...squadPlayers].sort((a, b) => b.overall - a.overall);
+  const available = squadPlayers
+    .filter((p) => p.careerStatus !== 'retired')
+    .sort((a, b) => b.overall - a.overall);
   const used = new Set<string>();
   const starterIds: string[] = new Array(11);
 
@@ -175,7 +192,7 @@ export function autoPickBestLineup(
       let bestScore = -1;
       for (const p of available) {
         if (used.has(p.id)) continue;
-        const score = p.overall * getPositionFitFactor(p.position, slot.position);
+        const score = p.overall * getPositionFitFactor(p, slot.position);
         if (score > bestScore) {
           bestScore = score;
           bestPlayer = p;
@@ -218,29 +235,50 @@ export function computeTacticalMetrics(
     const adj = getAdjustedSlotCoordinates(slot, tactics);
     coords.push(adj);
 
-    if (!player) return;
+    if (!player || player.careerStatus === 'retired') return;
 
-    const fit = getPositionFitFactor(player.position, slot.position);
+    const fit = getPositionFitFactor(player, slot.position);
     fitSum += fit * 100;
     const moraleFactor = 0.92 + (player.morale / 100) * 0.1;
     const fitnessFactor = 0.85 + (player.fitness / 100) * 0.15;
-    const effOvr = player.overall * fit * moraleFactor * fitnessFactor;
+    const leadershipBoost = player.specialTraits?.includes('Líder nato') ? 1.015 : 1.0;
+    const effOvr = player.overall * fit * moraleFactor * fitnessFactor * leadershipBoost;
     paceSum += player.attributes.pace;
 
+    const prof = player.playingProfile;
+    const atkProfileBonus =
+      prof === 'Finalizador' || prof === 'Ponta Driblador' || prof === 'Ponta Velocista' || prof === 'Atacante Móvel'
+        ? 1.8
+        : prof === 'Lateral Ofensivo'
+          ? 1.0
+          : 0;
+    const midProfileBonus =
+      prof === 'Armador' || prof === 'Volante Construtor' || prof === 'Box-to-Box' || prof === 'Zagueiro Construtor'
+        ? 1.6
+        : 0;
+    const defProfileBonus =
+      prof === 'Zagueiro Destruidor' ||
+      prof === 'Zagueiro de Antecipação' ||
+      prof === 'Volante Marcador' ||
+      prof === 'Lateral Defensivo' ||
+      prof === 'Goleiro Clássico'
+        ? 1.8
+        : 0;
+
     if (slot.position === 'ATA' || slot.position === 'PD' || slot.position === 'PE' || slot.position === 'MEI') {
-      atkSum += effOvr * 0.65 + player.attributes.finishing * 0.2 + player.attributes.dribbling * 0.15;
+      atkSum += effOvr * 0.62 + player.attributes.finishing * 0.2 + player.attributes.dribbling * 0.18 + atkProfileBonus;
       atkCount++;
     }
     if (slot.position === 'VOL' || slot.position === 'MC' || slot.position === 'MEI') {
-      midSum += effOvr * 0.6 + player.attributes.passing * 0.25 + player.attributes.vision * 0.15;
+      midSum += effOvr * 0.58 + player.attributes.passing * 0.24 + player.attributes.vision * 0.18 + midProfileBonus;
       midCount++;
     }
     if (slot.position === 'GOL' || slot.position === 'ZAG' || slot.position === 'LD' || slot.position === 'LE' || slot.position === 'VOL') {
       const defAttr =
         slot.position === 'GOL'
           ? player.attributes.goalkeeping
-          : (player.attributes.tackling + player.attributes.marking) / 2;
-      defSum += effOvr * 0.65 + defAttr * 0.35;
+          : (player.attributes.tackling * 0.4 + player.attributes.marking * 0.4 + player.attributes.strength * 0.2);
+      defSum += effOvr * 0.62 + defAttr * 0.38 + defProfileBonus;
       defCount++;
     }
   });

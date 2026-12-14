@@ -12,6 +12,15 @@ import {
 } from '../types/game';
 import { autoPickBestLineup, FORMATION_SLOTS } from '../engine/tacticsEngine';
 import {
+  computeHiddenOverallFromAttributes,
+  derivePositionalIdentity,
+  generateCoherentPersonalityAndTraits,
+  generateSpecializedAttributes,
+  inferPlayingProfile,
+  mapProfileToTacticalRole,
+  sampleProceduralPlayerLevel,
+} from '../engine/playerIdentityEngine';
+import {
   BRAZILIAN_CLUB_SEEDS,
   ClubSeed,
   CONMEBOL_CLUB_SEEDS,
@@ -839,7 +848,16 @@ const EUROPEAN_CLUB_SEEDS: Omit<ClubSeed, 'city'>[] = [
   },
 ];
 
-const FIRST_NAMES_BY_REGION: Record<ScoutingRegion, string[]> = {
+export const ALL_SCOUTING_REGIONS: ScoutingRegion[] = [
+  'América do Sul',
+  'Europa Ocidental',
+  'Europa Oriental',
+  'África',
+  'Ásia & Oceania',
+  'América do Norte',
+];
+
+export const FIRST_NAMES_BY_REGION: Record<ScoutingRegion, string[]> = {
   'América do Sul': ['Gabriel', 'Lucas', 'Matheus', 'Enzo', 'Thiago', 'Rafael', 'Julián', 'Santiago', 'Diego', 'Cauã', 'João', 'Bruno', 'Vinícius', 'Rodrigo'],
   'Europa Ocidental': ['Léo', 'Hugo', 'Liam', 'Oliver', 'Marco', 'Matteo', 'Lukas', 'Julian', 'Pablo', 'Carlos', 'Jules', 'Noah', 'Tomás', 'Diogo'],
   'Europa Oriental': ['Luka', 'Nikola', 'Stefan', 'Marko', 'Aleksandar', 'Piotr', 'Jan', 'Filip', 'Jakub', 'Ivan', 'Marek', 'Davit'],
@@ -848,7 +866,7 @@ const FIRST_NAMES_BY_REGION: Record<ScoutingRegion, string[]> = {
   'América do Norte': ['Tyler', 'Weston', 'Christian', 'Alphonso', 'Jonathan', 'Diego', 'Mateo', 'Caleb', 'Brenden', 'Liam'],
 };
 
-const LAST_NAMES_BY_REGION: Record<ScoutingRegion, string[]> = {
+export const LAST_NAMES_BY_REGION: Record<ScoutingRegion, string[]> = {
   'América do Sul': ['Silva', 'Santos', 'Oliveira', 'Pereira', 'Costa', 'Almeida', 'Fernández', 'González', 'Ríos', 'Gómez', 'Moreira', 'Cardozo', 'Mendes'],
   'Europa Ocidental': ['Dupont', 'Moreau', 'Rossi', 'Conti', 'Weber', 'Keller', 'García', 'Ruiz', 'Smith', 'Taylor', 'Ferreira', 'Sousa', 'De Vries'],
   'Europa Oriental': ['Petrović', 'Kovačić', 'Nowak', 'Zieliński', 'Novák', 'Horváth', 'Modrić', 'Vlahović', 'Popescu', 'Kvaratskhelia', 'Džeko'],
@@ -857,7 +875,7 @@ const LAST_NAMES_BY_REGION: Record<ScoutingRegion, string[]> = {
   'América do Norte': ['Adams', 'McKennie', 'Pulisic', 'Davies', 'Reyna', 'Giménez', 'Álvarez', 'Lozano', 'Pepi', 'Aaronson'],
 };
 
-const NATIONALITIES_BY_REGION: Record<ScoutingRegion, string[]> = {
+export const NATIONALITIES_BY_REGION: Record<ScoutingRegion, string[]> = {
   'América do Sul': ['Brasil', 'Argentina', 'Uruguai', 'Colômbia', 'Equador', 'Paraguai'],
   'Europa Ocidental': ['França', 'Espanha', 'Inglaterra', 'Itália', 'Alemanha', 'Portugal', 'Holanda'],
   'Europa Oriental': ['Croácia', 'Sérvia', 'Polônia', 'Rep. Tcheca', 'Ucrânia', 'Geórgia'],
@@ -984,7 +1002,7 @@ export function calculateWeeklyWage(overall: number): number {
   return Math.max(5_000, Math.round(raw / 500) * 500);
 }
 
-const SQUAD_POSITION_TEMPLATE: Position[] = [
+export const SQUAD_POSITION_TEMPLATE: Position[] = [
   'GOL', 'GOL',
   'ZAG', 'ZAG', 'ZAG', 'ZAG',
   'LD', 'LD',
@@ -1086,13 +1104,33 @@ export function generateWorldDatabase(customClub?: CustomClubOptions) {
 
   const allSeeds: ClubSeed[] = [...brazilianSeeds, ...CONMEBOL_CLUB_SEEDS, ...europeanSeeds];
 
+  const leagueTierById: Record<string, number> = {};
+  for (const lg of WORLD_LEAGUES) leagueTierById[lg.id] = lg.tier;
+
   for (const seed of allSeeds) {
     const clubPlayers: Player[] = [];
     const filledPositions = new Map<Position, number>();
+    const leagueTier = leagueTierById[seed.leagueId] ?? 2;
 
     // Add real signature players first
     for (const star of seed.stars) {
       const id = `p_${playerSeq++}`;
+      const attrs = generateSpecializedAttributes(star.pos, star.ovr, rand);
+      const playingProfile = inferPlayingProfile(star.pos, attrs);
+      const { secondaryPositions, positionFamiliarity } = derivePositionalIdentity(
+        star.pos,
+        attrs,
+        rand,
+      );
+      const { personality, specialTraits, ambition } = generateCoherentPersonalityAndTraits({
+        age: star.age,
+        hiddenLevel: star.ovr,
+        potential: star.pot,
+        position: star.pos,
+        attributes: attrs,
+        leagueTier,
+        rng: rand,
+      });
       const value = calculateMarketValue(star.ovr, star.pot, star.age);
       const wage = calculateWeeklyWage(star.ovr);
       const player: Player = {
@@ -1102,6 +1140,9 @@ export function generateWorldDatabase(customClub?: CustomClubOptions) {
         region: seed.region,
         age: star.age,
         position: star.pos,
+        secondaryPositions,
+        positionFamiliarity,
+        playingProfile,
         overall: star.ovr,
         potential: star.pot,
         marketValue: value,
@@ -1110,11 +1151,17 @@ export function generateWorldDatabase(customClub?: CustomClubOptions) {
         morale: 76 + Math.floor(rand() * 18),
         fitness: 92 + Math.floor(rand() * 8),
         form: [7.0, 7.3, 6.9, 7.5, 7.2],
-        attributes: buildAttributesForPosition(star.pos, star.ovr, rand),
-        role: defaultRoleForPos(star.pos),
-        trait: TRAITS[Math.floor(rand() * TRAITS.length)],
+        attributes: attrs,
+        role: mapProfileToTacticalRole(playingProfile, star.pos),
+        trait: specialTraits[0],
+        specialTraits,
+        personality,
+        ambition,
         clubId: seed.id,
         isTransferListed: false,
+        careerStatus: 'active',
+        originType: 'initial_world',
+        generatedSeason: 1,
         seasonStats: emptySeasonStats(),
         careerHistory: [],
       };
@@ -1123,7 +1170,7 @@ export function generateWorldDatabase(customClub?: CustomClubOptions) {
       filledPositions.set(star.pos, (filledPositions.get(star.pos) || 0) + 1);
     }
 
-    // Fill out the remaining 19-man squad depth
+    // Fill out the remaining 19-man squad depth with division-balanced procedural specialization
     const templateRemaining = [...SQUAD_POSITION_TEMPLATE];
     for (const [pos, count] of filledPositions.entries()) {
       for (let c = 0; c < count; c++) {
@@ -1132,7 +1179,7 @@ export function generateWorldDatabase(customClub?: CustomClubOptions) {
       }
     }
 
-    const minOvr = seed.leagueId === 'br_d' ? 56 : seed.leagueId === 'br_c' ? 59 : seed.leagueId === 'br_b' ? 63 : 66;
+    const minOvr = seed.leagueId === 'br_d' ? 52 : seed.leagueId === 'br_c' ? 56 : seed.leagueId === 'br_b' ? 61 : 65;
     for (const pos of templateRemaining) {
       const id = `p_${playerSeq++}`;
       const firstNames = FIRST_NAMES_BY_REGION[seed.region];
@@ -1140,9 +1187,32 @@ export function generateWorldDatabase(customClub?: CustomClubOptions) {
       const nats = NATIONALITIES_BY_REGION[seed.region];
       const name = `${firstNames[Math.floor(rand() * firstNames.length)]} ${lastNames[Math.floor(rand() * lastNames.length)]}`;
       const nat = rand() < 0.84 ? seed.country : nats[Math.floor(rand() * nats.length)];
-      const age = 19 + Math.floor(rand() * 14);
-      const ovr = Math.max(minOvr, Math.min(86, seed.baseOvr + Math.round((rand() - 0.5) * 6)));
-      const pot = age <= 23 ? Math.min(92, ovr + 3 + Math.floor(rand() * 8)) : ovr;
+      const age = 18 + Math.floor(rand() * 15);
+      const sampled = sampleProceduralPlayerLevel(leagueTier, age, rand);
+      // Anchor smoothly around club base level while preserving genuine spread & outliers
+      const targetLevel = Math.max(
+        minOvr,
+        Math.min(87, Math.round(seed.baseOvr * 0.62 + sampled.level * 0.38)),
+      );
+      const attrs = generateSpecializedAttributes(pos, targetLevel, rand);
+      const ovr = Math.max(minOvr, Math.min(88, computeHiddenOverallFromAttributes(pos, attrs)));
+      const pot = Math.max(ovr, sampled.potential);
+      const playingProfile = inferPlayingProfile(pos, attrs);
+      const { secondaryPositions, positionFamiliarity } = derivePositionalIdentity(
+        pos,
+        attrs,
+        rand,
+      );
+      const { personality, specialTraits, ambition } = generateCoherentPersonalityAndTraits({
+        age,
+        hiddenLevel: ovr,
+        potential: pot,
+        position: pos,
+        attributes: attrs,
+        isHomegrown: age <= 20 && rand() < 0.4,
+        leagueTier,
+        rng: rand,
+      });
       const value = calculateMarketValue(ovr, pot, age);
       const wage = calculateWeeklyWage(ovr);
 
@@ -1153,6 +1223,9 @@ export function generateWorldDatabase(customClub?: CustomClubOptions) {
         region: seed.region,
         age,
         position: pos,
+        secondaryPositions,
+        positionFamiliarity,
+        playingProfile,
         overall: ovr,
         potential: pot,
         marketValue: value,
@@ -1161,11 +1234,17 @@ export function generateWorldDatabase(customClub?: CustomClubOptions) {
         morale: 70 + Math.floor(rand() * 20),
         fitness: 88 + Math.floor(rand() * 12),
         form: [6.5, 6.8, 7.0, 6.7, 6.9],
-        attributes: buildAttributesForPosition(pos, ovr, rand),
-        role: defaultRoleForPos(pos),
-        trait: TRAITS[Math.floor(rand() * TRAITS.length)],
+        attributes: attrs,
+        role: mapProfileToTacticalRole(playingProfile, pos),
+        trait: specialTraits[0],
+        specialTraits,
+        personality,
+        ambition,
         clubId: seed.id,
         isTransferListed: rand() < 0.14,
+        careerStatus: 'active',
+        originType: 'initial_world',
+        generatedSeason: 1,
         seasonStats: emptySeasonStats(),
         careerHistory: [],
       };
@@ -1243,10 +1322,32 @@ export function generateWorldDatabase(customClub?: CustomClubOptions) {
       const nat = region === 'América do Sul' && i < 4 ? 'Brasil' : nats[Math.floor(rand() * nats.length)];
       const age = 17 + Math.floor(rand() * 5);
       const pos = prospectPositions[(i + regions.indexOf(region)) % prospectPositions.length];
-      // Include affordable Série D/C gems (OVR 62-66) and elite wonderkids (OVR 68-76)
-      const isAffordableGem = i < 2;
-      const ovr = isAffordableGem ? 61 + Math.floor(rand() * 6) : 68 + Math.floor(rand() * 9);
-      const pot = isAffordableGem ? 76 + Math.floor(rand() * 8) : Math.min(95, 83 + Math.floor(rand() * 12));
+      // Probabilistic global prospect pool (mix of affordable lower-tier gems, solid youths & rare wonderkids)
+      const isAffordableGem = i < 3;
+      const sampled = sampleProceduralPlayerLevel(isAffordableGem ? 3 : 1, age, rand);
+      const targetLevel = isAffordableGem
+        ? 58 + Math.floor(rand() * 7)
+        : Math.max(63, Math.min(76, sampled.level));
+      const attrs = generateSpecializedAttributes(pos, targetLevel, rand);
+      const ovr = computeHiddenOverallFromAttributes(pos, attrs);
+      const pot = isAffordableGem
+        ? Math.max(ovr + 6, Math.min(84, sampled.potential))
+        : Math.max(ovr + 8, Math.min(94, sampled.potential));
+      const playingProfile = inferPlayingProfile(pos, attrs);
+      const { secondaryPositions, positionFamiliarity } = derivePositionalIdentity(
+        pos,
+        attrs,
+        rand,
+      );
+      const { personality, specialTraits, ambition } = generateCoherentPersonalityAndTraits({
+        age,
+        hiddenLevel: ovr,
+        potential: pot,
+        position: pos,
+        attributes: attrs,
+        leagueTier: isAffordableGem ? 3 : 1,
+        rng: rand,
+      });
       const value = calculateMarketValue(ovr, pot, age);
       const wage = calculateWeeklyWage(ovr);
 
@@ -1257,6 +1358,9 @@ export function generateWorldDatabase(customClub?: CustomClubOptions) {
         region,
         age,
         position: pos,
+        secondaryPositions,
+        positionFamiliarity,
+        playingProfile,
         overall: ovr,
         potential: pot,
         marketValue: value,
@@ -1265,11 +1369,17 @@ export function generateWorldDatabase(customClub?: CustomClubOptions) {
         morale: 82,
         fitness: 96,
         form: [7.0, 7.2, 7.1, 7.4, 7.5],
-        attributes: buildAttributesForPosition(pos, ovr, rand),
-        role: defaultRoleForPos(pos),
-        trait: TRAITS[Math.floor(rand() * TRAITS.length)],
+        attributes: attrs,
+        role: mapProfileToTacticalRole(playingProfile, pos),
+        trait: specialTraits[0],
+        specialTraits,
+        personality,
+        ambition,
         clubId: null,
         isTransferListed: true,
+        careerStatus: 'active',
+        originType: 'free_agent_pool',
+        generatedSeason: 1,
         seasonStats: emptySeasonStats(),
         careerHistory: [],
       };

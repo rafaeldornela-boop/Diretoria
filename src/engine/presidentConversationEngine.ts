@@ -9,12 +9,21 @@ import {
   Position,
 } from '../types/game';
 import {
-  buildAttributesForPosition,
   calculateMarketValue,
   calculateWeeklyWage,
-  defaultRoleForPos,
   emptySeasonStats,
 } from '../data/worldDatabase';
+import {
+  computeHiddenOverallFromAttributes,
+  createSeededRng,
+  derivePositionalIdentity,
+  generateCoherentPersonalityAndTraits,
+  generateSpecializedAttributes,
+  inferPlayingProfile,
+  mapProfileToTacticalRole,
+  potentialToBand,
+  sampleProceduralPlayerLevel,
+} from './playerIdentityEngine';
 import { NewsArticle } from '../types/game';
 import { createConversationNewsArticle, prependNewsArticles } from './newsEngine';
 import { formatMoney } from '../utils/format';
@@ -363,7 +372,7 @@ export function executePresidentConversation(
   let nextProposals = [...state.proposals];
 
   const userSquadIds = Object.values(nextPlayers)
-    .filter((p) => p.clubId === club.id)
+    .filter((p) => p.clubId === club.id && p.careerStatus !== 'retired')
     .map((p) => p.id);
 
   const presName = `Presidente ${state.owner.name}`;
@@ -512,7 +521,7 @@ export function executePresidentConversation(
   // ==================== 2. PLAYER CONVERSATIONS ====================
   else if (category === 'players') {
     const player: Player | undefined = nextPlayers[contactId];
-    if (!player || player.clubId !== club.id) {
+    if (!player || player.careerStatus === 'retired' || player.clubId !== club.id) {
       return { state, error: 'Jogador não encontrado no elenco do clube.' };
     }
     contactName = player.name;
@@ -536,54 +545,75 @@ export function executePresidentConversation(
       nextPlayerTrust[player.id] = clamp(prevTrust + 7, 10, 100);
       impactSummary = `Moral de ${player.name} +8 · Confiança +7`;
     } else if (topicId === 'player_leadership') {
+      const isLeader = player.specialTraits?.includes('Líder nato');
+      const bonusMorale = isLeader ? 14 : 11;
+      const bonusTrust = isLeader ? 13 : 10;
       presidentLine = `Você é peça-chave no nosso projeto aqui em ${state.town.cityName}. Conto com sua liderança para guiar o elenco nesta temporada.`;
-      contactReply = isStarter
-        ? `Pode contar comigo, Presidente! Vou assumir essa responsabilidade no vestiário e dentro das quatro linhas.`
-        : `Obrigado pela confiança, Presidente! Vou trabalhar dobrado nos treinos para mostrar ao técnico que mereço estar entre os onze.`;
+      contactReply = isLeader
+        ? `Assumo a braçadeira e a cobrança no vestiário com naturalidade, Presidente! O grupo pode contar comigo nos momentos pesados.`
+        : isStarter
+          ? `Pode contar comigo, Presidente! Vou assumir essa responsabilidade no vestiário e dentro das quatro linhas.`
+          : `Obrigado pela confiança, Presidente! Vou trabalhar dobrado nos treinos para mostrar ao técnico que mereço estar entre os onze.`;
       nextPlayers[player.id] = {
         ...player,
-        morale: clamp(player.morale + 11, 25, 100),
+        morale: clamp(player.morale + bonusMorale, 25, 100),
       };
-      nextPlayerTrust[player.id] = clamp(prevTrust + 10, 10, 100);
-      impactSummary = `Moral +11 · Confiança na presidência +10`;
+      nextPlayerTrust[player.id] = clamp(prevTrust + bonusTrust, 10, 100);
+      impactSummary = `Moral +${bonusMorale} · Confiança na presidência +${bonusTrust}`;
     } else if (topicId === 'player_demand_more') {
       presidentLine = `${player.name}, o clube faz um esforço grande para manter uma estrutura de ponta e precisamos de mais intensidade e regularidade da sua parte.`;
       const playingWell = player.seasonStats.ratingCount >= 2 && avgRating >= 7.3;
-      if (playingWell) {
-        contactReply = `Com todo respeito, Presidente, acho que tenho entregue bons números (${avgRating.toFixed(1)} de média). Mesmo assim, vou seguir me cobrando para evoluir.`;
+      const isTemperamental = player.specialTraits?.includes('Temperamental');
+      const isPro = player.specialTraits?.includes('Profissional exemplar') || player.specialTraits?.includes('Forte mentalmente');
+      if (playingWell || isTemperamental) {
+        contactReply = isTemperamental
+          ? `Não gostei do tom, Presidente. Estou dando meu máximo em campo e essa cobrança no gabinete não ajuda.`
+          : `Com todo respeito, Presidente, acho que tenho entregue bons números (${avgRating.toFixed(1)} de média). Mesmo assim, vou seguir me cobrando para evoluir.`;
+        const mDrop = isTemperamental ? 8 : 4;
+        const tDrop = isTemperamental ? 10 : 6;
         nextPlayers[player.id] = {
           ...player,
-          morale: clamp(player.morale - 4, 25, 100),
+          morale: clamp(player.morale - mDrop, 25, 100),
         };
-        nextPlayerTrust[player.id] = clamp(prevTrust - 6, 10, 100);
-        impactSummary = 'Atleta sentiu cobrança injusta: Moral -4 · Confiança -6';
+        nextPlayerTrust[player.id] = clamp(prevTrust - tDrop, 10, 100);
+        impactSummary = `${isTemperamental ? 'Perfil temperamental reagiu mal' : 'Atleta sentiu cobrança injusta'}: Moral -${mDrop} · Confiança -${tDrop}`;
       } else {
+        const mGain = isPro ? 8 : 5;
         contactReply = `O senhor tem razão, Presidente. Eu mesmo não estou satisfeito com meu nível recente e vou dar uma resposta imediata nos treinos e jogos.`;
         nextPlayers[player.id] = {
           ...player,
-          morale: clamp(player.morale + 5, 25, 100),
+          morale: clamp(player.morale + mGain, 25, 100),
           fitness: clamp(player.fitness + 3, 40, 100),
         };
-        nextPlayerTrust[player.id] = clamp(prevTrust + 3, 10, 100);
-        impactSummary = 'Cobrança bem recebida: Moral +5 · Físico +3% · Confiança +3';
+        nextPlayerTrust[player.id] = clamp(prevTrust + 4, 10, 100);
+        impactSummary = `Cobrança bem recebida: Moral +${mGain} · Físico +3% · Confiança +4`;
       }
     } else if (topicId === 'player_bonus') {
       const cost = topic.cost || 80_000;
+      const lovesBonus = player.ambition === 'Deseja aumentar seu salário';
+      const moraleGain = lovesBonus ? 18 : 14;
       presidentLine = `Como reconhecimento pelo momento decisivo que vivemos, liberei um bicho individual de ${formatMoney(cost)} para você manter o nível lá em cima.`;
-      contactReply = `Agradeço muito o reconhecimento, Presidente! Vou entrar mordendo em campo para retribuir cada centavo com vitórias.`;
+      contactReply = lovesBonus
+        ? `Era exatamente o reconhecimento financeiro que eu esperava, Presidente! Vou entrar mordendo em campo.`
+        : `Agradeço muito o reconhecimento, Presidente! Vou entrar mordendo em campo para retribuir cada centavo com vitórias.`;
       applyClubCost(cost, 'Patrocínio', `Premiação individual de metas para ${player.name}`);
       nextPlayers[player.id] = {
         ...player,
-        morale: clamp(player.morale + 14, 25, 100),
+        morale: clamp(player.morale + moraleGain, 25, 100),
         fitness: clamp(player.fitness + 4, 40, 100),
       };
       nextPlayerTrust[player.id] = clamp(prevTrust + 10, 10, 100);
-      impactSummary = `Bicho ${formatMoney(cost)} · Moral +14 · Confiança +10`;
+      impactSummary = `Bicho ${formatMoney(cost)} · Moral +${moraleGain} · Confiança +10`;
     } else if (topicId === 'player_renew') {
-      const newWage = Math.round((player.wage * 1.1) / 500) * 500;
+      const isLoyal = player.specialTraits?.includes('Leal ao clube');
+      const wantsRaise = player.ambition === 'Deseja aumentar seu salário' || player.ambition === 'Quer ser a estrela do time';
+      const wageMultiplier = isLoyal ? 1.05 : wantsRaise ? 1.18 : 1.1;
+      const newWage = Math.round((player.wage * wageMultiplier) / 500) * 500;
       const newYears = Math.min(5, player.contractYears + 2);
       presidentLine = `Queremos construir história com você aqui no ${club.name}. Proponho renovar seu vínculo para ${newYears} anos com reajuste salarial para ${formatMoney(newWage, false)}/sem.`;
-      contactReply = `Negócio fechado, Presidente! Estou muito feliz no clube e em ${state.town.cityName}. Vamos conquistar títulos juntos!`;
+      contactReply = isLoyal
+        ? `Nem precisa insistir, Presidente! Sou leal a este escudo e à cidade de ${state.town.cityName}. Contrato assinado!`
+        : `Negócio fechado, Presidente! Estou muito feliz no clube e em ${state.town.cityName}. Vamos conquistar títulos juntos!`;
       nextPlayers[player.id] = {
         ...player,
         contractYears: newYears,
@@ -596,7 +626,7 @@ export function executePresidentConversation(
       generatedNews = createConversationNewsArticle(
         state,
         `Contrato renovado! ${club.name} estende vínculo com ${player.name} por ${newYears} temporadas`,
-        `A diretoria agiu rápido no gabinete para valorizar o ${player.position} (${player.overall} OVR), afastando o assédio de rivais na janela.`,
+        `A diretoria agiu rápido no gabinete para valorizar o ${player.playingProfile} (${player.position}), afastando o assédio de rivais na janela.`,
         'mercado',
         {
           speaker: player.name,
@@ -643,6 +673,7 @@ export function executePresidentConversation(
       const candidate = Object.values(nextPlayers)
         .filter(
           (p) =>
+            p.careerStatus !== 'retired' &&
             p.clubId !== club.id &&
             p.marketValue <= Math.max(updatedClub.transferBudget * 1.15, 1_500_000) &&
             !nextProposals.some((pr) => pr.playerId === p.id),
@@ -651,6 +682,7 @@ export function executePresidentConversation(
 
       if (candidate) {
         const fee = Math.round(candidate.marketValue * 0.86);
+        const potBand = potentialToBand(candidate.potential, candidate.age);
         nextProposals = [
           {
             id: `prop_dir_talk_${Date.now()}`,
@@ -659,7 +691,7 @@ export function executePresidentConversation(
             senderName: emp.name,
             senderRole: emp.role,
             title: `Indicação Direta: ${candidate.name} (${candidate.position})`,
-            description: `Atendendo seu pedido no gabinete, negociei opção por ${candidate.name} (${candidate.age}a, OVR ${candidate.overall}, POT ${candidate.potential}) com 14% de desconto.`,
+            description: `Atendendo seu pedido no gabinete, negociei opção por ${candidate.name} (${candidate.age}a · ${candidate.playingProfile} · projeção: ${potBand}) com 14% de desconto.`,
             cost: fee,
             playerId: candidate.id,
             npcId: 'npc_director',
@@ -667,7 +699,7 @@ export function executePresidentConversation(
           },
           ...nextProposals,
         ];
-        contactReply = `Já acionei meus contatos, Presidente! Coloquei na sua Mesa do Presidente uma indicação com desconto por ${candidate.name} (${candidate.position}, OVR ${candidate.overall}).`;
+        contactReply = `Já acionei meus contatos, Presidente! Coloquei na sua Mesa do Presidente uma indicação com desconto por ${candidate.name} (${candidate.playingProfile} · projeção: ${potBand}).`;
         impactSummary = `Nova proposta enviada à Mesa do Presidente: ${candidate.name} · Confiança +6`;
       } else {
         contactReply = `O mercado está aquecido hoje, Presidente, mas deixei nossos agentes de prontidão para assim que abrir uma brecha no orçamento.`;
@@ -798,13 +830,31 @@ export function executePresidentConversation(
       presidentLine = `Vamos promover uma grande peneira oficial em ${state.town.cityName}. Aprovei ${formatMoney(cost)} para revelar um novo garoto hoje.`;
       applyClubCost(cost, 'Infraestrutura', `Peneira oficial de talentos em ${state.town.cityName}`);
 
-      const positions: Position[] = ['ATA', 'MEI', 'PD', 'PE', 'MC', 'ZAG', 'VOL', 'LD'];
-      const pos = positions[(state.currentRound + userSquadIds.length) % positions.length];
-      const firsts = ['Mateus', 'Kauã', 'Davi', 'Lucas', 'Bernardo', 'Arthur', 'Heitor', 'Ruan'];
-      const lasts = ['Ferreira', 'Rocha', 'Teixeira', 'Nunes', 'Moura', 'Ribeiro', 'Campos', 'Vieira'];
-      const youthName = `${firsts[(state.currentRound * 2 + state.season) % firsts.length]} ${lasts[(userSquadIds.length * 3 + state.currentRound) % lasts.length]}`;
-      const baseOvr = clamp(59 + state.town.projects.communityYouth * 3 + Math.floor(updatedClub.reputation / 28), 58, 76);
-      const pot = clamp(baseOvr + 14 + state.town.projects.communityYouth * 2, 74, 93);
+      const rng = createSeededRng(`tryout_${club.id}_${state.season}_${state.currentRound}_${Date.now()}`);
+      const positions: Position[] = ['ATA', 'MEI', 'PD', 'PE', 'MC', 'ZAG', 'VOL', 'LD', 'LE', 'GOL'];
+      const pos = positions[Math.floor(rng() * positions.length)];
+      const firsts = ['Mateus', 'Kauã', 'Davi', 'Lucas', 'Bernardo', 'Arthur', 'Heitor', 'Ruan', 'Vini', 'Caio'];
+      const lasts = ['Ferreira', 'Rocha', 'Teixeira', 'Nunes', 'Moura', 'Ribeiro', 'Campos', 'Vieira', 'Barros', 'Sales'];
+      const youthName = `${firsts[Math.floor(rng() * firsts.length)]} ${lasts[Math.floor(rng() * lasts.length)]}`;
+      const leagueTier = state.leagues.find((l) => l.id === updatedClub.leagueId)?.tier ?? 3;
+      const sampled = sampleProceduralPlayerLevel(leagueTier, 17, rng);
+      const targetLevel = clamp(sampled.level + Math.floor(state.town.projects.communityYouth * 1.4), 52, 74);
+      const attrs = generateSpecializedAttributes(pos, targetLevel, rng);
+      const baseOvr = computeHiddenOverallFromAttributes(pos, attrs);
+      const pot = clamp(sampled.potential + Math.floor(state.town.projects.communityYouth * 1.0), baseOvr + 4, 93);
+      const playingProfile = inferPlayingProfile(pos, attrs);
+      const { secondaryPositions, positionFamiliarity } = derivePositionalIdentity(pos, attrs, rng);
+      const { personality, specialTraits, ambition } = generateCoherentPersonalityAndTraits({
+        age: 17,
+        hiddenLevel: baseOvr,
+        potential: pot,
+        position: pos,
+        attributes: attrs,
+        isHomegrown: true,
+        leagueTier,
+        rng,
+      });
+      const potBand = potentialToBand(pot, 17);
       const newId = `p_tryout_${Date.now()}`;
 
       nextPlayers[newId] = {
@@ -814,6 +864,9 @@ export function executePresidentConversation(
         region: 'América do Sul',
         age: 17,
         position: pos,
+        secondaryPositions,
+        positionFamiliarity,
+        playingProfile,
         overall: baseOvr,
         potential: pot,
         marketValue: calculateMarketValue(baseOvr, pot, 17),
@@ -822,23 +875,29 @@ export function executePresidentConversation(
         morale: 94,
         fitness: 100,
         form: [7.0, 7.1, 7.2, 7.0, 7.3],
-        attributes: buildAttributesForPosition(pos, baseOvr, () => 0.55),
-        role: defaultRoleForPos(pos),
-        trait: 'Revelado na Peneira',
+        attributes: attrs,
+        role: mapProfileToTacticalRole(playingProfile, pos),
+        trait: specialTraits[0],
+        specialTraits,
+        personality,
+        ambition,
         clubId: club.id,
         isTransferListed: false,
         isHomegrown: true,
+        careerStatus: 'active',
+        originType: 'scout_discovery',
+        generatedSeason: state.season,
         seasonStats: emptySeasonStats(),
         careerHistory: [],
       };
       nextTown.happiness = clamp(nextTown.happiness + 4, 10, 100);
       emp.trust = clamp(emp.trust + 9, 10, 100);
-      contactReply = `A peneira foi um sucesso absoluto, Presidente! Assinamos com ${youthName} (${pos}, 17 anos, OVR ${baseOvr} / POT ${pot}), que já está integrado ao elenco!`;
-      impactSummary = `Novo jovem revelado: ${youthName} (${pos} · OVR ${baseOvr}/POT ${pot})`;
+      contactReply = `A peneira foi um sucesso, Presidente! Assinamos com ${youthName} (${pos} · ${playingProfile}, 17 anos · avaliação inicial: ${potBand}), já integrado ao elenco!`;
+      impactSummary = `Novo jovem revelado: ${youthName} (${playingProfile} · ${potBand})`;
       generatedNews = createConversationNewsArticle(
         state,
         `Talento da terra! Peneira em ${state.town.cityName} revela ${youthName} para o ${club.name}`,
-        `Observado por ${emp.name}, o jovem de 17 anos (${pos}, OVR ${baseOvr} / POT ${pot}) já assinou vínculo profissional com o clube.`,
+        `Observado por ${emp.name}, o jovem de 17 anos (${playingProfile} · projeção: ${potBand}) já assinou vínculo profissional com o clube.`,
         'mercado',
       );
     } else if (topicId === 'staff_scout_bargains') {

@@ -12,12 +12,21 @@ import {
   TownState,
 } from '../types/game';
 import {
-  buildAttributesForPosition,
   calculateMarketValue,
   calculateWeeklyWage,
-  defaultRoleForPos,
   emptySeasonStats,
 } from '../data/worldDatabase';
+import {
+  computeHiddenOverallFromAttributes,
+  createSeededRng,
+  derivePositionalIdentity,
+  generateCoherentPersonalityAndTraits,
+  generateSpecializedAttributes,
+  inferPlayingProfile,
+  mapProfileToTacticalRole,
+  potentialToBand,
+  sampleProceduralPlayerLevel,
+} from './playerIdentityEngine';
 import { autoPickBestLineup } from './tacticsEngine';
 import {
   createCoachHiringNewsArticle,
@@ -446,6 +455,7 @@ export function generateRoundProposals(state: GameState): ExecutiveProposal[] {
   const affordable = Object.values(state.players)
     .filter(
       (p) =>
+        p.careerStatus !== 'retired' &&
         p.clubId !== club.id &&
         p.marketValue <= Math.max(club.transferBudget * 1.15, 1_500_000) &&
         p.overall >= Math.max(60, club.reputation - 12),
@@ -455,6 +465,7 @@ export function generateRoundProposals(state: GameState): ExecutiveProposal[] {
   const pickTarget = affordable[state.currentRound % Math.max(1, affordable.length)];
   if (pickTarget) {
     const bargainFee = Math.round(pickTarget.marketValue * 0.88);
+    const potBand = potentialToBand(pickTarget.potential, pickTarget.age);
     proposals.push({
       id: `prop_tr_${state.season}_${state.currentRound}_${pickTarget.id}`,
       round: state.currentRound,
@@ -462,7 +473,7 @@ export function generateRoundProposals(state: GameState): ExecutiveProposal[] {
       senderName: state.owner.sportingDirector.name,
       senderRole: 'Diretor de Futebol',
       title: `Oportunidade de Mercado: ${pickTarget.name} (${pickTarget.position})`,
-      description: `Negociei condições especiais por ${pickTarget.name} (${pickTarget.age} anos, OVR ${pickTarget.overall}, POT ${pickTarget.potential}). Se o senhor aprovar, fechamos hoje por desconto.`,
+      description: `Negociei condições especiais por ${pickTarget.name} (${pickTarget.age} anos · ${pickTarget.playingProfile} · projeção: ${potBand}). Se o senhor aprovar, fechamos hoje com desconto.`,
       cost: bargainFee,
       playerId: pickTarget.id,
       npcId: 'npc_director',
@@ -506,13 +517,31 @@ export function generateRoundProposals(state: GameState): ExecutiveProposal[] {
       populationDelta: 22_000,
     });
   } else {
-    const positions: Position[] = ['ATA', 'MEI', 'PD', 'PE', 'MC', 'ZAG', 'VOL'];
-    const pos = positions[(state.currentRound + state.season) % positions.length];
-    const firstNames = ['Cauã', 'Enzo', 'Gabriel', 'Matheus', 'Ryan', 'Kauê', 'Vitor', 'Pedro'];
-    const lastNames = ['Oliveira', 'Silva', 'Pereira', 'Mendes', 'Almeida', 'Cardoso', 'Souza', 'Costa'];
-    const youthName = `${firstNames[(state.currentRound * 3) % firstNames.length]} ${lastNames[(state.currentRound * 5 + state.season) % lastNames.length]}`;
-    const baseOvr = Math.min(76, 58 + state.town.projects.communityYouth * 3 + Math.floor(club.reputation / 25));
-    const pot = Math.min(93, baseOvr + 12 + state.town.projects.communityYouth * 2);
+    const rng = createSeededRng(`youth_${club.id}_${state.season}_${state.currentRound}_${Object.keys(state.players).length}`);
+    const positions: Position[] = ['ATA', 'MEI', 'PD', 'PE', 'MC', 'ZAG', 'VOL', 'LD', 'LE', 'GOL'];
+    const pos = positions[Math.floor(rng() * positions.length)];
+    const firstNames = ['Cauã', 'Enzo', 'Gabriel', 'Matheus', 'Ryan', 'Kauê', 'Vitor', 'Pedro', 'Yuri', 'Breno', 'Luan'];
+    const lastNames = ['Oliveira', 'Silva', 'Pereira', 'Mendes', 'Almeida', 'Cardoso', 'Souza', 'Costa', 'Batista', 'Farias'];
+    const youthName = `${firstNames[Math.floor(rng() * firstNames.length)]} ${lastNames[Math.floor(rng() * lastNames.length)]}`;
+    const leagueTier = state.leagues.find((l) => l.id === club.leagueId)?.tier ?? 3;
+    const sampled = sampleProceduralPlayerLevel(Math.max(1, leagueTier - (state.town.projects.communityYouth >= 4 ? 1 : 0)), 17, rng);
+    const targetLevel = Math.min(74, Math.max(52, sampled.level + Math.floor(state.town.projects.communityYouth * 1.4)));
+    const attrs = generateSpecializedAttributes(pos, targetLevel, rng);
+    const baseOvr = computeHiddenOverallFromAttributes(pos, attrs);
+    const pot = Math.min(93, Math.max(baseOvr + 4, sampled.potential + Math.floor(state.town.projects.communityYouth * 0.8)));
+    const playingProfile = inferPlayingProfile(pos, attrs);
+    const { secondaryPositions } = derivePositionalIdentity(pos, attrs, rng);
+    const { personality, specialTraits, ambition } = generateCoherentPersonalityAndTraits({
+      age: 17,
+      hiddenLevel: baseOvr,
+      potential: pot,
+      position: pos,
+      attributes: attrs,
+      isHomegrown: true,
+      leagueTier,
+      rng,
+    });
+    const potBand = potentialToBand(pot, 17);
 
     proposals.push({
       id: `prop_youth_${state.season}_${state.currentRound}`,
@@ -521,7 +550,7 @@ export function generateRoundProposals(state: GameState): ExecutiveProposal[] {
       senderName: state.owner.coach.name,
       senderRole: 'Treinador Principal',
       title: `Joia de ${state.town.cityName}: Promover ${youthName}`,
-      description: `Garoto de 17 anos revelado nas escolinhas de ${state.town.cityName} está brilhando nos treinos. Aprova a assinatura do contrato profissional?`,
+      description: `Garoto de 17 anos revelado nas escolinhas de ${state.town.cityName} (${playingProfile} · projeção: ${potBand}) está chamando atenção nos treinos. Aprova a assinatura do contrato profissional?`,
       cost: 80_000,
       youthCandidate: {
         name: youthName,
@@ -529,6 +558,13 @@ export function generateRoundProposals(state: GameState): ExecutiveProposal[] {
         age: 17,
         overall: baseOvr,
         potential: pot,
+        playingProfile,
+        potentialBand: potBand,
+        specialTraits,
+        ambition,
+        personality,
+        attributes: attrs,
+        secondaryPositions,
       },
       npcId: 'npc_fans',
       npcApprovalDelta: 7,
@@ -632,7 +668,24 @@ export function resolveExecutiveProposal(
   } else if (proposal.type === 'youth_promotion' && proposal.youthCandidate) {
     const yc = proposal.youthCandidate;
     const newId = `p_hg_${Date.now()}`;
-    const pseudoRand = () => 0.5;
+    const rng = createSeededRng(`${newId}_${yc.name}_${yc.position}`);
+    const attrs = yc.attributes ?? generateSpecializedAttributes(yc.position, yc.overall, rng);
+    const playingProfile = yc.playingProfile ?? inferPlayingProfile(yc.position, attrs);
+    const derivedPos = derivePositionalIdentity(yc.position, attrs, rng);
+    const generatedMental = generateCoherentPersonalityAndTraits({
+      age: yc.age,
+      hiddenLevel: yc.overall,
+      potential: yc.potential,
+      position: yc.position,
+      attributes: attrs,
+      isHomegrown: true,
+      rng,
+    });
+    const specialTraits = yc.specialTraits ?? generatedMental.specialTraits;
+    const personality = yc.personality ?? generatedMental.personality;
+    const ambition = yc.ambition ?? generatedMental.ambition;
+    const potBand = yc.potentialBand ?? potentialToBand(yc.potential, yc.age);
+
     const youthPlayer: Player = {
       id: newId,
       name: yc.name,
@@ -640,6 +693,9 @@ export function resolveExecutiveProposal(
       region: 'América do Sul',
       age: yc.age,
       position: yc.position,
+      secondaryPositions: yc.secondaryPositions ?? derivedPos.secondaryPositions,
+      positionFamiliarity: derivedPos.positionFamiliarity,
+      playingProfile,
       overall: yc.overall,
       potential: yc.potential,
       marketValue: calculateMarketValue(yc.overall, yc.potential, yc.age),
@@ -648,12 +704,18 @@ export function resolveExecutiveProposal(
       morale: 92,
       fitness: 100,
       form: [7.0, 7.1, 7.2, 7.0, 7.3],
-      attributes: buildAttributesForPosition(yc.position, yc.overall, pseudoRand),
-      role: defaultRoleForPos(yc.position),
-      trait: 'Cria da Cidade',
+      attributes: attrs,
+      role: mapProfileToTacticalRole(playingProfile, yc.position),
+      trait: specialTraits[0],
+      specialTraits,
+      personality,
+      ambition,
       clubId: club.id,
       isTransferListed: false,
       isHomegrown: true,
+      careerStatus: 'active',
+      originType: 'club_youth_intake',
+      generatedSeason: state.season,
       seasonStats: emptySeasonStats(),
       careerHistory: [],
     };
@@ -679,12 +741,12 @@ export function resolveExecutiveProposal(
       createConversationNewsArticle(
         state,
         `Joia da cidade promovida: ${club.name} assina contrato profissional com ${yc.name}`,
-        `Aos 17 anos, o ${yc.position} (OVR ${yc.overall} / POT ${yc.potential}) revelado em ${state.town.cityName} sobe ao elenco principal com aval da presidência.`,
+        `Aos 17 anos, o ${playingProfile} (${yc.position}) revelado em ${state.town.cityName} — avaliado como ${potBand} — sobe ao elenco principal com aval da presidência.`,
         'mercado',
         {
           speaker: state.owner.coach.name,
           role: `Técnico do ${club.shortName}`,
-          text: `${yc.name} tem personalidade e talento. Vamos lapidá-lo com cuidado no profissional.`,
+          text: `${yc.name} tem personalidade e características interessantes como ${playingProfile.toLowerCase()}. Vamos lapidá-lo com cuidado no profissional.`,
         },
       ),
     ]);
@@ -767,7 +829,9 @@ export function injectOwnerCapital(state: GameState, amount: number): GameState 
 
 export function hireClubCoach(state: GameState, coach: ClubStaffCoach): GameState {
   const club = state.clubs[state.userClubId];
-  const squad = Object.values(state.players).filter((p) => p.clubId === club.id);
+  const squad = Object.values(state.players).filter(
+    (p) => p.clubId === club.id && p.careerStatus !== 'retired',
+  );
   const { starterIds, benchIds } = autoPickBestLineup(squad, coach.preferredFormation);
   const hiredCoach: ClubStaffCoach = {
     ...coach,
@@ -839,7 +903,19 @@ export function promoteHeirToSquad(state: GameState, heirId: string): GameState 
   const club = state.clubs[state.userClubId];
   const newId = `p_heir_${heir.id}`;
   const ovr = Math.max(64, Math.min(78, Math.round(heir.talent - 12)));
-  const pseudoRand = () => 0.55;
+  const rng = createSeededRng(`heir_${heir.id}_${heir.name}`);
+  const attrs = generateSpecializedAttributes('MEI', ovr, rng);
+  const playingProfile = inferPlayingProfile('MEI', attrs);
+  const { secondaryPositions, positionFamiliarity } = derivePositionalIdentity('MEI', attrs, rng);
+  const { personality, specialTraits, ambition } = generateCoherentPersonalityAndTraits({
+    age: heir.age,
+    hiddenLevel: ovr,
+    potential: heir.talent,
+    position: 'MEI',
+    attributes: attrs,
+    isHomegrown: true,
+    rng,
+  });
 
   const heirPlayer: Player = {
     id: newId,
@@ -848,6 +924,9 @@ export function promoteHeirToSquad(state: GameState, heirId: string): GameState 
     region: 'América do Sul',
     age: heir.age,
     position: 'MEI',
+    secondaryPositions,
+    positionFamiliarity,
+    playingProfile,
     overall: ovr,
     potential: heir.talent,
     marketValue: calculateMarketValue(ovr, heir.talent, heir.age),
@@ -856,9 +935,12 @@ export function promoteHeirToSquad(state: GameState, heirId: string): GameState 
     morale: 96,
     fitness: 100,
     form: [7.2, 7.4, 7.1, 7.3, 7.5],
-    attributes: buildAttributesForPosition('MEI', ovr, pseudoRand),
-    role: 'Armador Avançado',
-    trait: 'Herdeiro da Dinastia',
+    attributes: attrs,
+    role: mapProfileToTacticalRole(playingProfile, 'MEI'),
+    trait: specialTraits[0],
+    specialTraits,
+    personality,
+    ambition,
     clubId: club.id,
     isTransferListed: false,
     isHomegrown: true,

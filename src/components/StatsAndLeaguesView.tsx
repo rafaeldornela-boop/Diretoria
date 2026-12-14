@@ -61,6 +61,7 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
     );
 
     const list = Object.values(players).filter((p) => {
+      if (p.careerStatus === 'retired') return false;
       if (scope === 'squad') return p.clubId === userClubId;
       if (scope === 'league') return p.clubId && leagueClubIds.has(p.clubId);
       return p.clubId !== null;
