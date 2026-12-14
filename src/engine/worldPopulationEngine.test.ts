@@ -101,11 +101,18 @@ test('1. Annual player generation produces unique stable IDs and coherent player
     assert.match(p.id, /^p_gen_s2_\d+$/, `Expected stable seasonal ID, got ${p.id}`);
     assert.equal(p.careerStatus, 'active');
     assert.equal(p.generatedSeason, 2);
-    assert.ok(p.age >= 16 && p.age <= 22, `Unexpected entry age ${p.age}`);
-    assert.ok(p.overall >= 42 && p.overall <= 82, `Unexpected entry OVR ${p.overall}`);
+    if (p.squadLevel === 'youth') {
+      assert.ok(p.age >= 13 && p.age <= 20, `Unexpected youth entry age ${p.age}`);
+      assert.ok(p.overall >= 38 && p.overall <= 80, `Unexpected youth entry OVR ${p.overall}`);
+      assert.ok(p.marketValue >= 80_000, `Unexpected youth market value ${p.marketValue}`);
+      assert.ok(p.wage >= 2_500, `Unexpected youth wage ${p.wage}`);
+    } else {
+      assert.ok(p.age >= 16 && p.age <= 22, `Unexpected entry age ${p.age}`);
+      assert.ok(p.overall >= 42 && p.overall <= 82, `Unexpected entry OVR ${p.overall}`);
+      assert.ok(p.marketValue >= 100_000, `Unexpected market value ${p.marketValue}`);
+      assert.ok(p.wage >= 2_500, `Unexpected wage ${p.wage}`);
+    }
     assert.ok(p.potential >= p.overall && p.potential <= 95, `Unexpected POT ${p.potential}`);
-    assert.ok(p.marketValue >= 100_000, `Unexpected market value ${p.marketValue}`);
-    assert.ok(p.wage >= 2_500, `Unexpected wage ${p.wage}`);
     assert.ok(p.playingProfile.length > 0);
     assert.ok(p.personality && p.specialTraits.length > 0 && p.ambition);
     assert.ok(Array.isArray(p.careerHistory));

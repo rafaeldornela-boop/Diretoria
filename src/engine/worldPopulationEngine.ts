@@ -19,6 +19,10 @@ import {
   ScoutReport,
   ScoutingRegion,
   SeasonHistoryEntry,
+  SquadLevel,
+  YouthCategoryId,
+  YouthContractType,
+  YouthOriginSource,
 } from '../types/game';
 import {
   AttributeKey,
@@ -39,6 +43,32 @@ export function isPlayerActive(player: Player | undefined | null): boolean {
 
 export function isPlayerRetired(player: Player | undefined | null): boolean {
   return Boolean(player && player.careerStatus === 'retired');
+}
+
+export function isYouthAcademyPlayer(player: Player | undefined | null): boolean {
+  return Boolean(
+    player &&
+      player.careerStatus !== 'retired' &&
+      player.squadLevel === 'youth' &&
+      player.clubId !== null,
+  );
+}
+
+export function isUnattachedYouth(player: Player | undefined | null): boolean {
+  return Boolean(
+    player &&
+      player.careerStatus !== 'retired' &&
+      player.squadLevel === 'youth' &&
+      player.clubId === null,
+  );
+}
+
+export function isSeniorSquadPlayer(player: Player | undefined | null): boolean {
+  return Boolean(
+    player &&
+      player.careerStatus !== 'retired' &&
+      player.squadLevel !== 'youth',
+  );
 }
 
 export function deriveCareerWorldSeed(userClubId: string, customKey?: string): number {
@@ -267,6 +297,10 @@ export interface GenerateProceduralPlayerParams {
   leagueTier?: number;
   originType: PlayerOriginType;
   ageOverride?: number;
+  squadLevel?: SquadLevel;
+  youthCategory?: YouthCategoryId;
+  youthOriginSource?: YouthOriginSource;
+  youthContractType?: YouthContractType;
   rng: () => number;
 }
 
@@ -286,6 +320,10 @@ export function generateProceduralPlayer(params: GenerateProceduralPlayerParams)
     leagueTier = 2,
     originType,
     ageOverride,
+    squadLevel = 'senior',
+    youthCategory,
+    youthOriginSource,
+    youthContractType,
     rng,
   } = params;
 
@@ -354,14 +392,20 @@ export function generateProceduralPlayer(params: GenerateProceduralPlayerParams)
     targetPot = Math.min(targetPot, targetOvr + smallHeadroom);
   }
 
-  // Youngest players (16) start slightly rawer
-  if (age <= 16) {
+  // Younger players start rawer (especially 13-15yo academy entrants)
+  if (age <= 14) {
+    targetOvr -= 8 + Math.round(rng() * 4);
+  } else if (age === 15) {
+    targetOvr -= 6 + Math.round(rng() * 3);
+  } else if (age === 16) {
+    targetOvr -= 3 + Math.round(rng() * 2);
+  } else if (age === 17 && squadLevel === 'youth') {
     targetOvr -= 2 + Math.round(rng() * 2);
   } else if (age >= 21) {
     targetOvr += 2 + Math.round(rng() * 2);
   }
 
-  targetOvr = clamp(Math.round(targetOvr), 43, 80);
+  targetOvr = clamp(Math.round(targetOvr), 42, 80);
   targetPot = clamp(Math.round(targetPot), targetOvr, 95);
 
   // Reuse worldDatabase.ts buildAttributesForPosition directly + subtle regional tilt
@@ -391,8 +435,28 @@ export function generateProceduralPlayer(params: GenerateProceduralPlayerParams)
     rng,
   });
 
-  const marketValue = calculateMarketValue(overall, potential, age);
-  const wage = calculateWeeklyWage(overall);
+  const isYouth = squadLevel === 'youth';
+  const resolvedYouthContract: YouthContractType | undefined = isYouth
+    ? youthContractType ?? (age >= 18 ? 'profissional' : 'formacao')
+    : undefined;
+  const rawMarketValue = calculateMarketValue(overall, potential, age);
+  const marketValue = isYouth
+    ? Math.max(100_000, Math.round(rawMarketValue * (age <= 15 ? 0.35 : age <= 17 ? 0.55 : 0.78)))
+    : rawMarketValue;
+  const rawWage = calculateWeeklyWage(overall);
+  const wage = isYouth
+    ? Math.max(
+        2_500,
+        Math.round(
+          rawWage *
+            (resolvedYouthContract === 'formacao'
+              ? age <= 15
+                ? 0.25
+                : 0.38
+              : 0.6),
+        ),
+      )
+    : rawWage;
 
   return {
     id,
@@ -419,11 +483,16 @@ export function generateProceduralPlayer(params: GenerateProceduralPlayerParams)
     personality,
     ambition,
     clubId,
-    isTransferListed: clubId === null,
+    isTransferListed: clubId === null && !isYouth,
     isHomegrown,
     careerStatus: 'active',
     originType,
     generatedSeason: season,
+    squadLevel,
+    youthCategory: isYouth ? youthCategory : undefined,
+    youthContractType: resolvedYouthContract,
+    youthOriginSource: isYouth ? youthOriginSource ?? 'club_academy' : undefined,
+    youthDevelopmentHistory: isYouth ? [] : undefined,
     seasonStats: emptySeasonStats(),
     careerHistory: [],
   };
@@ -849,12 +918,19 @@ export function runAnnualWorldPopulationCycle(
   // Sort IDs deterministically so RNG consumption order never depends on insertion quirks
   const sortedPlayerIds = Object.keys(players).sort();
 
-  // STEPS 1, 2, 3: Archive, Evolve/Regress, and Age ACTIVE players only
+  // STEPS 1, 2, 3: Archive, Evolve/Regress, and Age ACTIVE SENIOR players only
+  // (Youth academy players & newly promoted academy graduates for nextSeason are processed by youthAcademyEngine)
   for (const pid of sortedPlayerIds) {
     const p = players[pid];
-    if (!isPlayerActive(p)) {
-      // Preserve retired players verbatim (do not age, evolve, or mutate)
+    if (!isSeniorSquadPlayer(p)) {
+      // Preserve retired players & academy youth verbatim here
       nextPlayers[pid] = p;
+      continue;
+    }
+    if (p.promotedSeason === nextSeason) {
+      // Already developed and aged during this turnover's youth academy cycle
+      nextPlayers[pid] = p;
+      lastMatchesByPlayerId[pid] = p.seasonStats.matches;
       continue;
     }
 
@@ -871,14 +947,17 @@ export function runAnnualWorldPopulationCycle(
     lastMatchesByPlayerId[pid] = lastSeasonMatches;
   }
 
-  // STEP 4: Progressive retirements
+  // STEP 4: Progressive retirements (senior players only; academy youth never retire into veteran pool)
   const retiredThisSeason: string[] = [];
   const retiredSet = new Set<string>();
 
   for (const pid of sortedPlayerIds) {
     const p = nextPlayers[pid];
-    if (!isPlayerActive(p)) {
+    if (isPlayerRetired(p)) {
       retiredSet.add(pid);
+      continue;
+    }
+    if (!isSeniorSquadPlayer(p)) {
       continue;
     }
     const matches = lastMatchesByPlayerId[pid] ?? 0;
@@ -888,6 +967,8 @@ export function runAnnualWorldPopulationCycle(
         careerStatus: 'retired',
         retiredSeason: finishedSeason,
         clubId: null,
+        squadLevel: 'senior',
+        youthCategory: undefined,
         isTransferListed: false,
         contractYears: 0,
         wage: 0,
@@ -898,7 +979,7 @@ export function runAnnualWorldPopulationCycle(
     }
   }
 
-  // Optional healthy market circulation: surplus aging/unused AI club players (>19 active)
+  // Optional healthy market circulation: surplus aging/unused AI club senior players (>19 active)
   // whose contract hit 1 year have a modest chance of entering the free-agent pool
   const releasedToFreeAgencyIds: string[] = [];
   const activeByClub = new Map<string, Player[]>();
@@ -909,7 +990,7 @@ export function runAnnualWorldPopulationCycle(
 
   for (const pid of Object.keys(nextPlayers).sort()) {
     const p = nextPlayers[pid];
-    if (!isPlayerActive(p)) continue;
+    if (!isSeniorSquadPlayer(p)) continue;
     if (p.clubId && activeByClub.has(p.clubId)) {
       activeByClub.get(p.clubId)!.push(p);
     } else if (!p.clubId) {
@@ -920,40 +1001,58 @@ export function runAnnualWorldPopulationCycle(
   for (const clubId of Object.keys(clubs).sort()) {
     if (clubId === userClubId) continue;
     const squad = activeByClub.get(clubId) || [];
-    if (squad.length <= 19) continue;
+    if (squad.length <= 20) continue;
 
     // Candidate surplus players (never leave < 2 GKs)
     const gkCount = squad.filter((p) => p.position === 'GOL').length;
     const sortedWeakest = [...squad].sort((a, b) => a.overall - b.overall);
     let currentGks = gkCount;
+    let remainingCount = squad.length;
     for (const candidate of sortedWeakest) {
-      if (squad.length - releasedToFreeAgencyIds.filter((id) => players[id]?.clubId === clubId).length <= 19) {
-        break;
-      }
+      if (remainingCount <= 20) break;
       if (candidate.position === 'GOL' && currentGks <= 2) continue;
       if (candidate.contractYears <= 1 && candidate.age >= 24 && rng() < 0.45) {
-        const released: Player = {
-          ...candidate,
-          clubId: null,
-          isTransferListed: true,
-          contractYears: 0,
-        };
-        nextPlayers[candidate.id] = released;
-        activeFreeAgents.push(released);
-        releasedToFreeAgencyIds.push(candidate.id);
+        if (activeFreeAgents.length < 95) {
+          const released: Player = {
+            ...candidate,
+            clubId: null,
+            isTransferListed: true,
+            contractYears: 0,
+          };
+          nextPlayers[candidate.id] = released;
+          activeFreeAgents.push(released);
+          releasedToFreeAgencyIds.push(candidate.id);
+        } else if (candidate.age >= 28 && candidate.overall <= 62) {
+          // Moves to lower/amateur leagues outside the 92-club pro pyramid
+          nextPlayers[candidate.id] = {
+            ...candidate,
+            careerStatus: 'retired',
+            retiredSeason: finishedSeason,
+            clubId: null,
+            isTransferListed: false,
+            contractYears: 0,
+            wage: 0,
+            marketValue: 0,
+          };
+          retiredThisSeason.push(candidate.id);
+          retiredSet.add(candidate.id);
+        } else {
+          continue;
+        }
+        remainingCount -= 1;
         if (candidate.position === 'GOL') currentGks -= 1;
       }
     }
   }
 
-  // Rebuild activeByClub cleanly after releases
+  // Rebuild activeByClub cleanly after releases (senior squads only)
   for (const clubId of Object.keys(clubs)) {
     activeByClub.set(clubId, []);
   }
   const freeAgentPool: Player[] = [];
   for (const pid of Object.keys(nextPlayers).sort()) {
     const p = nextPlayers[pid];
-    if (!isPlayerActive(p)) continue;
+    if (!isSeniorSquadPlayer(p)) continue;
     if (p.clubId && activeByClub.has(p.clubId)) {
       activeByClub.get(p.clubId)!.push(p);
     } else if (!p.clubId) {
@@ -1033,11 +1132,11 @@ export function runAnnualWorldPopulationCycle(
     }
   }
 
-  // Replenish global free-agent / regional emergence pool in equilibrium
-  const currentActivePlayers = Object.values(nextPlayers).filter(isPlayerActive);
+  // Replenish global free-agent / regional emergence pool in equilibrium (senior population)
+  const currentActivePlayers = Object.values(nextPlayers).filter(isSeniorSquadPlayer);
   const currentFreeAgentCount = currentActivePlayers.filter((p) => p.clubId === null).length;
 
-  // World baseline target: ~92 clubs * 19 (~1,748) + ~72 free agents = ~1,820 active players
+  // World baseline target: ~92 clubs * 19 (~1,748) + ~72 free agents = ~1,820 active senior players
   const TARGET_FREE_AGENTS = 72;
   const TARGET_TOTAL_ACTIVE = clubIdsSorted.length * TARGET_CLUB_SQUAD_SIZE + TARGET_FREE_AGENTS;
 
@@ -1047,8 +1146,10 @@ export function runAnnualWorldPopulationCycle(
   const desiredGlobalBatch = Math.round(freeAgentGap * 0.75 + totalGap * 0.25);
   const globalGenerationCount =
     currentFreeAgentCount >= 115
-      ? 6
-      : clamp(Math.max(14, desiredGlobalBatch), 12, 60);
+      ? 2
+      : currentFreeAgentCount >= 95
+        ? 6
+        : clamp(Math.max(14, desiredGlobalBatch), 12, 60);
 
   for (let i = 0; i < globalGenerationCount; i++) {
     const region = pickWeightedRegion(rng);
@@ -1069,10 +1170,10 @@ export function runAnnualWorldPopulationCycle(
     generatedPlayerIds.push(newId);
   }
 
-  // STEP 6: Recompute market values and weekly wages for all active players
+  // STEP 6: Recompute market values and weekly wages for all active senior players
   for (const pid of Object.keys(nextPlayers)) {
     const p = nextPlayers[pid];
-    if (!isPlayerActive(p)) continue;
+    if (!isSeniorSquadPlayer(p)) continue;
     nextPlayers[pid] = {
       ...p,
       marketValue: calculateMarketValue(p.overall, p.potential, p.age),
@@ -1080,7 +1181,7 @@ export function runAnnualWorldPopulationCycle(
     };
   }
 
-  // STEP 7: Remove retired players from scouting/observation and rebuild affected lineups
+  // STEP 7: Remove retired players from scouting/observation and rebuild affected SENIOR lineups
   const nextScoutReports = scoutReports.filter((r) => isPlayerActive(nextPlayers[r.playerId]));
   const nextObservedPlayerIds = observedPlayerIds.filter((pid) =>
     isPlayerActive(nextPlayers[pid]),
@@ -1096,7 +1197,7 @@ export function runAnnualWorldPopulationCycle(
   for (const clubId of clubIdsSorted) {
     const club = clubs[clubId];
     const activeSquad = Object.values(nextPlayers).filter(
-      (p) => p.clubId === clubId && isPlayerActive(p),
+      (p) => p.clubId === clubId && isSeniorSquadPlayer(p),
     );
     const activeIdsSet = new Set(activeSquad.map((p) => p.id));
 
@@ -1122,7 +1223,7 @@ export function runAnnualWorldPopulationCycle(
     }
   }
 
-  const finalActive = Object.values(nextPlayers).filter(isPlayerActive);
+  const finalActive = Object.values(nextPlayers).filter(isSeniorSquadPlayer);
   const finalRetired = Object.values(nextPlayers).filter(isPlayerRetired);
   const finalFreeAgents = finalActive.filter((p) => p.clubId === null);
 
@@ -1149,6 +1250,8 @@ export interface PopulationSnapshot {
   activeCount: number;
   retiredCount: number;
   freeAgentCount: number;
+  youthAcademyCount: number;
+  youthByCategory: Record<YouthCategoryId, number>;
   averageAge: number;
   averageOverall: number;
   averagePotential: number;
@@ -1188,9 +1291,22 @@ export function computePopulationSnapshot(
   clubs: Record<string, Club>,
 ): PopulationSnapshot {
   const all = Object.values(players);
-  const active = all.filter(isPlayerActive);
+  const active = all.filter(isSeniorSquadPlayer);
   const retired = all.filter(isPlayerRetired);
+  const youth = all.filter(isYouthAcademyPlayer);
   const freeAgents = active.filter((p) => p.clubId === null);
+
+  const youthByCategory: Record<YouthCategoryId, number> = {
+    sub15: 0,
+    sub17: 0,
+    sub18: 0,
+    sub20: 0,
+  };
+  for (const yp of youth) {
+    if (yp.youthCategory) {
+      youthByCategory[yp.youthCategory] += 1;
+    }
+  }
 
   const regionDistribution: Record<ScoutingRegion, number> = {
     'América do Sul': 0,
@@ -1258,6 +1374,8 @@ export function computePopulationSnapshot(
     activeCount: active.length,
     retiredCount: retired.length,
     freeAgentCount: freeAgents.length,
+    youthAcademyCount: youth.length,
+    youthByCategory,
     averageAge: active.length > 0 ? Number((ageSum / active.length).toFixed(2)) : 0,
     averageOverall: active.length > 0 ? Number((ovrSum / active.length).toFixed(2)) : 0,
     averagePotential: active.length > 0 ? Number((potSum / active.length).toFixed(2)) : 0,

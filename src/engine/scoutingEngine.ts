@@ -26,6 +26,7 @@ import {
   formatTenScale,
   potentialToBand,
 } from './playerIdentityEngine';
+import { isSeniorSquadPlayer } from './worldPopulationEngine';
 
 const ALL_ATTRIBUTE_KEYS: AttributeKey[] = [
   'finishing',
@@ -462,7 +463,7 @@ export function evaluatePlayerBySportingDirector(
   const coachStyle = state.owner.coach.style;
 
   const squad = Object.values(state.players).filter(
-    (p) => p.clubId === club.id && p.careerStatus !== 'retired',
+    (p) => p.clubId === club.id && isSeniorSquadPlayer(p),
   );
   const samePosPlayers = squad.filter(
     (p) => p.position === player.position || p.secondaryPositions?.includes(player.position),
@@ -621,7 +622,7 @@ export function getSportingDirectorSquadNeeds(state: GameState): Array<{
 }> {
   const club = state.clubs[state.userClubId];
   const squad = Object.values(state.players).filter(
-    (p) => p.clubId === club.id && p.careerStatus !== 'retired',
+    (p) => p.clubId === club.id && isSeniorSquadPlayer(p),
   );
   const targets: Array<{ pos: Position; minCount: number }> = [
     { pos: 'GOL', minCount: 2 },

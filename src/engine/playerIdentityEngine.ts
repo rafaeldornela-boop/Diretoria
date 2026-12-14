@@ -965,6 +965,7 @@ export function ensurePlayerIdentity(
   return {
     ...(player as Player),
     careerStatus: player.careerStatus ?? 'active',
+    squadLevel: player.squadLevel ?? 'senior',
     playingProfile,
     role,
     secondaryPositions,

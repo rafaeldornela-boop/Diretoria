@@ -37,8 +37,18 @@ import {
   DEFAULT_WORLD_SEED,
   deriveCareerWorldSeed,
   isPlayerActive,
+  isSeniorSquadPlayer,
+  isUnattachedYouth,
+  isYouthAcademyPlayer,
   runAnnualWorldPopulationCycle,
 } from './worldPopulationEngine';
+import {
+  computeClubYouthWeeklyCost,
+  getYouthInfrastructureSpec,
+  initializeWorldYouthAcademies,
+  replenishAnnualYouthIntakes,
+  runAnnualYouthDevelopmentAndAI,
+} from './youthAcademyEngine';
 import { formatMoney } from '../utils/format';
 
 export const TOTAL_SEASON_ROUNDS = 32;
@@ -371,15 +381,29 @@ export function createNewGameState(
   customClub?: CustomClubOptions,
   options?: CreateNewGameOptions,
 ): GameState {
-  const { leagues, clubs, players, scouts } = generateWorldDatabase(customClub);
+  const { leagues, clubs: rawClubs, players: rawPlayers, scouts } = generateWorldDatabase(customClub);
   const targetClubId = customClub ? 'hometown_fc' : userClubId;
-  const userClub = clubs[targetClubId] || Object.values(clubs)[0];
   const worldSeed =
     options?.worldSeed ??
     deriveCareerWorldSeed(
       targetClubId,
       customClub ? `${customClub.clubName}_${customClub.cityName}` : undefined,
     );
+
+  const youthInit = initializeWorldYouthAcademies({
+    clubs: rawClubs,
+    players: rawPlayers,
+    leagues,
+    season: 1,
+    worldSeed,
+    populationSequence: 1,
+    userClubId: targetClubId,
+  });
+  const clubs = youthInit.clubs;
+  const players = youthInit.players;
+  const initialPopSeq = youthInit.populationSequence;
+
+  const userClub = clubs[targetClubId] || Object.values(clubs)[0];
 
   const standings = createInitialStandings(clubs);
   const fixtures: Fixture[] = [];
@@ -397,10 +421,10 @@ export function createNewGameState(
   // Seed 6 initial scout reports using multi-source uncertainty model (0-10 ranges + qualitative potential)
   const initialReports: ScoutReport[] = [];
   const saGems = Object.values(players)
-    .filter((p) => p.clubId === null && p.region === 'América do Sul')
+    .filter((p) => isSeniorSquadPlayer(p) && p.clubId === null && p.region === 'América do Sul')
     .slice(0, 4);
   const euGems = Object.values(players)
-    .filter((p) => p.clubId === null && p.region === 'Europa Ocidental')
+    .filter((p) => isSeniorSquadPlayer(p) && p.clubId === null && p.region === 'Europa Ocidental')
     .slice(0, 2);
   const gems = [...saGems, ...euGems];
   gems.forEach((gem, idx) => {
@@ -466,7 +490,7 @@ export function createNewGameState(
     playerTrust: {},
     newsFeed: [],
     worldSeed,
-    populationSequence: 1,
+    populationSequence: initialPopSeq,
   };
 
   baseState.proposals = generateRoundProposals(baseState);
@@ -1092,7 +1116,9 @@ export function advanceRoundAndSimulateOthers(
   // Hometown FC feature: If Owner delegated lineup to Head Coach, auto-pick best XI in coach's formation
   if (working.owner.delegateLineupToCoach && !userMatchFixtureId) {
     const uClub = working.clubs[working.userClubId];
-    const uSquad = Object.values(working.players).filter((p) => p.clubId === uClub.id);
+    const uSquad = Object.values(working.players).filter(
+      (p) => p.clubId === uClub.id && isSeniorSquadPlayer(p),
+    );
     const formation = working.owner.coach.preferredFormation;
     const { starterIds, benchIds } = autoPickBestLineup(uSquad, formation);
     working = {
@@ -1130,15 +1156,23 @@ export function advanceRoundAndSimulateOthers(
 
   // Recover player fitness & update ambition/personality morale dynamics
   const parkBonus = working.town.projects.healthPark;
-  const userStarterSet = new Set(working.clubs[working.userClubId].tactics.starterIds);
+  const userClubRef = working.clubs[working.userClubId];
+  const youthRecoveryBonus = getYouthInfrastructureSpec(userClubRef.facilities.youth).recoveryBonus;
+  const userStarterSet = new Set(userClubRef.tactics.starterIds);
   const updatedPlayers: Record<string, Player> = { ...working.players };
   for (const p of Object.values(updatedPlayers)) {
+    if (!isPlayerActive(p)) continue;
+    const isYouth = isYouthAcademyPlayer(p);
     const proRecovery = p.specialTraits?.includes('Profissional exemplar') ? 2 : 0;
     const staminaRecovery = p.attributes.stamina >= 80 ? 1 : 0;
-    const baseRecovery = p.clubId === working.userClubId ? 5 + parkBonus + proRecovery + staminaRecovery : 5;
+    const baseRecovery = isYouth
+      ? 5 + (p.clubId === working.userClubId ? youthRecoveryBonus : 1) + proRecovery
+      : p.clubId === working.userClubId
+        ? 5 + parkBonus + proRecovery + staminaRecovery
+        : 5;
     let nextMorale = p.morale;
 
-    if (p.clubId === working.userClubId) {
+    if (p.clubId === working.userClubId && !isYouth) {
       const isStarting = userStarterSet.has(p.id);
       if (!isStarting && (p.ambition === 'Quer ser titular' || p.ambition === 'Quer ser a estrela do time')) {
         nextMorale = clamp(nextMorale - 2, 30, 100);
@@ -1164,8 +1198,11 @@ export function advanceRoundAndSimulateOthers(
 
   // Weekly Club Finances + Hometown Symbiotic Loop
   const userClub = working.clubs[working.userClubId];
-  const squad = Object.values(working.players).filter((p) => p.clubId === userClub.id);
+  const squad = Object.values(working.players).filter(
+    (p) => p.clubId === userClub.id && isSeniorSquadPlayer(p),
+  );
   const weeklyWages = squad.reduce((sum, p) => sum + p.wage, 0);
+  const youthCost = computeClubYouthWeeklyCost(userClub, working.players);
   const scoutWages = working.scouts
     .filter((s) => s.hired)
     .reduce((sum, s) => sum + s.weeklyWage, 0);
@@ -1221,6 +1258,16 @@ export function advanceRoundAndSimulateOthers(
       amount: -(weeklyWages + staffWages),
     },
   );
+  if (youthCost.totalWeeklyCost > 0) {
+    newFinances.unshift({
+      id: `fin_youth_s${working.season}_r${working.currentRound}`,
+      round: working.currentRound,
+      season: working.season,
+      category: 'Base & Formação',
+      description: `Categorias de Base (${youthCost.activeCategoryCount} cat. · ${youthCost.totalYouthPlayers} atletas · Nível ${userClub.facilities.youth}/5)`,
+      amount: -youthCost.totalWeeklyCost,
+    });
+  }
   if (scoutWages > 0) {
     newFinances.unshift({
       id: `fin_scout_s${working.season}_r${working.currentRound}`,
@@ -1233,7 +1280,13 @@ export function advanceRoundAndSimulateOthers(
   }
 
   const netCash =
-    ticketIncome + userClub.tvRightsWeekly + userClub.sponsorWeekly - weeklyWages - staffWages - scoutWages;
+    ticketIncome +
+    userClub.tvRightsWeekly +
+    userClub.sponsorWeekly -
+    weeklyWages -
+    staffWages -
+    youthCost.totalWeeklyCost -
+    scoutWages;
   const updatedClub: Club = {
     ...userClub,
     balance: userClub.balance + netCash,
@@ -1297,6 +1350,8 @@ export function advanceRoundAndSimulateOthers(
       const regionCandidates = Object.values(working.players).filter(
         (p) =>
           isPlayerActive(p) &&
+          !isUnattachedYouth(p) &&
+          (isSeniorSquadPlayer(p) || p.age >= 17) &&
           p.region === scout.assignedRegion &&
           p.clubId !== working.userClubId &&
           (scout.missionFocus === 'wonderkids' ? p.age <= 22 : true),
@@ -1536,7 +1591,18 @@ export function startNextSeason(state: GameState): GameState {
   const nextSeasonNum = state.season + 1;
   const worldSeed = state.worldSeed ?? DEFAULT_WORLD_SEED;
 
-  // Steps 1-7 of annual world population cycle:
+  // Phase A: Youth Academy annual development, age-bracket transitions, and AI club academy decisions
+  const youthPre = runAnnualYouthDevelopmentAndAI({
+    finishedSeason: state.season,
+    nextSeason: nextSeasonNum,
+    worldSeed,
+    userClubId: state.userClubId,
+    leagues: state.leagues,
+    clubs: state.clubs,
+    players: state.players,
+  });
+
+  // Steps 1-7 of annual world population cycle (senior universe):
   // archive history -> evolve/regress -> age -> retirements -> generate & replenish -> revalue -> rebuild lineups
   const popCycle = runAnnualWorldPopulationCycle({
     finishedSeason: state.season,
@@ -1545,17 +1611,28 @@ export function startNextSeason(state: GameState): GameState {
     populationSequence: state.populationSequence ?? 1,
     userClubId: state.userClubId,
     leagues: state.leagues,
-    clubs: state.clubs,
-    players: state.players,
+    clubs: youthPre.clubs,
+    players: youthPre.players,
     scoutReports: state.scoutReports,
     observedPlayerIds: state.observedPlayerIds || [],
     observerReports: state.observerReports || {},
   });
 
-  const nextPlayers = popCycle.players;
+  // Phase B: Annual youth intakes for all clubs (respecting capacity and reusing worldPopulationEngine)
+  const youthPost = replenishAnnualYouthIntakes({
+    nextSeason: nextSeasonNum,
+    worldSeed,
+    populationSequence: popCycle.populationSequence,
+    userClubId: state.userClubId,
+    leagues: state.leagues,
+    clubs: popCycle.clubs,
+    players: popCycle.players,
+  });
+
+  const nextPlayers = youthPost.players;
 
   // Apply Brazilian Pyramid Promotion & Relegation (Top 3 up, Bottom 3 down)
-  const nextClubs: Record<string, Club> = { ...popCycle.clubs };
+  const nextClubs: Record<string, Club> = { ...youthPost.clubs };
   const prevBrAOrder = sortLeagueStandings(state.standings['br_a'] || {}).map((s) => s.clubId);
   const prevBrBOrder = sortLeagueStandings(state.standings['br_b'] || {}).map((s) => s.clubId);
 
@@ -1692,7 +1769,7 @@ export function startNextSeason(state: GameState): GameState {
     finances: newFinances.slice(0, 90),
     proposals: [],
     worldSeed,
-    populationSequence: popCycle.populationSequence,
+    populationSequence: youthPost.populationSequence,
   };
 
   nextState.proposals = generateRoundProposals(nextState);
@@ -1780,6 +1857,10 @@ export function executeTransfer(
   const updatedPlayer: Player = {
     ...player,
     clubId: buyingClub.id,
+    squadLevel: 'senior',
+    youthCategory: undefined,
+    youthContractType: 'profissional',
+    ageLimitWarning: false,
     wage: newWage,
     contractYears,
     isTransferListed: false,
@@ -1806,7 +1887,9 @@ export function executeTransfer(
   };
 
   if (sellingClub) {
-    const sellerSquad = Object.values(nextPlayers).filter((p) => p.clubId === sellingClub.id);
+    const sellerSquad = Object.values(nextPlayers).filter(
+      (p) => p.clubId === sellingClub.id && isSeniorSquadPlayer(p),
+    );
     const { starterIds, benchIds } = autoPickBestLineup(
       sellerSquad,
       sellingClub.tactics.formation,
@@ -1856,7 +1939,7 @@ export function sellUserPlayer(state: GameState, playerId: string): GameState {
   if (!player || !isPlayerActive(player) || player.clubId !== userClub.id) return state;
 
   const userSquad = Object.values(state.players).filter(
-    (p) => p.clubId === userClub.id && isPlayerActive(p),
+    (p) => p.clubId === userClub.id && isSeniorSquadPlayer(p),
   );
   if (userSquad.length <= 13) return state;
 
@@ -1873,7 +1956,9 @@ export function sellUserPlayer(state: GameState, playerId: string): GameState {
     },
   };
 
-  const remainingUserSquad = Object.values(nextPlayers).filter((p) => p.clubId === userClub.id);
+  const remainingUserSquad = Object.values(nextPlayers).filter(
+    (p) => p.clubId === userClub.id && isSeniorSquadPlayer(p),
+  );
   const { starterIds, benchIds } = autoPickBestLineup(
     remainingUserSquad,
     userClub.tactics.formation,

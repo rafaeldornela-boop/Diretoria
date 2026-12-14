@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Club, ClubFacilities, FinancialRecord, Player, Scout } from '../types/game';
+import { getYouthFacilityUpgradeCost } from '../engine/youthAcademyEngine';
 import { formatMoney } from '../utils/format';
 import { Building2, TrendingDown, TrendingUp, Wallet } from 'lucide-react';
 
@@ -8,6 +9,7 @@ interface FinancesViewProps {
   squad: Player[];
   scouts: Scout[];
   records: FinancialRecord[];
+  youthWeeklyCost?: number;
   onReallocateBudget: (newTransferBudget: number, newWageBudget: number) => void;
   onUpgradeFacility: (key: keyof ClubFacilities, cost: number) => void;
 }
@@ -17,6 +19,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
   squad,
   scouts,
   records,
+  youthWeeklyCost = 0,
   onReallocateBudget,
   onUpgradeFacility,
 }) => {
@@ -28,7 +31,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
     (club.stadiumCapacity * (0.76 + (club.reputation / 100) * 0.2) * 38) / 2,
   );
   const weeklyRevenueEst = club.sponsorWeekly + club.tvRightsWeekly + avgHomeTicket;
-  const weeklyExpenseEst = weeklyWages + weeklyScouts;
+  const weeklyExpenseEst = weeklyWages + weeklyScouts + youthWeeklyCost;
   const weeklyNet = weeklyRevenueEst - weeklyExpenseEst;
 
   // Budget reallocation slider: shift +/- 25% of transferBudget <-> wageBudget
@@ -128,6 +131,11 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
           >
             {weeklyNet >= 0 ? '+' : ''}{formatMoney(weeklyNet)}
           </div>
+          {youthWeeklyCost > 0 && (
+            <div className="text-[11px] font-sans text-slate-400 mt-0.5">
+              Inclui Base & Formação ({formatMoney(youthWeeklyCost)}/sem)
+            </div>
+          )}
         </div>
       </div>
 
@@ -204,7 +212,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
           </h2>
           {facilityMeta.map((f) => {
             const level = club.facilities[f.key];
-            const cost = level * 1_800_000;
+            const cost = f.key === 'youth' ? getYouthFacilityUpgradeCost(club) : level * 1_800_000;
             const maxed = level >= 5;
             return (
               <div

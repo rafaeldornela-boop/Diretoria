@@ -5,6 +5,7 @@ import {
   Binoculars,
   Building2,
   DollarSign,
+  GraduationCap,
   Home,
   LayoutDashboard,
   Menu,
@@ -30,6 +31,9 @@ import {
   TacticsConfig,
   TownProjects,
   WorkspaceTab,
+  YouthCategoryId,
+  YouthContractType,
+  YouthStaffTier,
 } from './types/game';
 import {
   advanceRoundAndSimulateOthers,
@@ -64,10 +68,24 @@ import {
 } from './engine/newsEngine';
 import { migrateGameStateIdentity } from './engine/playerIdentityEngine';
 import { deepenExistingScoutReport } from './engine/scoutingEngine';
+import { isSeniorSquadPlayer } from './engine/worldPopulationEngine';
+import {
+  computeClubYouthWeeklyCost,
+  getClubYouthPlayers,
+  migrateYouthAcademyState,
+  moveYouthPlayerCategory,
+  offerYouthContract,
+  promoteYouthPlayerToSenior,
+  releaseYouthPlayer,
+  updateYouthCategoryStaffTier,
+  upgradeClubYouthInfrastructure,
+  YOUTH_CATEGORY_SPECS,
+} from './engine/youthAcademyEngine';
 import { formatMoney } from './utils/format';
 import { TitleScreen } from './components/TitleScreen';
 import { ClubCrest } from './components/ClubCrest';
 import { OverviewAndSquadView } from './components/OverviewAndSquadView';
+import { YouthAcademyView } from './components/YouthAcademyView';
 import { NewsView } from './components/NewsView';
 import { ConversationsView, ConversationTarget } from './components/ConversationsView';
 import { HometownView } from './components/HometownView';
@@ -114,7 +132,7 @@ function loadSavedState(): GameState | null {
       if (!Array.isArray(parsed.newsFeed) || parsed.newsFeed.length === 0) {
         parsed.newsFeed = createInitialNewsFeed(parsed);
       }
-      return migrateGameStateIdentity(parsed);
+      return migrateYouthAcademyState(migrateGameStateIdentity(parsed));
     }
   } catch {
     return null;
@@ -165,9 +183,29 @@ export default function App() {
   const userSquad = useMemo(
     () =>
       Object.values(gameState.players).filter(
-        (p) => p.clubId === userClub.id && p.careerStatus !== 'retired',
+        (p) => p.clubId === userClub.id && isSeniorSquadPlayer(p),
       ),
     [gameState.players, userClub.id],
+  );
+
+  const userYouthPlayers = useMemo(
+    () => getClubYouthPlayers(gameState.players, userClub.id),
+    [gameState.players, userClub.id],
+  );
+
+  const youthAlertsCount = useMemo(
+    () =>
+      userYouthPlayers.filter((p) => {
+        if (!p.ageLimitWarning) return false;
+        const cat = p.youthCategory || 'sub20';
+        return cat === 'sub20' || p.age > YOUTH_CATEGORY_SPECS[cat].maxAge;
+      }).length,
+    [userYouthPlayers],
+  );
+
+  const youthWeeklyCost = useMemo(
+    () => computeClubYouthWeeklyCost(userClub, gameState.players).totalWeeklyCost,
+    [userClub, gameState.players],
   );
 
   const leagueStandings = useMemo(
@@ -505,7 +543,57 @@ export default function App() {
     }));
   };
 
+  const handleMoveYouthCategory = (
+    playerId: string,
+    targetCategory: YouthCategoryId,
+  ) => {
+    const res = moveYouthPlayerCategory(gameState, playerId, targetCategory);
+    if (res.ok) setGameState(res.state);
+    showToast(res.message);
+  };
+
+  const handlePromoteYouth = (playerId: string) => {
+    const res = promoteYouthPlayerToSenior(gameState, playerId);
+    if (res.ok) setGameState(res.state);
+    showToast(res.message);
+  };
+
+  const handleReleaseYouth = (playerId: string) => {
+    const res = releaseYouthPlayer(gameState, playerId);
+    if (res.ok) setGameState(res.state);
+    showToast(res.message);
+  };
+
+  const handleOfferYouthContract = (
+    playerId: string,
+    contractType: YouthContractType,
+    years?: number,
+  ) => {
+    const res = offerYouthContract(gameState, playerId, contractType, years);
+    if (res.ok) setGameState(res.state);
+    showToast(res.message);
+  };
+
+  const handleUpgradeYouthInfrastructure = () => {
+    const res = upgradeClubYouthInfrastructure(gameState);
+    if (res.ok) setGameState(res.state);
+    showToast(res.message);
+  };
+
+  const handleUpdateYouthStaffTier = (
+    categoryId: YouthCategoryId,
+    tier: YouthStaffTier,
+  ) => {
+    const res = updateYouthCategoryStaffTier(gameState, categoryId, tier);
+    if (res.ok) setGameState(res.state);
+    showToast(res.message);
+  };
+
   const handleUpgradeFacility = (key: keyof ClubFacilities, cost: number) => {
+    if (key === 'youth') {
+      handleUpgradeYouthInfrastructure();
+      return;
+    }
     setGameState((prev) => {
       const c = prev.clubs[prev.userClubId];
       if (c.balance < cost || c.facilities[key] >= 5) return prev;
@@ -566,6 +654,12 @@ export default function App() {
     badge?: number;
   }> = [
     { id: 'overview', label: 'Elenco & Painel', icon: LayoutDashboard },
+    {
+      id: 'youth',
+      label: 'Categorias de Base',
+      icon: GraduationCap,
+      badge: youthAlertsCount,
+    },
     {
       id: 'news',
       label: 'Notícias',
@@ -786,7 +880,7 @@ export default function App() {
               onClick={() => setMobileMoreOpen((o) => !o)}
               className={`relative flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-lg text-[10px] font-semibold transition-colors cursor-pointer ${
                 mobileMoreOpen ||
-                ['news', 'conversations', 'transfers', 'scouting', 'finances', 'stats'].includes(activeTab)
+                ['youth', 'news', 'conversations', 'transfers', 'scouting', 'finances', 'stats'].includes(activeTab)
                   ? 'text-emerald-400 bg-emerald-500/12'
                   : 'text-slate-400 hover:text-slate-200'
               }`}
@@ -963,6 +1057,20 @@ export default function App() {
               />
             )}
 
+            {activeTab === 'youth' && (
+              <YouthAcademyView
+                state={gameState}
+                club={userClub}
+                onInspectPlayer={setInspectedPlayer}
+                onMoveCategory={handleMoveYouthCategory}
+                onPromotePlayer={handlePromoteYouth}
+                onReleasePlayer={handleReleaseYouth}
+                onOfferContract={handleOfferYouthContract}
+                onUpgradeInfrastructure={handleUpgradeYouthInfrastructure}
+                onUpdateStaffTier={handleUpdateYouthStaffTier}
+              />
+            )}
+
             {activeTab === 'news' && (
               <NewsView
                 state={gameState}
@@ -1052,6 +1160,7 @@ export default function App() {
                 squad={userSquad}
                 scouts={gameState.scouts}
                 records={gameState.finances}
+                youthWeeklyCost={youthWeeklyCost}
                 onReallocateBudget={handleReallocateBudget}
                 onUpgradeFacility={handleUpgradeFacility}
               />
@@ -1075,25 +1184,32 @@ export default function App() {
       </div>
 
       {/* Modals */}
-      {inspectedPlayer && (
-        <PlayerDetailModal
-          state={gameState}
-          player={gameState.players[inspectedPlayer.id] || inspectedPlayer}
-          club={
-            inspectedPlayer.clubId
-              ? gameState.clubs[inspectedPlayer.clubId] || null
-              : null
-          }
-          isUserPlayer={inspectedPlayer.clubId === userClub.id}
-          onClose={() => setInspectedPlayer(null)}
-          onOpenTransferModal={(p) => setNegotiatingPlayer(p)}
-          onToggleTransferList={handleToggleTransferList}
-          onSellPlayer={handleSellPlayer}
-          onTalkToPlayer={(p) => handleOpenConversation('players', p.id)}
-          onToggleObservePlayer={handleToggleObservePlayer}
-          onRequestScoutReport={handleRequestScoutReport}
-        />
-      )}
+      {inspectedPlayer && (() => {
+        const currentPlayer = gameState.players[inspectedPlayer.id] || inspectedPlayer;
+        return (
+          <PlayerDetailModal
+            state={gameState}
+            player={currentPlayer}
+            club={
+              currentPlayer.clubId
+                ? gameState.clubs[currentPlayer.clubId] || null
+                : null
+            }
+            isUserPlayer={currentPlayer.clubId === userClub.id}
+            onClose={() => setInspectedPlayer(null)}
+            onOpenTransferModal={(p) => setNegotiatingPlayer(p)}
+            onToggleTransferList={handleToggleTransferList}
+            onSellPlayer={handleSellPlayer}
+            onTalkToPlayer={(p) => handleOpenConversation('players', p.id)}
+            onToggleObservePlayer={handleToggleObservePlayer}
+            onRequestScoutReport={handleRequestScoutReport}
+            onPromoteYouth={handlePromoteYouth}
+            onMoveYouthCategory={handleMoveYouthCategory}
+            onReleaseYouth={handleReleaseYouth}
+            onOfferYouthContract={handleOfferYouthContract}
+          />
+        );
+      })()}
 
       {negotiatingPlayer && (
         <TransferNegotiationModal

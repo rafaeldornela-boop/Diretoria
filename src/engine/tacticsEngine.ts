@@ -6,6 +6,7 @@ import {
   TacticalMetrics,
   TacticsConfig,
 } from '../types/game';
+import { isSeniorSquadPlayer } from './worldPopulationEngine';
 
 export interface FormationSlot {
   slotIndex: number;
@@ -171,7 +172,7 @@ export function autoPickBestLineup(
 ): { starterIds: string[]; benchIds: string[] } {
   const slots = FORMATION_SLOTS[formation];
   const available = squadPlayers
-    .filter((p) => p.careerStatus !== 'retired')
+    .filter((p) => isSeniorSquadPlayer(p))
     .sort((a, b) => b.overall - a.overall);
   const used = new Set<string>();
   const starterIds: string[] = new Array(11);

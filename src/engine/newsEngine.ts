@@ -8,6 +8,7 @@ import {
 } from '../types/game';
 import { formatMoney } from '../utils/format';
 import { potentialToBand } from './playerIdentityEngine';
+import { isSeniorSquadPlayer } from './worldPopulationEngine';
 
 const MAX_NEWS_FEED = 60;
 
@@ -63,7 +64,7 @@ export function createInitialNewsFeed(state: GameState): NewsArticle[] {
   const club = state.clubs[state.userClubId];
   const league = state.leagues.find((l) => l.id === club.leagueId);
   const squad = Object.values(state.players)
-    .filter((p) => p.clubId === club.id && p.careerStatus !== 'retired')
+    .filter((p) => p.clubId === club.id && isSeniorSquadPlayer(p))
     .sort((a, b) => b.overall - a.overall);
   const starPlayer = squad[0];
   const nextFixture = state.fixtures.find(
@@ -83,7 +84,7 @@ export function createInitialNewsFeed(state: GameState): NewsArticle[] {
   const marketTarget = Object.values(state.players)
     .filter(
       (p) =>
-        p.careerStatus !== 'retired' &&
+        isSeniorSquadPlayer(p) &&
         p.clubId !== club.id &&
         p.marketValue <= Math.max(club.transferBudget * 1.1, 2_000_000),
     )
@@ -286,7 +287,7 @@ export function generateRoundNewsArticles(
   const externalCandidates = Object.values(state.players)
     .filter(
       (p) =>
-        p.careerStatus !== 'retired' &&
+        isSeniorSquadPlayer(p) &&
         p.clubId !== club.id &&
         p.overall >= Math.max(62, club.reputation - 10),
     )
@@ -295,7 +296,7 @@ export function generateRoundNewsArticles(
     externalCandidates[(completedRound * 7 + state.season * 3) % Math.max(1, externalCandidates.length)];
 
   const userSquad = Object.values(state.players)
-    .filter((p) => p.clubId === club.id && p.careerStatus !== 'retired')
+    .filter((p) => p.clubId === club.id && isSeniorSquadPlayer(p))
     .sort((a, b) => b.seasonStats.goals + b.seasonStats.assists - (a.seasonStats.goals + a.seasonStats.assists));
   const hotUserPlayer = userSquad[0];
 
@@ -617,7 +618,7 @@ export function publishBoardStatement(
   };
 
   const userSquadIds = Object.values(nextPlayers)
-    .filter((p) => p.clubId === club.id && p.careerStatus !== 'retired')
+    .filter((p) => p.clubId === club.id && isSeniorSquadPlayer(p))
     .map((p) => p.id);
 
   let headline = '';

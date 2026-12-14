@@ -26,6 +26,7 @@ import {
 } from './playerIdentityEngine';
 import { NewsArticle } from '../types/game';
 import { createConversationNewsArticle, prependNewsArticles } from './newsEngine';
+import { isSeniorSquadPlayer } from './worldPopulationEngine';
 import { formatMoney } from '../utils/format';
 
 export const COACH_CONTACT_ID = 'head_coach';
@@ -372,7 +373,7 @@ export function executePresidentConversation(
   let nextProposals = [...state.proposals];
 
   const userSquadIds = Object.values(nextPlayers)
-    .filter((p) => p.clubId === club.id && p.careerStatus !== 'retired')
+    .filter((p) => p.clubId === club.id && isSeniorSquadPlayer(p))
     .map((p) => p.id);
 
   const presName = `Presidente ${state.owner.name}`;
@@ -521,8 +522,8 @@ export function executePresidentConversation(
   // ==================== 2. PLAYER CONVERSATIONS ====================
   else if (category === 'players') {
     const player: Player | undefined = nextPlayers[contactId];
-    if (!player || player.careerStatus === 'retired' || player.clubId !== club.id) {
-      return { state, error: 'Jogador não encontrado no elenco do clube.' };
+    if (!player || !isSeniorSquadPlayer(player) || player.clubId !== club.id) {
+      return { state, error: 'Jogador não encontrado no elenco principal do clube.' };
     }
     contactName = player.name;
     const prevTrust = getContactTrust(state, 'players', player.id);
@@ -673,7 +674,7 @@ export function executePresidentConversation(
       const candidate = Object.values(nextPlayers)
         .filter(
           (p) =>
-            p.careerStatus !== 'retired' &&
+            isSeniorSquadPlayer(p) &&
             p.clubId !== club.id &&
             p.marketValue <= Math.max(updatedClub.transferBudget * 1.15, 1_500_000) &&
             !nextProposals.some((pr) => pr.playerId === p.id),
@@ -882,6 +883,7 @@ export function executePresidentConversation(
         personality,
         ambition,
         clubId: club.id,
+        squadLevel: 'senior',
         isTransferListed: false,
         isHomegrown: true,
         careerStatus: 'active',

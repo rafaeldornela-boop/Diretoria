@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Club, CupTournament, Fixture, League, LeagueStanding, Player } from '../types/game';
 import { sortLeagueStandings } from '../engine/seasonEngine';
+import { isSeniorSquadPlayer } from '../engine/worldPopulationEngine';
 import { ClubCrest } from './ClubCrest';
 import { formatMoney } from '../utils/format';
 import { Award, BarChart3, Trophy } from 'lucide-react';
@@ -61,7 +62,7 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
     );
 
     const list = Object.values(players).filter((p) => {
-      if (p.careerStatus === 'retired') return false;
+      if (!isSeniorSquadPlayer(p)) return false;
       if (scope === 'squad') return p.clubId === userClubId;
       if (scope === 'league') return p.clubId && leagueClubIds.has(p.clubId);
       return p.clubId !== null;

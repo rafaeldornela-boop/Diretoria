@@ -1,0 +1,1037 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Club,
+  GameState,
+  Player,
+  Position,
+  YouthCategoryId,
+  YouthContractType,
+  YouthDevelopmentTrend,
+  YouthStaffTier,
+} from '../types/game';
+import {
+  buildYouthCategoryStaff,
+  canAssignYouthToCategory,
+  computeClubYouthWeeklyCost,
+  getCategoryPositionCounts,
+  getClubYouthPlayers,
+  getYouthFacilityUpgradeCost,
+  getYouthInfrastructureSpec,
+  getYouthObservableAssessment,
+  YOUTH_CATEGORY_ORDER,
+  YOUTH_CATEGORY_SPECS,
+  YOUTH_INFRASTRUCTURE_TIERS,
+  YOUTH_STAFF_TIERS,
+} from '../engine/youthAcademyEngine';
+import { formatMoney } from '../utils/format';
+import { CharacterPortrait } from './CharacterPortrait';
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  Building2,
+  FileSignature,
+  GraduationCap,
+  Lock,
+  Search,
+  Sparkles,
+  TrendingUp,
+  UserMinus,
+  Users,
+} from 'lucide-react';
+
+interface YouthAcademyViewProps {
+  state: GameState;
+  club: Club;
+  onInspectPlayer: (player: Player) => void;
+  onMoveCategory: (playerId: string, targetCategory: YouthCategoryId) => void;
+  onPromotePlayer: (playerId: string) => void;
+  onReleasePlayer: (playerId: string) => void;
+  onOfferContract: (playerId: string, contractType: YouthContractType, years?: number) => void;
+  onUpgradeInfrastructure: () => void;
+  onUpdateStaffTier: (categoryId: YouthCategoryId, tier: YouthStaffTier) => void;
+}
+
+const CONTRACT_LABELS: Record<YouthContractType, string> = {
+  formacao: 'Formação',
+  profissional: 'Profissional',
+};
+
+const TREND_STYLE: Record<YouthDevelopmentTrend, { label: string; className: string }> = {
+  surpresa: { label: 'Surpresa Positiva', className: 'text-emerald-300' },
+  acelerada: { label: 'Evolução Acelerada', className: 'text-emerald-400' },
+  constante: { label: 'Evolução Constante', className: 'text-sky-300' },
+  lenta: { label: 'Ritmo Lento', className: 'text-slate-400' },
+  estagnada: { label: 'Estagnada', className: 'text-amber-400' },
+};
+
+type SectorFilter = 'ALL' | 'GOL' | 'DEF' | 'MEI' | 'ATA';
+
+function matchesSector(pos: Position, sector: SectorFilter): boolean {
+  if (sector === 'ALL') return true;
+  if (sector === 'GOL') return pos === 'GOL';
+  if (sector === 'DEF') return pos === 'ZAG' || pos === 'LD' || pos === 'LE';
+  if (sector === 'MEI') return pos === 'VOL' || pos === 'MC' || pos === 'MEI';
+  return pos === 'PD' || pos === 'PE' || pos === 'ATA';
+}
+
+export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
+  state,
+  club,
+  onInspectPlayer,
+  onMoveCategory,
+  onPromotePlayer,
+  onReleasePlayer,
+  onOfferContract,
+  onUpgradeInfrastructure,
+  onUpdateStaffTier,
+}) => {
+  const academy = club.youthAcademy;
+  const infraLevel = club.facilities.youth;
+  const infraSpec = getYouthInfrastructureSpec(infraLevel);
+  const nextUpgradeCost = getYouthFacilityUpgradeCost(club);
+  const nextInfraSpec = infraLevel < 5 ? YOUTH_INFRASTRUCTURE_TIERS[infraLevel + 1] : null;
+
+  const defaultCat: YouthCategoryId = useMemo(() => {
+    if (!academy) return 'sub20';
+    return (
+      YOUTH_CATEGORY_ORDER.slice()
+        .reverse()
+        .find((id) => academy.categories[id]?.active) ?? 'sub20'
+    );
+  }, [academy]);
+
+  const [selectedCat, setSelectedCat] = useState<YouthCategoryId>(defaultCat);
+  const [sectorFilter, setSectorFilter] = useState<SectorFilter>('ALL');
+  const [onlyAlerts, setOnlyAlerts] = useState<boolean>(false);
+  const [search, setSearch] = useState<string>('');
+  const [confirmReleaseId, setConfirmReleaseId] = useState<string | null>(null);
+
+  const allClubYouth = useMemo(
+    () => getClubYouthPlayers(state.players, club.id),
+    [state.players, club.id],
+  );
+
+  const costBreakdown = useMemo(
+    () => computeClubYouthWeeklyCost(club, state.players),
+    [club, state.players],
+  );
+
+  const playersByCategory = useMemo(() => {
+    const map: Record<YouthCategoryId, Player[]> = {
+      sub15: [],
+      sub17: [],
+      sub18: [],
+      sub20: [],
+    };
+    for (const p of allClubYouth) {
+      if (p.youthCategory && map[p.youthCategory]) {
+        map[p.youthCategory].push(p);
+      }
+    }
+    return map;
+  }, [allClubYouth]);
+
+  const totalCapacity = useMemo(() => {
+    if (!academy) return 0;
+    return YOUTH_CATEGORY_ORDER.reduce(
+      (sum, id) => sum + (academy.categories[id]?.active ? academy.categories[id].maxCapacity : 0),
+      0,
+    );
+  }, [academy]);
+
+  const assessmentsById = useMemo(() => {
+    const map: Record<string, ReturnType<typeof getYouthObservableAssessment>> = {};
+    for (const p of allClubYouth) {
+      map[p.id] = getYouthObservableAssessment(p, club, state.season);
+    }
+    return map;
+  }, [allClubYouth, club, state.season]);
+
+  const alertPlayers = useMemo(
+    () =>
+      allClubYouth
+        .filter((p) => {
+          const obs = assessmentsById[p.id];
+          return Boolean(p.ageLimitWarning || obs?.readyForPromotion);
+        })
+        .sort((a, b) => Number(Boolean(b.ageLimitWarning)) - Number(Boolean(a.ageLimitWarning)) || b.age - a.age),
+    [allClubYouth, assessmentsById],
+  );
+
+  const ageLimitCount = useMemo(
+    () => allClubYouth.filter((p) => p.ageLimitWarning).length,
+    [allClubYouth],
+  );
+
+  const readyCount = useMemo(
+    () => allClubYouth.filter((p) => assessmentsById[p.id]?.readyForPromotion).length,
+    [allClubYouth, assessmentsById],
+  );
+
+  if (!academy) {
+    return (
+      <div className="bg-[#121A22] border border-white/10 rounded-xl p-6 text-sm text-slate-300">
+        Estrutura das categorias de base indisponível para este clube.
+      </div>
+    );
+  }
+
+  const currentCatState = academy.categories[selectedCat];
+  const currentCatSpec = YOUTH_CATEGORY_SPECS[selectedCat];
+  const currentRoster = playersByCategory[selectedCat] || [];
+  const posCounts = getCategoryPositionCounts(currentRoster);
+  const sectorCounts = {
+    GOL: posCounts.GOL,
+    DEF: posCounts.ZAG + posCounts.LD + posCounts.LE,
+    MEI: posCounts.VOL + posCounts.MC + posCounts.MEI,
+    ATA: posCounts.PD + posCounts.PE + posCounts.ATA,
+  };
+
+  const filteredRoster = currentRoster
+    .filter((p) => {
+      if (!matchesSector(p.position, sectorFilter)) return false;
+      if (onlyAlerts && !p.ageLimitWarning && !assessmentsById[p.id]?.readyForPromotion) {
+        return false;
+      }
+      if (search.trim()) {
+        const q = search.trim().toLowerCase();
+        if (
+          !p.name.toLowerCase().includes(q) &&
+          !p.playingProfile.toLowerCase().includes(q) &&
+          !p.position.toLowerCase().includes(q)
+        ) {
+          return false;
+        }
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      const aAlert = a.ageLimitWarning ? 2 : assessmentsById[a.id]?.readyForPromotion ? 1 : 0;
+      const bAlert = b.ageLimitWarning ? 2 : assessmentsById[b.id]?.readyForPromotion ? 1 : 0;
+      if (bAlert !== aAlert) return bAlert - aAlert;
+      if (b.age !== a.age) return b.age - a.age;
+      return a.name.localeCompare(b.name);
+    });
+
+  const activeCategories = YOUTH_CATEGORY_ORDER.filter((id) => academy.categories[id]?.active);
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="font-display text-2xl font-bold text-white flex items-center gap-2.5">
+            <GraduationCap className="w-6 h-6 text-emerald-400" />
+            Categorias de Base · {club.name}
+          </h1>
+          <p className="text-xs text-slate-400 mt-1 max-w-2xl">
+            Gerencie a formação de atletas entre Sub-15 e Sub-20, ajuste comissões técnicas e decida promoções ou renovações. As projeções refletem a leitura estimada da comissão técnica — nenhum desenvolvimento é garantido.
+          </p>
+        </div>
+
+        {nextInfraSpec && (
+          <button
+            type="button"
+            disabled={club.balance < nextUpgradeCost}
+            onClick={onUpgradeInfrastructure}
+            className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-800 disabled:text-slate-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <Building2 className="w-3.5 h-3.5" />
+            Expandir Base para Nível {infraLevel + 1}/5 ({formatMoney(nextUpgradeCost)})
+          </button>
+        )}
+      </div>
+
+      {/* 4 KPI Summary Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 font-mono tabular-nums">
+        <div className="bg-[#121A22] border border-white/10 rounded-xl p-4">
+          <div className="text-[11px] font-sans text-slate-400">Infraestrutura da Base</div>
+          <div className="text-lg sm:text-xl font-bold text-white mt-0.5">
+            Nível {infraLevel}/5
+          </div>
+          <div className="text-[11px] font-sans text-emerald-400 leading-snug mt-0.5">
+            {infraSpec.name}
+          </div>
+        </div>
+
+        <div className="bg-[#121A22] border border-white/10 rounded-xl p-4">
+          <div className="text-[11px] font-sans text-slate-400">Atletas em Formação</div>
+          <div className="text-lg sm:text-xl font-bold text-white mt-0.5">
+            {allClubYouth.length}
+            <span className="text-xs text-slate-400 font-normal"> / {totalCapacity} vagas</span>
+          </div>
+          <div className="text-[11px] font-sans text-slate-400 mt-0.5">
+            {activeCategories.length} de 4 categorias ativas
+          </div>
+        </div>
+
+        <div className="bg-[#121A22] border border-white/10 rounded-xl p-4">
+          <div className="text-[11px] font-sans text-slate-400">Custo Semanal da Base</div>
+          <div className="text-lg sm:text-xl font-bold text-amber-300 mt-0.5">
+            {formatMoney(costBreakdown.totalWeeklyCost)}
+          </div>
+          <div className="text-[11px] font-sans text-slate-400 leading-snug mt-0.5">
+            Estr./Op. {formatMoney(costBreakdown.infrastructureMaintenance + costBreakdown.categoriesOperational)} · Comissões{' '}
+            {formatMoney(costBreakdown.staffWages)} · Folha {formatMoney(costBreakdown.youthPlayerWages)}
+          </div>
+        </div>
+
+        <div className="bg-[#121A22] border border-white/10 rounded-xl p-4">
+          <div className="text-[11px] font-sans text-slate-400">Decisões Pendentes</div>
+          <div className="text-lg sm:text-xl font-bold text-white mt-0.5">
+            <span className={readyCount > 0 ? 'text-emerald-400' : 'text-white'}>{readyCount}</span>
+            <span className="text-xs font-sans text-slate-400 font-normal"> prontos · </span>
+            <span className={ageLimitCount > 0 ? 'text-amber-400' : 'text-white'}>{ageLimitCount}</span>
+            <span className="text-xs font-sans text-slate-400 font-normal"> limite</span>
+          </div>
+          <div className="text-[11px] font-sans text-slate-400 mt-0.5">
+            {YOUTH_CATEGORY_ORDER.reduce(
+              (sum, cid) => sum + (academy.categories[cid]?.lastSeasonPromotions ?? 0),
+              0,
+            )}{' '}
+            promovido(s) nesta época
+          </div>
+        </div>
+      </div>
+
+      {/* Category Selector Bar */}
+      <div
+        className="grid grid-cols-2 lg:grid-cols-4 gap-2.5"
+        role="tablist"
+        aria-label="Categorias de Base"
+      >
+        {YOUTH_CATEGORY_ORDER.map((catId) => {
+          const cat = academy.categories[catId];
+          const spec = YOUTH_CATEGORY_SPECS[catId];
+          const roster = playersByCategory[catId];
+          const alertsInCat = roster.filter((p) => p.ageLimitWarning).length;
+          const isSelected = selectedCat === catId;
+
+          return (
+            <button
+              key={catId}
+              type="button"
+              role="tab"
+              aria-selected={isSelected}
+              onClick={() => {
+                setSelectedCat(catId);
+                setConfirmReleaseId(null);
+              }}
+              className={`text-left p-3.5 rounded-xl border transition-colors cursor-pointer ${
+                isSelected
+                  ? 'bg-[#15222E] border-emerald-500'
+                  : cat.active
+                    ? 'bg-[#121A22] border-white/10 hover:border-white/25'
+                    : 'bg-[#0E151D] border-white/6 opacity-75 hover:opacity-95'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-display font-bold text-sm text-white flex items-center gap-1.5">
+                  {!cat.active && <Lock className="w-3.5 h-3.5 text-slate-500" />}
+                  {spec.label}
+                </span>
+                <span className="font-mono text-xs tabular-nums text-slate-300">
+                  {cat.active ? `${roster.length}/${cat.maxCapacity}` : `Nív. ${spec.unlockFacilityLevel}`}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 mt-1 text-[11px] text-slate-400">
+                <span>
+                  {spec.minAge}–{spec.maxAge} anos
+                </span>
+                {cat.active ? (
+                  alertsInCat > 0 ? (
+                    <span className="text-amber-400 font-semibold">
+                      {alertsInCat} limite etário
+                    </span>
+                  ) : (
+                    <span className="font-mono tabular-nums text-emerald-400">
+                      Treino {cat.trainingLevel}
+                    </span>
+                  )
+                ) : (
+                  <span className="text-slate-500">Bloqueada</span>
+                )}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Selected Category Workspace */}
+      {!currentCatState.active ? (
+        <div className="bg-[#121A22] border border-white/10 rounded-xl p-8 text-center space-y-3">
+          <Lock className="w-8 h-8 text-slate-500 mx-auto" />
+          <h2 className="font-display text-lg font-bold text-white">
+            Categoria {currentCatSpec.label} ({currentCatSpec.minAge}–{currentCatSpec.maxAge} anos) bloqueada
+          </h2>
+          <p className="text-xs text-slate-400 max-w-md mx-auto">
+            {currentCatSpec.description} Expanda a infraestrutura da base para o{' '}
+            <strong className="text-white">Nível {currentCatSpec.unlockFacilityLevel}/5</strong> para ativar esta categoria e receber novas gerações de atletas.
+          </p>
+          {nextInfraSpec && (
+            <button
+              type="button"
+              disabled={club.balance < nextUpgradeCost}
+              onClick={onUpgradeInfrastructure}
+              className="mt-2 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-800 disabled:text-slate-500 text-white text-xs font-semibold cursor-pointer"
+            >
+              Expandir Infraestrutura para Nível {infraLevel + 1}/5 ({formatMoney(nextUpgradeCost)})
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {/* Category Overview + Coaching Staff Bar */}
+          <div className="bg-[#121A22] border border-white/10 rounded-xl p-4 sm:p-5 grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
+            <div className="lg:col-span-6 space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-display text-lg font-bold text-white">
+                  Elenco {currentCatSpec.label}
+                </h2>
+                <span className="text-xs font-mono tabular-nums text-slate-400">
+                  <span className="hidden sm:inline">· </span>
+                  {currentRoster.length}/{currentCatState.maxCapacity} atletas · Faixa {currentCatSpec.minAge}–{currentCatSpec.maxAge} anos
+                </span>
+              </div>
+              <p className="text-xs text-slate-400">{currentCatSpec.description}</p>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-mono tabular-nums pt-1">
+                <span className="text-slate-300">
+                  GOL <strong className="text-white">{sectorCounts.GOL}</strong> · DEF{' '}
+                  <strong className="text-white">{sectorCounts.DEF}</strong> · MEI{' '}
+                  <strong className="text-white">{sectorCounts.MEI}</strong> · ATA{' '}
+                  <strong className="text-white">{sectorCounts.ATA}</strong>
+                </span>
+                <span className="text-emerald-400">
+                  Treino {currentCatState.trainingLevel}/100
+                </span>
+                <span className="text-amber-300">
+                  Operação {formatMoney(currentCatState.weeklyOperationalCost + currentCatState.staff.weeklyCost)}/sem
+                </span>
+              </div>
+            </div>
+
+            {/* Coaching Staff Selector (Clean 3-tier control) */}
+            <div className="lg:col-span-6 lg:border-l lg:border-white/10 lg:pl-5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
+                    Comissão Técnica · {currentCatSpec.label}
+                  </div>
+                  <div className="text-sm font-semibold text-white">
+                    {currentCatState.staff.headName}
+                    <span className="text-xs font-normal text-slate-400 ml-2">
+                      · {YOUTH_STAFF_TIERS[currentCatState.staff.tier].label}
+                    </span>
+                  </div>
+                </div>
+                <div className="text-right font-mono text-xs tabular-nums text-amber-300">
+                  {formatMoney(currentCatState.staff.weeklyCost)}/sem
+                </div>
+              </div>
+
+              <div className="text-[11px] font-mono tabular-nums text-slate-300">
+                Técnico{' '}
+                <strong className="text-white">
+                  {(currentCatState.staff.technicalQuality / 10).toFixed(1).replace('.', ',')}
+                </strong>{' '}
+                · Físico{' '}
+                <strong className="text-white">
+                  {(currentCatState.staff.physicalPrep / 10).toFixed(1).replace('.', ',')}
+                </strong>{' '}
+                · Individual{' '}
+                <strong className="text-white">
+                  {(currentCatState.staff.individualDevelopment / 10).toFixed(1).replace('.', ',')}
+                </strong>{' '}
+                · Jovens{' '}
+                <strong className="text-emerald-400">
+                  {(currentCatState.staff.workingWithYouth / 10).toFixed(1).replace('.', ',')}
+                </strong>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={`Nível da comissão do ${currentCatSpec.label}`}>
+                {(['basica', 'qualificada', 'especialista'] as YouthStaffTier[]).map((tier) => {
+                  const tSpec = YOUTH_STAFF_TIERS[tier];
+                  const active = currentCatState.staff.tier === tier;
+                  const previewCost = active
+                    ? currentCatState.staff.weeklyCost
+                    : buildYouthCategoryStaff(club, selectedCat, tier, 'preview').weeklyCost;
+                  return (
+                    <button
+                      key={tier}
+                      type="button"
+                      onClick={() => onUpdateStaffTier(selectedCat, tier)}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+                        active
+                          ? 'bg-emerald-600 border-emerald-500 text-white'
+                          : 'bg-[#0B1117] border-white/10 text-slate-300 hover:border-white/25'
+                      }`}
+                    >
+                      {tSpec.label} ({formatMoney(previewCost)}/sem)
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* Roster Table & Mobile Cards */}
+          <div className="bg-[#121A22] border border-white/10 rounded-xl overflow-hidden">
+            {/* Filters */}
+            <div className="px-4 py-3 border-b border-white/10 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(['ALL', 'GOL', 'DEF', 'MEI', 'ATA'] as SectorFilter[]).map((sec) => (
+                  <button
+                    key={sec}
+                    type="button"
+                    onClick={() => setSectorFilter(sec)}
+                    className={`px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer ${
+                      sectorFilter === sec
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-[#0B1117] text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {sec === 'ALL' ? `Todos (${currentRoster.length})` : `${sec} (${sectorCounts[sec]})`}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setOnlyAlerts((v) => !v)}
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer ${
+                    onlyAlerts
+                      ? 'bg-amber-600 text-white'
+                      : 'bg-[#0B1117] text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Destaques & Limite
+                </button>
+              </div>
+
+              <div className="relative w-full sm:w-56">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Buscar jovem ou perfil..."
+                  aria-label="Buscar atleta na categoria"
+                  className="w-full bg-[#0B1117] border border-white/12 rounded-lg pl-8 pr-3 py-1.5 text-xs text-white placeholder:text-slate-500"
+                />
+              </div>
+            </div>
+
+            {filteredRoster.length === 0 ? (
+              <div className="p-8 text-center text-xs text-slate-400">
+                Nenhum jovem encontrado nesta seleção.
+              </div>
+            ) : (
+              <>
+                {/* Desktop Compact Table */}
+                <div className="hidden md:block overflow-x-auto">
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-[#0B1117] text-slate-400 border-b border-white/10">
+                      <tr>
+                        <th className="py-2.5 px-4 font-semibold">Atleta</th>
+                        <th className="py-2.5 px-3 font-semibold">Pos / Perfil</th>
+                        <th className="py-2.5 px-3 font-semibold">Leitura Atual (0–10)</th>
+                        <th className="py-2.5 px-3 font-semibold">Projeção Estimada</th>
+                        <th className="py-2.5 px-3 font-semibold">Evolução</th>
+                        <th className="py-2.5 px-3 font-semibold">Vínculo</th>
+                        <th className="py-2.5 px-4 font-semibold text-right">Gestão</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/6">
+                      {filteredRoster.map((p) => {
+                        const obs = assessmentsById[p.id];
+                        const lastDev = p.youthDevelopmentHistory?.[p.youthDevelopmentHistory.length - 1];
+                        const trendMeta = lastDev ? TREND_STYLE[lastDev.trend] : null;
+                        const compatibleCats = activeCategories.filter(
+                          (cid) => cid !== p.youthCategory && canAssignYouthToCategory(p.age, cid),
+                        );
+                        const isConfirmingRelease = confirmReleaseId === p.id;
+
+                        return (
+                          <tr key={p.id} className="hover:bg-white/[0.025] transition-colors">
+                            <td className="py-2.5 px-4">
+                              <div className="flex items-center gap-2.5">
+                                <CharacterPortrait
+                                  id={p.id}
+                                  name={p.name}
+                                  role="player"
+                                  primaryColor={club.primaryColor}
+                                  secondaryColor={club.secondaryColor}
+                                  size={34}
+                                  age={p.age}
+                                />
+                                <div className="min-w-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => onInspectPlayer(p)}
+                                    className="font-semibold text-white hover:text-emerald-400 cursor-pointer text-left truncate block"
+                                  >
+                                    {p.name}
+                                  </button>
+                                  <div className="text-[11px] text-slate-400 font-mono tabular-nums flex flex-wrap items-center gap-x-1.5">
+                                    <span className="whitespace-nowrap">{p.age} anos</span>
+                                    {p.ageLimitWarning && (
+                                      <span className="text-amber-400 font-sans font-semibold whitespace-nowrap">
+                                        · Limite etário
+                                      </span>
+                                    )}
+                                    {!p.ageLimitWarning && obs.readyForPromotion && (
+                                      <span className="text-emerald-400 font-sans font-semibold whitespace-nowrap">
+                                        · Pronto p/ subir
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                            </td>
+
+                            <td className="py-2.5 px-3">
+                              <div className="font-mono font-semibold text-white">
+                                {p.position}
+                                {p.secondaryPositions?.[0] && (
+                                  <span className="text-slate-500 font-normal">
+                                    /{p.secondaryPositions[0]}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-slate-400 truncate max-w-[165px]">
+                                {p.playingProfile}
+                              </div>
+                            </td>
+
+                            <td className="py-2.5 px-3 font-mono tabular-nums text-[11px] text-sky-300">
+                              <div>{obs.strengths.slice(0, 2).join(' · ')}</div>
+                              <div className="text-slate-500 font-sans">
+                                {p.personality.archetype}
+                              </div>
+                            </td>
+
+                            <td className="py-2.5 px-3 whitespace-nowrap">
+                              <div className="font-semibold text-emerald-300">
+                                {obs.estimatedPotentialBand}
+                              </div>
+                              <div className="text-[11px] text-slate-500 font-mono tabular-nums">
+                                Margem ±{obs.uncertaintyTenScale.toFixed(1).replace('.', ',')}
+                              </div>
+                            </td>
+
+                            <td className="py-2.5 px-3">
+                              {trendMeta && lastDev ? (
+                                <div>
+                                  <div className={`font-semibold ${trendMeta.className}`}>
+                                    {trendMeta.label}
+                                  </div>
+                                  <div className="text-[11px] text-slate-400 truncate max-w-[175px]">
+                                    {lastDev.positionChange
+                                      ? `Adaptado: ${lastDev.positionChange.from} → ${lastDev.positionChange.to}`
+                                      : lastDev.traitDeveloped
+                                        ? `Traço: ${lastDev.traitDeveloped}`
+                                        : lastDev.attributeHighlights.slice(0, 2).join(' · ')}
+                                  </div>
+                                </div>
+                              ) : (
+                                <span className="text-[11px] text-slate-500">Primeira temporada</span>
+                              )}
+                            </td>
+
+                            <td className="py-2.5 px-3 whitespace-nowrap font-mono tabular-nums">
+                              <div className="text-slate-200 font-sans">
+                                {CONTRACT_LABELS[p.youthContractType ?? 'formacao']} · {p.contractYears}a
+                              </div>
+                              <div className="text-[11px] text-slate-400">
+                                {formatMoney(p.wage, false)}/sem
+                              </div>
+                            </td>
+
+                            <td className="py-2.5 px-4 text-right">
+                              <div className="flex items-center justify-end gap-1.5">
+                                {compatibleCats.length > 0 && (
+                                  <select
+                                    value=""
+                                    aria-label={`Mover ${p.name} de categoria`}
+                                    onChange={(e) => {
+                                      const val = e.target.value as YouthCategoryId;
+                                      if (val) onMoveCategory(p.id, val);
+                                    }}
+                                    className="bg-[#0B1117] border border-white/12 rounded-md px-2 py-1 text-[11px] text-slate-200 cursor-pointer"
+                                  >
+                                    <option value="">Mover...</option>
+                                    {compatibleCats.map((cid) => (
+                                      <option key={cid} value={cid}>
+                                        {YOUTH_CATEGORY_SPECS[cid].label}
+                                      </option>
+                                    ))}
+                                  </select>
+                                )}
+
+                                {p.age >= 15 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onPromotePlayer(p.id)}
+                                    title="Promover definitivamente ao elenco profissional"
+                                    className="px-2.5 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                  >
+                                    <ArrowUpRight className="w-3 h-3" />
+                                    Promover
+                                  </button>
+                                )}
+
+                                {(p.youthContractType !== 'profissional' || p.contractYears <= 2) && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onOfferContract(
+                                        p.id,
+                                        p.age >= 16 ? 'profissional' : 'formacao',
+                                        p.age >= 16 ? 4 : 3,
+                                      )
+                                    }
+                                    aria-label={
+                                      p.youthContractType === 'profissional'
+                                        ? `Renovar contrato de ${p.name}`
+                                        : `Oferecer contrato para ${p.name}`
+                                    }
+                                    title={
+                                      p.youthContractType === 'profissional'
+                                        ? 'Renovar contrato profissional de base (4 anos)'
+                                        : p.age >= 16
+                                          ? 'Assinar vínculo profissional de base (4 anos)'
+                                          : 'Renovar vínculo de formação (3 anos)'
+                                    }
+                                    className="p-1.5 rounded-md bg-[#19232E] hover:bg-[#233140] border border-white/10 text-sky-300 cursor-pointer"
+                                  >
+                                    <FileSignature className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+
+                                {isConfirmingRelease ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setConfirmReleaseId(null);
+                                      onReleasePlayer(p.id);
+                                    }}
+                                    className="px-2 py-1.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                                  >
+                                    Confirmar
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmReleaseId(p.id)}
+                                    aria-label={`Dispensar ${p.name}`}
+                                    title="Dispensar atleta da base"
+                                    className="p-1.5 rounded-md bg-[#0B1117] hover:bg-rose-950/60 border border-white/10 text-slate-400 hover:text-rose-300 cursor-pointer"
+                                  >
+                                    <UserMinus className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Mobile Cards (Zero Horizontal Overflow) */}
+                <div className="md:hidden divide-y divide-white/8">
+                  {filteredRoster.map((p) => {
+                    const obs = assessmentsById[p.id];
+                    const lastDev = p.youthDevelopmentHistory?.[p.youthDevelopmentHistory.length - 1];
+                    const trendMeta = lastDev ? TREND_STYLE[lastDev.trend] : null;
+                    const compatibleCats = activeCategories.filter(
+                      (cid) => cid !== p.youthCategory && canAssignYouthToCategory(p.age, cid),
+                    );
+                    const isConfirmingRelease = confirmReleaseId === p.id;
+
+                    return (
+                      <div key={p.id} className="p-4 space-y-2.5">
+                        <div className="flex items-start justify-between gap-3">
+                          <button
+                            type="button"
+                            onClick={() => onInspectPlayer(p)}
+                            className="flex items-center gap-2.5 text-left min-w-0 cursor-pointer"
+                          >
+                            <CharacterPortrait
+                              id={p.id}
+                              name={p.name}
+                              role="player"
+                              primaryColor={club.primaryColor}
+                              secondaryColor={club.secondaryColor}
+                              size={36}
+                              age={p.age}
+                            />
+                            <div className="min-w-0">
+                              <div className="font-semibold text-sm text-white truncate">
+                                {p.name}
+                              </div>
+                              <div className="text-[11px] text-slate-400">
+                                {p.position} · {p.age}a · {p.playingProfile}
+                              </div>
+                            </div>
+                          </button>
+                          <div className="text-right shrink-0">
+                            <div className="text-xs font-semibold text-emerald-300">
+                              {obs.estimatedPotentialBand}
+                            </div>
+                            <div className="text-[10px] text-slate-500 font-mono">
+                              ±{obs.uncertaintyTenScale.toFixed(1).replace('.', ',')}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="text-[11px] font-mono tabular-nums text-sky-300">
+                          {obs.strengths.slice(0, 2).join(' · ')}
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                          <span>
+                            {CONTRACT_LABELS[p.youthContractType ?? 'formacao']} ({p.contractYears}a) ·{' '}
+                            {formatMoney(p.wage, false)}/sem
+                          </span>
+                          {p.ageLimitWarning ? (
+                            <span className="text-amber-400 font-semibold">Limite etário</span>
+                          ) : trendMeta ? (
+                            <span className={`font-semibold ${trendMeta.className}`}>
+                              {trendMeta.label}
+                            </span>
+                          ) : null}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => onInspectPlayer(p)}
+                            className="px-2.5 py-1.5 rounded-md bg-[#19232E] text-slate-200 text-[11px] font-semibold cursor-pointer"
+                          >
+                            Dossiê
+                          </button>
+                          {p.age >= 15 && (
+                            <button
+                              type="button"
+                              onClick={() => onPromotePlayer(p.id)}
+                              className="px-2.5 py-1.5 rounded-md bg-emerald-600 text-white text-[11px] font-semibold cursor-pointer"
+                            >
+                              Promover
+                            </button>
+                          )}
+                          {(p.youthContractType !== 'profissional' || p.contractYears <= 2) && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onOfferContract(
+                                  p.id,
+                                  p.age >= 16 ? 'profissional' : 'formacao',
+                                  p.age >= 16 ? 4 : 3,
+                                )
+                              }
+                              className="px-2.5 py-1.5 rounded-md bg-[#19232E] border border-white/10 text-sky-300 text-[11px] font-semibold cursor-pointer"
+                            >
+                              {p.youthContractType === 'profissional' ? 'Renovar' : 'Contrato'}
+                            </button>
+                          )}
+                          {compatibleCats.length > 0 && (
+                            <select
+                              value=""
+                              aria-label={`Mover ${p.name} de categoria`}
+                              onChange={(e) => {
+                                const val = e.target.value as YouthCategoryId;
+                                if (val) onMoveCategory(p.id, val);
+                              }}
+                              className="bg-[#0B1117] border border-white/12 rounded-md px-2 py-1.5 text-[11px] text-slate-200"
+                            >
+                              <option value="">Mover...</option>
+                              {compatibleCats.map((cid) => (
+                                <option key={cid} value={cid}>
+                                  {YOUTH_CATEGORY_SPECS[cid].label}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                          {isConfirmingRelease ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmReleaseId(null);
+                                onReleasePlayer(p.id);
+                              }}
+                              className="px-2.5 py-1.5 rounded-md bg-rose-600 text-white text-[11px] font-semibold cursor-pointer"
+                            >
+                              Confirmar Dispensa
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmReleaseId(p.id)}
+                              className="px-2.5 py-1.5 rounded-md bg-[#0B1117] border border-white/10 text-slate-400 text-[11px] font-semibold cursor-pointer"
+                            >
+                              Dispensar
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Bottom 2-Column Executive Section: Alerts/Highlights + Infrastructure Progression */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Left: Alerts & Standouts */}
+        <div className="lg:col-span-5 bg-[#121A22] border border-white/10 rounded-xl overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-white/10 flex items-center justify-between">
+            <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-emerald-400" />
+              Radar da Diretoria ({alertPlayers.length})
+            </h2>
+            <span className="text-[11px] text-slate-400">Promoção & Limite Etário</span>
+          </div>
+
+          <div className="divide-y divide-white/8 max-h-[340px] overflow-y-auto">
+            {alertPlayers.length === 0 ? (
+              <div className="p-6 text-xs text-slate-400 text-center">
+                Nenhum jovem atingiu o limite de idade ou sinalização imediata de promoção nesta temporada.
+              </div>
+            ) : (
+              alertPlayers.slice(0, 8).map((p) => {
+                const obs = assessmentsById[p.id];
+                const catLabel = p.youthCategory ? YOUTH_CATEGORY_SPECS[p.youthCategory].label : 'Base';
+                return (
+                  <div
+                    key={p.id}
+                    className="px-4 py-3 flex items-center justify-between gap-3 hover:bg-white/[0.02]"
+                  >
+                    <div className="min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => onInspectPlayer(p)}
+                        className="text-xs font-semibold text-white hover:text-emerald-400 cursor-pointer truncate block text-left"
+                      >
+                        {p.name} ({p.position})
+                      </button>
+                      <div className="text-[11px] text-slate-400 flex items-center gap-1.5 flex-wrap">
+                        <span>
+                          {catLabel} · {p.age} anos · {obs.estimatedPotentialBand}
+                        </span>
+                      </div>
+                      <div
+                        className={`text-[11px] mt-0.5 flex items-center gap-1 ${
+                          p.ageLimitWarning ? 'text-amber-400' : 'text-emerald-400'
+                        }`}
+                      >
+                        {p.ageLimitWarning ? (
+                          <>
+                            <AlertTriangle className="w-3 h-3 shrink-0" />
+                            <span>{obs.ageStatusLabel}</span>
+                          </>
+                        ) : (
+                          <>
+                            <TrendingUp className="w-3 h-3 shrink-0" />
+                            <span>{obs.readinessLabel}</span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => onPromotePlayer(p.id)}
+                        className="px-2.5 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                      >
+                        Promover
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+
+        {/* Right: Progressive Youth Infrastructure (Levels 1-5) */}
+        <div className="lg:col-span-7 bg-[#121A22] border border-white/10 rounded-xl overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-white/10 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
+                <Building2 className="w-4 h-4 text-emerald-400" />
+                Infraestrutura da Academia de Base
+              </h2>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Eleva capacidade, desbloqueia categorias e melhora treino, recuperação e retenção de talentos — com custo semanal recorrente.
+              </p>
+            </div>
+            <span className="font-mono text-xs font-bold text-emerald-400 tabular-nums">
+              Nível {infraLevel}/5
+            </span>
+          </div>
+
+          <div className="divide-y divide-white/8">
+            {[1, 2, 3, 4, 5].map((lvl) => {
+              const tier = YOUTH_INFRASTRUCTURE_TIERS[lvl];
+              const unlocked = lvl <= infraLevel;
+              const isNext = lvl === infraLevel + 1;
+              return (
+                <div
+                  key={lvl}
+                  className={`px-5 py-3 flex flex-wrap items-center justify-between gap-3 ${
+                    lvl === infraLevel ? 'bg-emerald-950/25' : ''
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-white flex items-center gap-2">
+                      <span className="font-mono text-emerald-400">N{lvl}</span>
+                      <span>{tier.name}</span>
+                      {lvl === infraLevel && (
+                        <span className="text-[10px] font-semibold text-emerald-300 uppercase tracking-wider">
+                          · Atual
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">
+                      {tier.unlockedCategories.map((c) => YOUTH_CATEGORY_SPECS[c].label).join(', ')} ·{' '}
+                      {tier.capacityPerCategory} vagas/cat. · Retenção +{tier.retentionBonus}% ·{' '}
+                      {lvl === infraLevel
+                        ? `Manutenção atual ${formatMoney(costBreakdown.infrastructureMaintenance)}/sem`
+                        : `Manutenção ref. ${formatMoney(tier.weeklyMaintenance)}/sem`}
+                    </div>
+                  </div>
+
+                  <div className="shrink-0">
+                    {unlocked ? (
+                      <span className="text-[11px] font-semibold text-emerald-400 inline-flex items-center gap-1">
+                        <Users className="w-3.5 h-3.5" />
+                        Ativa
+                      </span>
+                    ) : isNext ? (
+                      <button
+                        type="button"
+                        disabled={club.balance < nextUpgradeCost}
+                        onClick={onUpgradeInfrastructure}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-800 disabled:text-slate-500 text-white text-[11px] font-semibold font-mono tabular-nums cursor-pointer whitespace-nowrap"
+                      >
+                        Expandir ({formatMoney(nextUpgradeCost)})
+                      </button>
+                    ) : (
+                      <span className="text-[11px] font-mono text-slate-500">
+                        {formatMoney(tier.baseUpgradeCost)}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

@@ -187,6 +187,74 @@ export type PlayerOriginType =
   | 'free_agent_pool'
   | 'scout_discovery';
 
+export type SquadLevel = 'senior' | 'youth';
+
+export type YouthCategoryId = 'sub15' | 'sub17' | 'sub18' | 'sub20';
+
+export type YouthContractType = 'formacao' | 'profissional';
+
+export type YouthOriginSource =
+  | 'club_academy'
+  | 'community_project'
+  | 'regional_capture'
+  | 'open_trial'
+  | 'scout_network';
+
+export type YouthDevelopmentTrend =
+  | 'acelerada'
+  | 'constante'
+  | 'lenta'
+  | 'estagnada'
+  | 'surpresa';
+
+export type YouthStaffTier = 'basica' | 'qualificada' | 'especialista';
+
+export interface YouthSeasonDevelopmentEntry {
+  season: number;
+  category: YouthCategoryId;
+  clubName: string;
+  estimatedMinutes: number;
+  trend: YouthDevelopmentTrend;
+  attributeHighlights: string[];
+  positionChange?: { from: Position; to: Position };
+  traitDeveloped?: PlayerSpecialTrait;
+  summary: string;
+}
+
+export interface YouthCategoryStaff {
+  headName: string;
+  tier: YouthStaffTier;
+  technicalQuality: number; // 1-100
+  physicalPrep: number; // 1-100
+  individualDevelopment: number; // 1-100
+  workingWithYouth: number; // 1-100
+  weeklyCost: number;
+}
+
+export interface YouthCategoryState {
+  id: YouthCategoryId;
+  active: boolean;
+  maxCapacity: number;
+  trainingLevel: number; // 1-100
+  weeklyOperationalCost: number;
+  staff: YouthCategoryStaff;
+  lastSeasonPromotions: number;
+  lastSeasonReleases: number;
+  lastSeasonIntakes: number;
+}
+
+export interface ClubYouthAcademy {
+  categories: Record<YouthCategoryId, YouthCategoryState>;
+  lastSeasonSummary?: {
+    season: number;
+    intakes: number;
+    promotions: number;
+    releases: number;
+    breakthroughs: number;
+    stalled: number;
+  };
+}
+
 export interface Player {
   id: string;
   name: string;
@@ -218,6 +286,13 @@ export interface Player {
   retiredSeason?: number;
   originType?: PlayerOriginType;
   generatedSeason?: number;
+  squadLevel?: SquadLevel; // defaults to 'senior' for backward compatibility
+  youthCategory?: YouthCategoryId;
+  youthContractType?: YouthContractType;
+  youthOriginSource?: YouthOriginSource;
+  youthDevelopmentHistory?: YouthSeasonDevelopmentEntry[];
+  promotedSeason?: number;
+  ageLimitWarning?: boolean;
   seasonStats: PlayerSeasonStats;
   careerHistory: SeasonHistoryEntry[];
 }
@@ -273,6 +348,7 @@ export interface Club {
   sponsorWeekly: number;
   tvRightsWeekly: number;
   facilities: ClubFacilities;
+  youthAcademy?: ClubYouthAcademy;
   tactics: TacticsConfig;
   isCustomHometown?: boolean;
 }
@@ -447,6 +523,7 @@ export interface FinancialRecord {
     | 'Transferência'
     | 'Olheiros'
     | 'Infraestrutura'
+    | 'Base & Formação'
     | 'Cidade & Obras'
     | 'Premiação'
     | 'Aporte do Dono';
@@ -699,6 +776,7 @@ export type GameScreen = 'title' | 'playing' | 'season_end';
 
 export type WorkspaceTab =
   | 'overview'
+  | 'youth'
   | 'news'
   | 'conversations'
   | 'hometown'

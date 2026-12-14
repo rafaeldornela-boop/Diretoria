@@ -9,6 +9,7 @@ import {
 } from '../types/game';
 import { formatMoney } from '../utils/format';
 import { getPlayerVisibilityAssessment } from '../engine/scoutingEngine';
+import { isUnattachedYouth, isYouthAcademyPlayer } from '../engine/worldPopulationEngine';
 import { Binoculars, Eye, Search } from 'lucide-react';
 
 interface TransfersViewProps {
@@ -90,6 +91,8 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
     return Object.values(players)
       .filter((p) => {
         if (p.careerStatus === 'retired') return false;
+        if (isUnattachedYouth(p)) return false;
+        if (isYouthAcademyPlayer(p) && p.age < 17) return false;
         if (p.clubId === userClub.id) return false;
         if (onlyListed && !p.isTransferListed) return false;
         if (posFilter !== 'ALL' && p.position !== posFilter && !p.secondaryPositions?.includes(posFilter)) {

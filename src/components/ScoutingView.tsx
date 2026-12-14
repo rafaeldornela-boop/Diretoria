@@ -14,6 +14,7 @@ import {
   getSportingDirectorSquadNeeds,
   MAX_SIMULTANEOUS_OBSERVATIONS,
 } from '../engine/scoutingEngine';
+import { isUnattachedYouth } from '../engine/worldPopulationEngine';
 import {
   Binoculars,
   Bookmark,
@@ -78,7 +79,7 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
 
   const visibleReports = reports.filter((r) => {
     const p = players[r.playerId];
-    if (!p || p.careerStatus === 'retired' || p.clubId === userClub.id) return false;
+    if (!p || p.careerStatus === 'retired' || isUnattachedYouth(p) || p.clubId === userClub.id) return false;
     if (regionFilter !== 'ALL' && r.region !== regionFilter) return false;
     if (onlyShortlist && !r.shortlisted) return false;
     return true;
@@ -88,11 +89,11 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
   const availableScouts = scouts.filter((s) => !s.hired);
   const observedIds = (state.observedPlayerIds || []).filter((pid) => {
     const p = players[pid];
-    return Boolean(p && p.careerStatus !== 'retired');
+    return Boolean(p && p.careerStatus !== 'retired' && !isUnattachedYouth(p));
   });
   const allObserverReports = Object.values(state.observerReports || {}).filter((rep) => {
     const p = players[rep.playerId];
-    return Boolean(p && p.careerStatus !== 'retired' && p.clubId !== userClub.id);
+    return Boolean(p && p.careerStatus !== 'retired' && !isUnattachedYouth(p) && p.clubId !== userClub.id);
   });
 
   const squadNeeds = useMemo(() => getSportingDirectorSquadNeeds(state), [state]);
@@ -104,7 +105,7 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
     ]);
     return Array.from(targetIds)
       .map((pid) => players[pid])
-      .filter((p): p is Player => Boolean(p && p.careerStatus !== 'retired' && p.clubId !== userClub.id))
+      .filter((p): p is Player => Boolean(p && p.careerStatus !== 'retired' && !isUnattachedYouth(p) && p.clubId !== userClub.id))
       .map((p) => ({
         player: p,
         assessment: evaluatePlayerBySportingDirector(state, p),
