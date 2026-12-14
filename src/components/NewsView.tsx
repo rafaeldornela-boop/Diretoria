@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import {
   ArrowUpRight,
   CheckCheck,
@@ -54,11 +55,44 @@ export const NewsView: React.FC<NewsViewProps> = ({
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<'all' | NewsCategory>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [freshArticleIds, setFreshArticleIds] = useState<Set<string>>(() => new Set());
 
   const club = state.clubs[state.userClubId];
   const league = state.leagues.find((l) => l.id === club.leagueId);
-  const feed = state.newsFeed || [];
+  const feed = useMemo(() => state.newsFeed || [], [state.newsFeed]);
   const statementUsed = hasPublishedStatementThisRound(state);
+
+  const seenIdsRef = useRef<Set<string>>(new Set(feed.map((item) => item.id)));
+
+  useEffect(() => {
+    const incomingIds: string[] = [];
+    for (const item of feed) {
+      if (!seenIdsRef.current.has(item.id)) {
+        seenIdsRef.current.add(item.id);
+        incomingIds.push(item.id);
+      }
+    }
+    if (incomingIds.length === 0) return;
+
+    setFreshArticleIds((prev) => {
+      const next = new Set(prev);
+      for (const id of incomingIds) next.add(id);
+      return next;
+    });
+
+    const timer = window.setTimeout(() => {
+      setFreshArticleIds((prev) => {
+        const next = new Set(prev);
+        for (const id of incomingIds) next.delete(id);
+        return next;
+      });
+    }, 1800);
+
+    return () => window.clearTimeout(timer);
+  }, [feed]);
+
+  const isNewlyArrived = (id: string) =>
+    freshArticleIds.has(id) || !seenIdsRef.current.has(id);
 
   const unreadCount = useMemo(
     () => feed.filter((item) => !item.read).length,
@@ -166,7 +200,10 @@ export const NewsView: React.FC<NewsViewProps> = ({
     );
   };
 
+  const EDITORIAL_EASE: [number, number, number, number] = [0.16, 1, 0.3, 1];
+
   return (
+    <MotionConfig reducedMotion="user">
     <div className="space-y-5">
       {/* Masthead & Edition Header */}
       <div className="bg-[#121A22] border border-white/10 rounded-xl px-5 py-4 flex flex-wrap items-center justify-between gap-4">
@@ -216,14 +253,21 @@ export const NewsView: React.FC<NewsViewProps> = ({
                 role="tab"
                 aria-selected={active}
                 onClick={() => setSelectedCategory(tab.id)}
-                className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer flex items-center gap-2 ${
+                className={`relative px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer flex items-center gap-2 ${
                   active
-                    ? 'bg-emerald-600 text-white'
+                    ? 'text-white'
                     : 'bg-[#121A22] border border-white/10 text-slate-300 hover:bg-[#19232E] hover:text-white'
                 }`}
               >
-                <span>{tab.label}</span>
-                <span className="font-mono text-[11px] tabular-nums opacity-80">
+                {active && (
+                  <motion.span
+                    layoutId="newsCategoryActiveTab"
+                    transition={{ duration: 0.24, ease: EDITORIAL_EASE }}
+                    className="absolute inset-0 rounded-lg bg-emerald-600"
+                  />
+                )}
+                <span className="relative z-10">{tab.label}</span>
+                <span className="relative z-10 font-mono text-[11px] tabular-nums opacity-85">
                   {categoryCounts[tab.id]}
                 </span>
               </button>
@@ -248,69 +292,94 @@ export const NewsView: React.FC<NewsViewProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Left: Front-Page Lead + News Feed */}
         <div className="lg:col-span-8 space-y-4">
-          {leadArticle ? (
-            <article
-              onClick={() => !leadArticle.read && onMarkArticleRead(leadArticle.id)}
-              className="bg-[#121A22] border border-white/15 rounded-xl p-6 cursor-pointer hover:border-emerald-500/40 transition-colors"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs mb-3">
-                <div className="flex flex-wrap items-center gap-2 font-semibold">
-                  <span className={CATEGORY_TEXT_COLOR[leadArticle.category]}>
-                    {CATEGORY_LABELS[leadArticle.category]}
-                  </span>
-                  <span className="text-slate-600">·</span>
-                  <span className="text-slate-300">{leadArticle.outlet}</span>
-                  {leadArticle.isBreaking && (
-                    <>
-                      <span className="text-slate-600">·</span>
-                      <span className="text-amber-300 uppercase tracking-wide text-[11px]">
-                        Destaque de Capa
-                      </span>
-                    </>
-                  )}
-                </div>
-                <div className="flex items-center gap-2 font-mono text-[11px] text-slate-400 tabular-nums">
-                  {!leadArticle.read && (
-                    <span className="text-emerald-400 font-sans font-bold">Nova</span>
-                  )}
-                  <span>{leadArticle.dayLabel}</span>
-                </div>
-              </div>
-
-              <h2 className="font-display text-2xl font-bold text-white leading-snug mb-3">
-                {leadArticle.headline}
-              </h2>
-
-              <p className="text-sm text-slate-300 leading-relaxed">
-                {leadArticle.summary}
-              </p>
-
-              {leadArticle.quote && (
-                <blockquote className="mt-4 bg-[#0E151D] border border-white/10 rounded-lg p-4 space-y-2">
-                  <div className="flex items-start gap-2.5">
-                    <Quote className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                    <p className="text-xs sm:text-sm text-slate-200 italic leading-relaxed">
-                      “{leadArticle.quote.text}”
-                    </p>
+          <div className="relative">
+            <AnimatePresence mode="popLayout" initial={false}>
+              {leadArticle ? (
+                <motion.article
+                  key={leadArticle.id}
+                  layout="position"
+                  initial={
+                    isNewlyArrived(leadArticle.id)
+                      ? { opacity: 0, y: -18, scale: 0.985 }
+                      : { opacity: 0, y: 10 }
+                  }
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 12, scale: 0.985 }}
+                  transition={{ duration: 0.34, ease: EDITORIAL_EASE }}
+                  onClick={() => !leadArticle.read && onMarkArticleRead(leadArticle.id)}
+                  className={`rounded-xl p-6 cursor-pointer transition-colors duration-700 border ${
+                    isNewlyArrived(leadArticle.id)
+                      ? 'bg-[#15242E] border-emerald-400/70'
+                      : 'bg-[#121A22] border-white/15 hover:border-emerald-500/40'
+                  }`}
+                >
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs mb-3">
+                  <div className="flex flex-wrap items-center gap-2 font-semibold">
+                    <span className={CATEGORY_TEXT_COLOR[leadArticle.category]}>
+                      {CATEGORY_LABELS[leadArticle.category]}
+                    </span>
+                    <span className="text-slate-600">·</span>
+                    <span className="text-slate-300">{leadArticle.outlet}</span>
+                    {leadArticle.isBreaking && (
+                      <>
+                        <span className="text-slate-600">·</span>
+                        <span className="text-amber-300 uppercase tracking-wide text-[11px]">
+                          Destaque de Capa
+                        </span>
+                      </>
+                    )}
                   </div>
-                  <footer className="text-[11px] text-slate-400 pl-6">
-                    <strong className="text-slate-200">{leadArticle.quote.speaker}</strong> · {leadArticle.quote.role}
-                  </footer>
-                </blockquote>
-              )}
+                  <div className="flex items-center gap-2 font-mono text-[11px] text-slate-400 tabular-nums">
+                    {!leadArticle.read && (
+                      <span className="text-emerald-400 font-sans font-bold">Nova</span>
+                    )}
+                    <span>{leadArticle.dayLabel}</span>
+                  </div>
+                </div>
 
-              {renderArticleActions(leadArticle)}
-            </article>
-          ) : (
-            <div className="bg-[#121A22] border border-white/10 rounded-xl p-8 text-center space-y-2">
-              <div className="text-sm font-semibold text-white">
-                Nenhuma notícia encontrada com este filtro
-              </div>
-              <p className="text-xs text-slate-400">
-                Limpe a busca ou selecione outra editoria para ler as manchetes da semana.
-              </p>
-            </div>
-          )}
+                <h2 className="font-display text-2xl font-bold text-white leading-snug mb-3">
+                  {leadArticle.headline}
+                </h2>
+
+                <p className="text-sm text-slate-300 leading-relaxed">
+                  {leadArticle.summary}
+                </p>
+
+                {leadArticle.quote && (
+                  <blockquote className="mt-4 bg-[#0E151D] border border-white/10 rounded-lg p-4 space-y-2">
+                    <div className="flex items-start gap-2.5">
+                      <Quote className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                      <p className="text-xs sm:text-sm text-slate-200 italic leading-relaxed">
+                        “{leadArticle.quote.text}”
+                      </p>
+                    </div>
+                    <footer className="text-[11px] text-slate-400 pl-6">
+                      <strong className="text-slate-200">{leadArticle.quote.speaker}</strong> · {leadArticle.quote.role}
+                    </footer>
+                  </blockquote>
+                )}
+
+                {renderArticleActions(leadArticle)}
+              </motion.article>
+            ) : (
+              <motion.div
+                key="news-empty-state"
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.22, ease: EDITORIAL_EASE }}
+                className="bg-[#121A22] border border-white/10 rounded-xl p-8 text-center space-y-2"
+              >
+                <div className="text-sm font-semibold text-white">
+                  Nenhuma notícia encontrada com este filtro
+                </div>
+                <p className="text-xs text-slate-400">
+                  Limpe a busca ou selecione outra editoria para ler as manchetes da semana.
+                </p>
+              </motion.div>
+            )}
+            </AnimatePresence>
+          </div>
 
           {/* Remaining Headlines Feed */}
           {secondaryArticles.length > 0 && (
@@ -324,58 +393,81 @@ export const NewsView: React.FC<NewsViewProps> = ({
                 </span>
               </div>
 
-              {secondaryArticles.map((article) => (
-                <article
-                  key={article.id}
-                  onClick={() => !article.read && onMarkArticleRead(article.id)}
-                  className={`bg-[#121A22] border rounded-xl p-4 sm:p-5 transition-colors cursor-pointer ${
-                    article.read
-                      ? 'border-white/8 hover:border-white/15'
-                      : 'border-emerald-500/25 hover:border-emerald-500/45'
-                  }`}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] mb-2">
-                    <div className="flex flex-wrap items-center gap-2 font-semibold">
-                      <span className={CATEGORY_TEXT_COLOR[article.category]}>
-                        {CATEGORY_LABELS[article.category]}
-                      </span>
-                      <span className="text-slate-600">·</span>
-                      <span className="text-slate-400">{article.outlet}</span>
-                      {article.isBreaking && (
-                        <>
-                          <span className="text-slate-600">·</span>
-                          <span className="text-amber-300 uppercase">Urgente</span>
-                        </>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-2 font-mono text-slate-400 tabular-nums">
-                      {!article.read && (
-                        <span className="text-emerald-400 font-sans font-bold">Nova</span>
-                      )}
-                      <span>{article.dayLabel}</span>
-                    </div>
-                  </div>
+              <div className="space-y-3 relative">
+                <AnimatePresence mode="popLayout">
+                  {secondaryArticles.map((article, idx) => {
+                    const isFresh = isNewlyArrived(article.id);
+                    return (
+                      <motion.article
+                        key={article.id}
+                        layout="position"
+                        initial={
+                          isFresh
+                            ? { opacity: 0, y: -14, scale: 0.99 }
+                            : { opacity: 0, y: 10 }
+                        }
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        exit={{ opacity: 0, y: 8, scale: 0.99 }}
+                        transition={{
+                          duration: 0.26,
+                          delay: isFresh ? 0 : Math.min(idx, 5) * 0.03,
+                          ease: EDITORIAL_EASE,
+                          layout: { duration: 0.28, ease: EDITORIAL_EASE },
+                        }}
+                        onClick={() => !article.read && onMarkArticleRead(article.id)}
+                        className={`border rounded-xl p-4 sm:p-5 transition-colors duration-500 cursor-pointer ${
+                          isFresh
+                            ? 'bg-[#15242E] border-emerald-400/60'
+                            : article.read
+                              ? 'bg-[#121A22] border-white/8 hover:border-white/15'
+                              : 'bg-[#121A22] border-emerald-500/25 hover:border-emerald-500/45'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] mb-2">
+                          <div className="flex flex-wrap items-center gap-2 font-semibold">
+                            <span className={CATEGORY_TEXT_COLOR[article.category]}>
+                              {CATEGORY_LABELS[article.category]}
+                            </span>
+                            <span className="text-slate-600">·</span>
+                            <span className="text-slate-400">{article.outlet}</span>
+                            {article.isBreaking && (
+                              <>
+                                <span className="text-slate-600">·</span>
+                                <span className="text-amber-300 uppercase">Urgente</span>
+                              </>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2 font-mono text-slate-400 tabular-nums">
+                            {!article.read && (
+                              <span className="text-emerald-400 font-sans font-bold">Nova</span>
+                            )}
+                            <span>{article.dayLabel}</span>
+                          </div>
+                        </div>
 
-                  <h4 className="font-display text-base font-bold text-white leading-snug mb-1.5">
-                    {article.headline}
-                  </h4>
+                        <h4 className="font-display text-base font-bold text-white leading-snug mb-1.5">
+                          {article.headline}
+                        </h4>
 
-                  <p className="text-xs text-slate-300 leading-relaxed">
-                    {article.summary}
-                  </p>
+                        <p className="text-xs text-slate-300 leading-relaxed">
+                          {article.summary}
+                        </p>
 
-                  {article.quote && (
-                    <div className="mt-3 bg-[#0E151D] border border-white/8 rounded-lg px-3.5 py-2.5 text-xs text-slate-300">
-                      <span className="italic">“{article.quote.text}”</span>
-                      <div className="text-[11px] text-slate-400 mt-1">
-                        — <strong className="text-slate-200">{article.quote.speaker}</strong> ({article.quote.role})
-                      </div>
-                    </div>
-                  )}
+                        {article.quote && (
+                          <div className="mt-3 bg-[#0E151D] border border-white/8 rounded-lg px-3.5 py-2.5 text-xs text-slate-300">
+                            <span className="italic">“{article.quote.text}”</span>
+                            <div className="text-[11px] text-slate-400 mt-1">
+                              — <strong className="text-slate-200">{article.quote.speaker}</strong> ({article.quote.role})
+                            </div>
+                          </div>
+                        )}
 
-                  {renderArticleActions(article)}
-                </article>
-              ))}
+                        {renderArticleActions(article)}
+                      </motion.article>
+                    );
+                  })}
+                </AnimatePresence>
+              </div>
             </div>
           )}
         </div>
@@ -468,5 +560,6 @@ export const NewsView: React.FC<NewsViewProps> = ({
         </aside>
       </div>
     </div>
+    </MotionConfig>
   );
 };

@@ -1,4 +1,5 @@
 import React from 'react';
+import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { Club, Fixture, LeagueStanding, NewsArticle, Player, TownState } from '../types/game';
 import { ClubCrest } from './ClubCrest';
 import { TOWN_TIER_LABELS } from '../engine/hometownEngine';
@@ -325,47 +326,60 @@ export const OverviewAndSquadView: React.FC<OverviewAndSquadViewProps> = ({
             </button>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            {newsFeed.slice(0, 3).map((item) => {
-              const catLabel =
-                item.category === 'desempenho'
-                  ? 'Desempenho'
-                  : item.category === 'mercado'
-                    ? 'Mercado'
-                    : 'Diretoria';
-              const catColor =
-                item.category === 'desempenho'
-                  ? 'text-emerald-400'
-                  : item.category === 'mercado'
-                    ? 'text-sky-400'
-                    : 'text-amber-400';
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={onOpenNews}
-                  className="text-left bg-[#0E151D] hover:bg-[#16202B] border border-white/8 hover:border-emerald-500/35 rounded-lg p-3.5 transition-colors cursor-pointer flex flex-col justify-between gap-2"
-                >
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-2 text-[11px]">
-                      <span className={`font-semibold ${catColor}`}>
-                        {catLabel} · {item.outlet}
-                      </span>
-                      {!item.read && (
-                        <span className="text-emerald-400 font-bold">Nova</span>
-                      )}
-                    </div>
-                    <div className="text-xs font-bold text-white leading-snug line-clamp-2">
-                      {item.headline}
-                    </div>
-                  </div>
-                  <div className="text-[11px] font-mono text-slate-500 tabular-nums">
-                    {item.dayLabel}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
+          <MotionConfig reducedMotion="user">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 relative">
+              <AnimatePresence mode="popLayout" initial={false}>
+                {newsFeed.slice(0, 3).map((item, idx) => {
+                  const catLabel =
+                    item.category === 'desempenho'
+                      ? 'Desempenho'
+                      : item.category === 'mercado'
+                        ? 'Mercado'
+                        : 'Diretoria';
+                  const catColor =
+                    item.category === 'desempenho'
+                      ? 'text-emerald-400'
+                      : item.category === 'mercado'
+                        ? 'text-sky-400'
+                        : 'text-amber-400';
+                  return (
+                    <motion.button
+                      key={item.id}
+                      layout="position"
+                      type="button"
+                      initial={{ opacity: 0, y: -12, scale: 0.98 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, scale: 0.97 }}
+                      transition={{
+                        duration: 0.28,
+                        delay: idx * 0.03,
+                        ease: [0.16, 1, 0.3, 1],
+                      }}
+                      onClick={onOpenNews}
+                      className="text-left bg-[#0E151D] hover:bg-[#16202B] border border-white/8 hover:border-emerald-500/35 rounded-lg p-3.5 transition-colors cursor-pointer flex flex-col justify-between gap-2"
+                    >
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <span className={`font-semibold ${catColor}`}>
+                            {catLabel} · {item.outlet}
+                          </span>
+                          {!item.read && (
+                            <span className="text-emerald-400 font-bold">Nova</span>
+                          )}
+                        </div>
+                        <div className="text-xs font-bold text-white leading-snug line-clamp-2">
+                          {item.headline}
+                        </div>
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-500 tabular-nums">
+                        {item.dayLabel}
+                      </div>
+                    </motion.button>
+                  );
+                })}
+              </AnimatePresence>
+            </div>
+          </MotionConfig>
         </section>
       )}
 
