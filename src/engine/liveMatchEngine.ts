@@ -35,6 +35,8 @@ export interface LiveActor {
   xg: number;
   xa: number;
   yellowCard: boolean;
+  actionState?: 'idle' | 'pass' | 'kick' | 'header' | 'tackle' | 'gk_save' | 'celebrate';
+  actionTimer?: number;
 }
 
 export interface ShotPoint {
@@ -433,6 +435,8 @@ export class LiveMatchEngine {
 
     if (nearestOpp && Math.random() < Math.max(0.04, Math.min(0.42, tackleChance))) {
       nearestOpp.tackles++;
+      nearestOpp.actionState = 'tackle';
+      nearestOpp.actionTimer = 0.65;
       nearestOpp.rating = Math.min(9.9, Number((nearestOpp.rating + 0.1).toFixed(1)));
       if (isHome) this.state.awayTackles++;
       else this.state.homeTackles++;
@@ -475,6 +479,8 @@ export class LiveMatchEngine {
     }
 
     carrier.passesAttempted++;
+    carrier.actionState = 'pass';
+    carrier.actionTimer = 0.55;
     const passSuccess = Math.random() < 0.78 + (passSkill - 65) * 0.004;
 
     if (passSuccess) {
@@ -516,6 +522,8 @@ export class LiveMatchEngine {
     const gkPlayer = this.players[oppGk.playerId];
 
     shooter.shots++;
+    shooter.actionState = dist < 13 && Math.random() < 0.28 ? 'header' : 'kick';
+    shooter.actionTimer = 0.65;
     shooter.xg = Number((shooter.xg + shotXg).toFixed(2));
     if (isHome) {
       this.state.homeShots++;
@@ -550,6 +558,8 @@ export class LiveMatchEngine {
       if (isHome) this.state.homeGoals++;
       else this.state.awayGoals++;
       shooter.goals++;
+      shooter.actionState = 'celebrate';
+      shooter.actionTimer = 2.0;
       shooter.rating = Math.min(9.9, Number((shooter.rating + 1.1).toFixed(1)));
       if (isHome) this.state.homeShotsOnTarget++;
       else this.state.awayShotsOnTarget++;
@@ -594,6 +604,8 @@ export class LiveMatchEngine {
       if (isHome) this.state.homeShotsOnTarget++;
       else this.state.awayShotsOnTarget++;
       oppGk.saves++;
+      oppGk.actionState = 'gk_save';
+      oppGk.actionTimer = 0.85;
       oppGk.rating = Math.min(9.9, Number((oppGk.rating + 0.3).toFixed(1)));
 
       this.state.shots.push({
@@ -637,6 +649,13 @@ export class LiveMatchEngine {
     const atkDir = team === 'home' ? 1 : -1;
 
     actors.forEach((actor, idx) => {
+      if (actor.actionTimer && actor.actionTimer > 0) {
+        actor.actionTimer -= simDt;
+        if (actor.actionTimer <= 0) {
+          actor.actionTimer = 0;
+          actor.actionState = 'idle';
+        }
+      }
       const slot = slots[idx] || slots[0];
       const adj = getAdjustedSlotCoordinates(slot, tactics);
 

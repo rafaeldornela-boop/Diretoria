@@ -206,8 +206,14 @@ export const NewsView: React.FC<NewsViewProps> = ({
     <MotionConfig reducedMotion="user">
     <div className="space-y-5">
       {/* Masthead & Edition Header */}
-      <div className="bg-[#121A22] border border-white/10 rounded-xl px-5 py-4 flex flex-wrap items-center justify-between gap-4">
-        <div className="space-y-1">
+      <div className="relative overflow-hidden bg-[#121A22] border border-white/10 rounded-xl px-5 py-4 flex flex-wrap items-center justify-between gap-4">
+        <img
+          src="/assets/images/sports_press.jpg"
+          alt="Sala de Imprensa"
+          className="pointer-events-none absolute inset-0 w-full h-full object-cover opacity-20"
+        />
+        <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#121A22]/95 via-[#121A22]/80 to-[#121A22]/70" />
+        <div className="relative z-10 space-y-1">
           <div className="flex items-center gap-2 text-emerald-400 text-xs font-bold uppercase tracking-wider">
             <Newspaper className="w-4 h-4" />
             <span>Imprensa & Notícias Esportivas</span>
@@ -215,12 +221,12 @@ export const NewsView: React.FC<NewsViewProps> = ({
           <h1 className="font-display text-xl font-bold text-white">
             Edição Diária — {club.name}
           </h1>
-          <p className="text-xs text-slate-400 font-mono tabular-nums">
+          <p className="text-xs text-slate-300 font-mono tabular-nums">
             Temporada {state.season} · Semana {Math.min(state.currentRound, state.totalRounds)}/{state.totalRounds} · {feed.length} reportagens publicadas · {unreadCount} não lida(s)
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="relative z-10 flex flex-wrap items-center gap-2.5">
           {unreadCount > 0 && (
             <button
               type="button"

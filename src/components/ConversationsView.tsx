@@ -22,6 +22,7 @@ import {
   hasTalkedThisRound,
 } from '../engine/presidentConversationEngine';
 import { formatMoney } from '../utils/format';
+import { CharacterPortrait } from './CharacterPortrait';
 
 export interface ConversationTarget {
   category: ConversationCategory;
@@ -353,23 +354,39 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
         >
           {/* Contact Profile Header */}
           <div className="px-5 py-4 border-b border-white/10 bg-[#0E151D] flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <div className="text-xs text-emerald-400 font-semibold">
-                {category === 'coach'
-                  ? `Técnico Principal · Estilo ${owner.coach.style} · Formação ${owner.coach.preferredFormation}`
-                  : category === 'staff' && activeEmployee
-                    ? `${activeEmployee.role} · ${activeEmployee.specialty}`
-                    : activePlayer
-                      ? `${activePlayer.position} · ${activePlayer.nationality} · ${activePlayer.age} anos · ${starterSet.has(activePlayer.id) ? 'Titular' : 'Reserva'}`
-                      : 'Selecione um contato'}
-              </div>
-              <h2 className="font-display text-xl font-bold text-white mt-0.5">
-                {category === 'coach'
-                  ? owner.coach.name
-                  : category === 'staff'
-                    ? activeEmployee?.name
-                    : activePlayer?.name}
-              </h2>
+            <div className="flex items-center gap-4">
+              <CharacterPortrait
+                id={activeContactId || 'contact'}
+                name={
+                  category === 'coach'
+                    ? owner.coach.name
+                    : category === 'staff'
+                      ? activeEmployee?.name || 'Funcionário'
+                      : activePlayer?.name || 'Jogador'
+                }
+                role={category === 'coach' ? 'coach' : category === 'staff' ? 'staff' : 'player'}
+                primaryColor={club.primaryColor}
+                secondaryColor={club.secondaryColor}
+                size={54}
+                age={category === 'players' && activePlayer ? activePlayer.age : 45}
+              />
+              <div>
+                <div className="text-xs text-emerald-400 font-semibold">
+                  {category === 'coach'
+                    ? `Técnico Principal · Estilo ${owner.coach.style} · Formação ${owner.coach.preferredFormation}`
+                    : category === 'staff' && activeEmployee
+                      ? `${activeEmployee.role} · ${activeEmployee.specialty}`
+                      : activePlayer
+                        ? `${activePlayer.position} · ${activePlayer.nationality} · ${activePlayer.age} anos · ${starterSet.has(activePlayer.id) ? 'Titular' : 'Reserva'}`
+                        : 'Selecione um contato'}
+                </div>
+                <h2 className="font-display text-xl font-bold text-white mt-0.5">
+                  {category === 'coach'
+                    ? owner.coach.name
+                    : category === 'staff'
+                      ? activeEmployee?.name
+                      : activePlayer?.name}
+                </h2>
               <div className="flex flex-wrap items-center gap-3 text-xs text-slate-400 mt-1 font-mono tabular-nums">
                 <span>
                   Confiança na Presidência:{' '}
@@ -416,6 +433,7 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
                   </>
                 )}
               </div>
+            </div>
             </div>
 
             <div className="flex items-center gap-2">

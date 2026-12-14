@@ -2,6 +2,8 @@ import React from 'react';
 import { Club, Player } from '../types/game';
 import { formatMoney } from '../utils/format';
 import { X, ArrowLeftRight, DollarSign, MessageSquare } from 'lucide-react';
+import { CharacterPortrait, CountryFlag } from './CharacterPortrait';
+import { ClubCrest } from './ClubCrest';
 
 interface PlayerDetailModalProps {
   player: Player;
@@ -54,13 +56,40 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
       <div className="w-full max-w-3xl bg-[#121A22] border border-white/14 rounded-xl shadow-2xl overflow-hidden max-h-[90vh] flex flex-col">
         {/* Header */}
         <div className="flex items-start justify-between gap-4 px-6 py-5 border-b border-white/10 bg-[#0F161E]">
-          <div>
-            <div className="text-xs text-slate-400 mb-1">
-              {player.position} · {player.nationality} · {player.age} anos · {club ? club.name : 'Agente / Base Global'}
-            </div>
-            <h2 className="font-display text-2xl font-bold text-white">{player.name}</h2>
-            <div className="text-xs text-emerald-400 mt-1">
-              Função: {player.role} · Característica: {player.trait}
+          <div className="flex items-center gap-4">
+            <CharacterPortrait
+              id={player.id}
+              name={player.name}
+              role="player"
+              primaryColor={club?.primaryColor || '#10B981'}
+              secondaryColor={club?.secondaryColor || '#F8FAFC'}
+              size={64}
+              age={player.age}
+            />
+            <div>
+              <div className="flex items-center gap-2 text-xs text-slate-400 mb-1 flex-wrap">
+                <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-semibold">
+                  {player.position}
+                </span>
+                <CountryFlag country={player.nationality} size={16} />
+                <span>{player.nationality}</span>
+                <span>·</span>
+                <span>{player.age} anos</span>
+                <span>·</span>
+                {club && (
+                  <ClubCrest
+                    shortName={club.shortName}
+                    primaryColor={club.primaryColor}
+                    secondaryColor={club.secondaryColor}
+                    size={18}
+                  />
+                )}
+                <span>{club ? club.name : 'Agente / Base Global'}</span>
+              </div>
+              <h2 className="font-display text-2xl font-bold text-white">{player.name}</h2>
+              <div className="text-xs text-emerald-400 mt-1">
+                Função: {player.role} · Característica: {player.trait}
+              </div>
             </div>
           </div>
 

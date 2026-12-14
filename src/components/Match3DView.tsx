@@ -23,6 +23,11 @@ import {
 } from '../types/game';
 import { LiveMatchEngine, LiveMatchSnapshot } from '../engine/liveMatchEngine';
 import { computeTacticalMetrics, FORMATION_SLOTS } from '../engine/tacticsEngine';
+import { loadCharacterAssets, spawnCharacterInstance } from '../3d/assetLoader';
+import { CharacterAnimator } from '../3d/footballAnimations';
+import { getPlayerAppearance, hashString, KitStyle } from '../3d/kitMaterials';
+import { buildStadiumEnvironment } from '../3d/stadiumBuilder';
+import { ClubCrest } from './ClubCrest';
 
 interface Match3DViewProps {
   homeClub: Club;
@@ -473,143 +478,13 @@ export const Match3DView: React.FC<Match3DViewProps> = ({
     rimLight.position.set(-48, 35, -45);
     scene.add(rimLight);
 
-    // Outer stadium apron ground
-    const apronGeo = new THREE.PlaneGeometry(340, 280);
-    const apronMat = new THREE.MeshStandardMaterial({
-      color: 0x0f172a,
-      roughness: 0.92,
-      metalness: 0.05,
-    });
-    const apron = new THREE.Mesh(apronGeo, apronMat);
-    apron.rotation.x = -Math.PI / 2;
-    apron.position.y = -0.04;
-    apron.receiveShadow = true;
-    scene.add(apron);
-
-    // Track surround around pitch
-    const trackGeo = new THREE.PlaneGeometry(124, 84);
-    const trackMat = new THREE.MeshStandardMaterial({
-      color: 0x162432,
-      roughness: 0.85,
-      metalness: 0.05,
-    });
-    const track = new THREE.Mesh(trackGeo, trackMat);
-    track.rotation.x = -Math.PI / 2;
-    track.position.y = -0.015;
-    track.receiveShadow = true;
-    scene.add(track);
-
-    // Main Pitch Turf (112 x 74m including runoff, lines sit inside 105x68)
-    const pitchTex = createPitchTexture();
-    pitchTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
-    const pitchMat = new THREE.MeshStandardMaterial({
-      map: pitchTex,
-      color: 0xffffff,
-      roughness: 0.82,
-      metalness: 0.02,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1,
-    });
-    const pitch = new THREE.Mesh(new THREE.PlaneGeometry(112, 74), pitchMat);
-    pitch.rotation.x = -Math.PI / 2;
-    pitch.position.y = 0;
-    pitch.receiveShadow = true;
-    scene.add(pitch);
-
-    // Goals
-    scene.add(buildCompositeGoal(-1));
-    scene.add(buildCompositeGoal(1));
-
-    // Perimeter LED Ad Boards
-    const adBoardMat = new THREE.MeshStandardMaterial({
-      color: 0x0f172a,
-      emissive: 0x064e3b,
-      emissiveIntensity: 0.35,
-      roughness: 0.4,
-    });
-    const northBoards = new THREE.Mesh(new THREE.BoxGeometry(114, 1.1, 0.4), adBoardMat);
-    northBoards.position.set(0, 0.55, -39);
-    const southBoards = new THREE.Mesh(new THREE.BoxGeometry(114, 1.1, 0.4), adBoardMat);
-    southBoards.position.set(0, 0.55, 39);
-    scene.add(northBoards, southBoards);
-
-    // 4 Stadium Grandstand Tiers
-    const standMat = new THREE.MeshStandardMaterial({
-      color: 0x1e293b,
-      roughness: 0.85,
-      metalness: 0.1,
-    });
-    const roofMat = new THREE.MeshStandardMaterial({
-      color: 0x334155,
-      roughness: 0.45,
-      metalness: 0.55,
-    });
-
-    const addStand = (x: number, z: number, len: number, rotY: number) => {
-      const stand = new THREE.Group();
-      for (let tier = 0; tier < 4; tier++) {
-        const step = new THREE.Mesh(new THREE.BoxGeometry(len, 2.2, 4.5), standMat);
-        step.position.set(0, 1.1 + tier * 2.2, tier * 3.8);
-        stand.add(step);
-      }
-      const roof = new THREE.Mesh(new THREE.BoxGeometry(len + 2, 0.6, 16), roofMat);
-      roof.position.set(0, 13.5, 8);
-      stand.add(roof);
-      stand.position.set(x, 0, z);
-      stand.rotation.y = rotY;
-      scene.add(stand);
-    };
-    addStand(0, -45, 118, Math.PI);
-    addStand(0, 45, 118, 0);
-    addStand(-66, 0, 76, -Math.PI / 2);
-    addStand(66, 0, 76, Math.PI / 2);
-
-    // Instanced Crowd Spectators (Home + Away colors)
-    const crowdGeo = new THREE.BoxGeometry(0.65, 0.95, 0.55);
-    const crowdMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.8 });
-    const crowdCount = 480;
-    const crowdMesh = new THREE.InstancedMesh(crowdGeo, crowdMat, crowdCount);
-    const homeCol = new THREE.Color(homeClub.primaryColor);
-    const awayCol = new THREE.Color(awayClub.primaryColor);
-    const neutralCol = new THREE.Color(0x94a3b8);
-
-    for (let i = 0; i < crowdCount; i++) {
-      const side = i % 4;
-      const tier = Math.floor(i / 4) % 4;
-      const along = ((i * 37) % 100) / 100 - 0.5;
-      let cx = 0;
-      let cz = 0;
-      const cy = 2.7 + tier * 2.2;
-      if (side === 0) {
-        cx = along * 108;
-        cz = -45 - tier * 3.8;
-      } else if (side === 1) {
-        cx = along * 108;
-        cz = 45 + tier * 3.8;
-      } else if (side === 2) {
-        cx = -66 - tier * 3.8;
-        cz = along * 68;
-      } else {
-        cx = 66 + tier * 3.8;
-        cz = along * 68;
-      }
-      _dummyMatrix.makeTranslation(cx, cy, cz);
-      crowdMesh.setMatrixAt(i, _dummyMatrix);
-      _dummyColor.copy(i % 5 === 0 ? neutralCol : i % 3 === 0 ? awayCol : homeCol);
-      crowdMesh.setColorAt(i, _dummyColor);
-    }
-    crowdMesh.instanceMatrix.needsUpdate = true;
-    if (crowdMesh.instanceColor) crowdMesh.instanceColor.needsUpdate = true;
-    crowdMesh.computeBoundingSphere();
-    scene.add(crowdMesh);
-
-    // 4 Corner Floodlight Towers
-    scene.add(
-      buildFloodlightTower(-66, -48),
-      buildFloodlightTower(66, -48),
-      buildFloodlightTower(-66, 48),
-      buildFloodlightTower(66, 48),
+    const stadium = buildStadiumEnvironment(
+      scene,
+      homeClub,
+      awayClub,
+      competitionLabel,
+      isSoftwareGl,
+      renderer.capabilities.getMaxAnisotropy(),
     );
 
     // Football Mesh + Ground Shadow
@@ -637,25 +512,156 @@ export const Match3DView: React.FC<Match3DViewProps> = ({
     ballShadow.position.y = 0.025;
     scene.add(ballShadow);
 
-    // 22 Composite Player Meshes
-    const homeMeshes = engine.state.homeActors.map((actor) => {
-      const built = buildCompositePlayerMesh(
-        homeClub.primaryColor,
-        homeClub.secondaryColor,
-        actor.isGk,
-      );
+    // 22 Player Meshes (instant lightweight placeholder -> upgraded seamlessly to rigged GLB humanoids)
+    type PlayerVisualNode = {
+      group: THREE.Group;
+      fallbackRoot: THREE.Group;
+      leftLeg: THREE.Mesh;
+      rightLeg: THREE.Mesh;
+      possessionRing: THREE.Mesh;
+      animator?: CharacterAnimator;
+      lastAction?: string;
+    };
+
+    const getClubKit = (club: Club, isGk: boolean, isHome: boolean): KitStyle => {
+      if (isGk) {
+        return isHome
+          ? { primaryHex: '#F59E0B', secondaryHex: '#111827', shortsHex: '#111827', socksHex: '#F59E0B', pattern: 'solid' }
+          : { primaryHex: '#06B6D4', secondaryHex: '#0F172A', shortsHex: '#0F172A', socksHex: '#06B6D4', pattern: 'solid' };
+      }
+      const patterns: Array<KitStyle['pattern']> = ['solid', 'stripes', 'hoops', 'sash'];
+      const pattern = patterns[hashString(club.id) % patterns.length];
+      return {
+        primaryHex: club.primaryColor,
+        secondaryHex: club.secondaryColor,
+        shortsHex: club.secondaryColor,
+        socksHex: club.primaryColor,
+        pattern,
+      };
+    };
+
+    const createPlayerNode = (club: Club, isGk: boolean, isHome: boolean): PlayerVisualNode => {
+      const built = buildCompositePlayerMesh(club.primaryColor, club.secondaryColor, isGk);
+      const fallbackRoot = new THREE.Group();
+      // Move limbs into fallbackRoot while keeping shadowDisc & possessionRing on main group
+      const toMove = built.group.children.slice(2);
+      toMove.forEach((child) => fallbackRoot.add(child));
+      built.group.add(fallbackRoot);
       scene.add(built.group);
-      return built;
-    });
-    const awayMeshes = engine.state.awayActors.map((actor) => {
-      const built = buildCompositePlayerMesh(
-        awayClub.primaryColor,
-        awayClub.secondaryColor,
-        actor.isGk,
-      );
-      scene.add(built.group);
-      return built;
-    });
+      return {
+        group: built.group,
+        fallbackRoot,
+        leftLeg: built.leftLeg,
+        rightLeg: built.rightLeg,
+        possessionRing: built.possessionRing,
+      };
+    };
+
+    const homeMeshes: PlayerVisualNode[] = engine.state.homeActors.map((actor) =>
+      createPlayerNode(homeClub, actor.isGk, true),
+    );
+    const awayMeshes: PlayerVisualNode[] = engine.state.awayActors.map((actor) =>
+      createPlayerNode(awayClub, actor.isGk, false),
+    );
+
+    type OfficialNode = {
+      root: THREE.Group;
+      animator: CharacterAnimator;
+      x: number;
+      z: number;
+      role: 'referee' | 'linesman_top' | 'linesman_bottom' | 'coach' | 'staff';
+    };
+    const officialNodes: OfficialNode[] = [];
+
+    // Load rigged CC0 GLB humanoid & retargeted animations on demand
+    loadCharacterAssets()
+      .then((assets) => {
+        if (disposed) return;
+        const upgradeTeam = (
+          actors: typeof engine.state.homeActors,
+          meshes: PlayerVisualNode[],
+          club: Club,
+          isHome: boolean,
+        ) => {
+          for (let i = 0; i < actors.length; i++) {
+            const actor = actors[i];
+            const node = meshes[i];
+            const pData = players[actor.playerId];
+            const appearance = getPlayerAppearance(
+              actor.playerId,
+              pData?.attributes.strength ?? 75,
+              pData?.attributes.pace ?? 75,
+            );
+            const kit = getClubKit(club, actor.isGk, isHome);
+            const spawned = spawnCharacterInstance(
+              assets,
+              kit,
+              appearance,
+              !isSoftwareGl,
+              actor.isGk ? 'crouch' : 'idle',
+            );
+            node.fallbackRoot.visible = false;
+            node.group.add(spawned.root);
+            node.animator = spawned.animator;
+          }
+        };
+        upgradeTeam(engine.state.homeActors, homeMeshes, homeClub, true);
+        upgradeTeam(engine.state.awayActors, awayMeshes, awayClub, false);
+
+        // Spawn Referee & 2 Assistant Referees (Linesmen)
+        const refKit: KitStyle = {
+          primaryHex: '#FACC15',
+          secondaryHex: '#111827',
+          shortsHex: '#111827',
+          socksHex: '#111827',
+          pattern: 'solid',
+        };
+        const refSpawn = spawnCharacterInstance(assets, refKit, getPlayerAppearance('ref_main', 70, 78), !isSoftwareGl, 'idle');
+        refSpawn.root.position.set(0, 0, -10);
+        scene.add(refSpawn.root);
+        officialNodes.push({ root: refSpawn.root, animator: refSpawn.animator, x: 0, z: -10, role: 'referee' });
+
+        const line1 = spawnCharacterInstance(assets, refKit, getPlayerAppearance('ref_line1', 68, 76), !isSoftwareGl, 'idle');
+        line1.root.position.set(-22, 0, -35.2);
+        scene.add(line1.root);
+        officialNodes.push({ root: line1.root, animator: line1.animator, x: -22, z: -35.2, role: 'linesman_top' });
+
+        const line2 = spawnCharacterInstance(assets, refKit, getPlayerAppearance('ref_line2', 68, 76), !isSoftwareGl, 'idle');
+        line2.root.position.set(22, 0, 35.2);
+        scene.add(line2.root);
+        officialNodes.push({ root: line2.root, animator: line2.animator, x: 22, z: 35.2, role: 'linesman_bottom' });
+
+        // Spawn Head Coaches & Bench Staff in technical areas
+        const homeCoachKit: KitStyle = { primaryHex: '#0F172A', secondaryHex: homeClub.primaryColor, shortsHex: '#0F172A', pattern: 'suit' };
+        const awayCoachKit: KitStyle = { primaryHex: '#1E293B', secondaryHex: awayClub.primaryColor, shortsHex: '#1E293B', pattern: 'suit' };
+
+        const hc = spawnCharacterInstance(assets, homeCoachKit, getPlayerAppearance('coach_home', 75, 60), !isSoftwareGl, 'idle');
+        hc.root.position.set(-16, 0, 35.5);
+        hc.root.rotation.y = Math.PI;
+        scene.add(hc.root);
+        officialNodes.push({ root: hc.root, animator: hc.animator, x: -16, z: 35.5, role: 'coach' });
+
+        const ac = spawnCharacterInstance(assets, awayCoachKit, getPlayerAppearance('coach_away', 75, 60), !isSoftwareGl, 'idle');
+        ac.root.position.set(16, 0, 35.5);
+        ac.root.rotation.y = Math.PI;
+        scene.add(ac.root);
+        officialNodes.push({ root: ac.root, animator: ac.animator, x: 16, z: 35.5, role: 'coach' });
+
+        const hs = spawnCharacterInstance(assets, getClubKit(homeClub, false, true), getPlayerAppearance('staff_home', 70, 65), !isSoftwareGl, 'sit');
+        hs.root.position.set(-17.2, 0.25, 37.3);
+        hs.root.rotation.y = Math.PI;
+        scene.add(hs.root);
+        officialNodes.push({ root: hs.root, animator: hs.animator, x: -17.2, z: 37.3, role: 'staff' });
+
+        const as = spawnCharacterInstance(assets, getClubKit(awayClub, false, false), getPlayerAppearance('staff_away', 70, 65), !isSoftwareGl, 'sit');
+        as.root.position.set(17.2, 0.25, 37.3);
+        as.root.rotation.y = Math.PI;
+        scene.add(as.root);
+        officialNodes.push({ root: as.root, animator: as.animator, x: 17.2, z: 37.3, role: 'staff' });
+      })
+      .catch(() => {
+        // Keep lightweight composite fallback if model fails to load
+      });
 
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
@@ -666,6 +672,9 @@ export const Match3DView: React.FC<Match3DViewProps> = ({
     let lastTime = performance.now();
     let hudTimer = 0;
     let stridePhase = 0;
+    let lastGoalsTotal = 0;
+    let crowdCheerTimer = 0;
+    let animClock = 0;
 
     const handleResize = () => {
       if (!container) return;
@@ -719,7 +728,37 @@ export const Match3DView: React.FC<Match3DViewProps> = ({
       }
 
       const st = engine.state;
+      animClock += frameDt;
       stridePhase += frameDt * (pausedRef.current ? 0 : 9 * Math.min(2.2, speedRef.current));
+
+      // Trigger crowd cheer wave when a goal is scored
+      const goalsTotal = st.homeGoals + st.awayGoals;
+      if (goalsTotal > lastGoalsTotal) {
+        lastGoalsTotal = goalsTotal;
+        crowdCheerTimer = 4.0;
+      }
+      if (crowdCheerTimer > 0) {
+        crowdCheerTimer = Math.max(0, crowdCheerTimer - frameDt);
+        const transforms = stadium.crowdBaseTransforms;
+        for (let i = 0; i < transforms.length; i++) {
+          const t = transforms[i];
+          const bounce = Math.abs(Math.sin(animClock * 7.5 + t.phase)) * 0.42;
+          _dummyMatrix.makeTranslation(t.x, t.y + bounce, t.z);
+          stadium.crowdMesh.setMatrixAt(i, _dummyMatrix);
+          _dummyMatrix.makeTranslation(t.x, t.y + 0.52 + bounce, t.z);
+          stadium.crowdHeadMesh.setMatrixAt(i, _dummyMatrix);
+        }
+        stadium.crowdMesh.instanceMatrix.needsUpdate = true;
+        stadium.crowdHeadMesh.instanceMatrix.needsUpdate = true;
+      }
+
+      // Subtle LED board scroll & corner flag flutter
+      if (stadium.ledBoardsMat.map && !pausedRef.current) {
+        stadium.ledBoardsMat.map.offset.x = (stadium.ledBoardsMat.map.offset.x + frameDt * 0.06) % 1;
+      }
+      for (let i = 0; i < stadium.cornerFlags.length; i++) {
+        stadium.cornerFlags[i].rotation.y = Math.sin(animClock * 4.5 + i) * 0.25;
+      }
 
       // Update ball mesh
       ballMesh.position.set(st.ball.x, st.ball.y, st.ball.z);
@@ -729,30 +768,84 @@ export const Match3DView: React.FC<Match3DViewProps> = ({
       const shadowScale = Math.max(0.55, 1 - (st.ball.y - 0.22) * 0.14);
       ballShadow.scale.setScalar(shadowScale);
 
-      // Update player meshes
+      // Update player meshes & skeletal animators
+      const animDt = pausedRef.current ? 0 : frameDt * Math.min(2.0, speedRef.current);
       const updateGroup = (
         actors: typeof st.homeActors,
-        meshes: typeof homeMeshes,
+        meshes: PlayerVisualNode[],
+        isHome: boolean,
       ) => {
         for (let i = 0; i < actors.length; i++) {
           const a = actors[i];
           const m = meshes[i];
           m.group.position.set(a.x, 0, a.z);
           const speedMag = Math.hypot(a.vx, a.vz);
-          if (speedMag > 0.3) {
-            m.group.rotation.y = Math.atan2(-a.vz, a.vx);
-            const swing = Math.sin(stridePhase + i * 1.1) * 0.45;
-            m.leftLeg.rotation.z = swing;
-            m.rightLeg.rotation.z = -swing;
+
+          if (m.animator) {
+            if (speedMag > 0.3) {
+              m.group.rotation.y = Math.atan2(a.vx, a.vz);
+            } else if (a.isGk) {
+              m.group.rotation.y = isHome ? Math.PI / 2 : -Math.PI / 2;
+            }
+            if (a.actionState && a.actionState !== 'idle' && a.actionState !== m.lastAction) {
+              m.animator.triggerOneShot(a.actionState, a.actionTimer || 0.65);
+            }
+            m.lastAction = a.actionState || 'idle';
+            m.animator.update(animDt, speedMag, a.isGk);
           } else {
-            m.leftLeg.rotation.z = 0;
-            m.rightLeg.rotation.z = 0;
+            if (speedMag > 0.3) {
+              m.group.rotation.y = Math.atan2(-a.vz, a.vx);
+              const swing = Math.sin(stridePhase + i * 1.1) * 0.45;
+              m.leftLeg.rotation.z = swing;
+              m.rightLeg.rotation.z = -swing;
+            } else {
+              m.leftLeg.rotation.z = 0;
+              m.rightLeg.rotation.z = 0;
+            }
           }
           m.possessionRing.visible = st.ballCarrierId === a.playerId;
         }
       };
-      updateGroup(st.homeActors, homeMeshes);
-      updateGroup(st.awayActors, awayMeshes);
+      updateGroup(st.homeActors, homeMeshes, true);
+      updateGroup(st.awayActors, awayMeshes, false);
+
+      // Update Referee, Linesmen & Coaches
+      for (const off of officialNodes) {
+        if (off.role === 'referee') {
+          const tx = THREE.MathUtils.clamp(st.ball.x * 0.78 - 4, -42, 42);
+          const tz = THREE.MathUtils.clamp(st.ball.z * 0.75 - 7, -28, 28);
+          const dx = tx - off.x;
+          const dz = tz - off.z;
+          const dist = Math.hypot(dx, dz);
+          const spd = Math.min(6.5, dist * 1.8);
+          if (dist > 0.4 && !pausedRef.current) {
+            off.x += (dx / dist) * spd * frameDt;
+            off.z += (dz / dist) * spd * frameDt;
+            off.root.position.set(off.x, 0, off.z);
+            off.root.rotation.y = Math.atan2(dx, dz);
+          } else {
+            off.root.rotation.y = Math.atan2(st.ball.x - off.x, st.ball.z - off.z);
+          }
+          off.animator.update(animDt, dist > 0.4 ? spd : 0, false);
+        } else if (off.role === 'linesman_top' || off.role === 'linesman_bottom') {
+          const tx =
+            off.role === 'linesman_top'
+              ? THREE.MathUtils.clamp(st.ball.x, -50, 0)
+              : THREE.MathUtils.clamp(st.ball.x, 0, 50);
+          const dx = tx - off.x;
+          const spd = Math.min(5.5, Math.abs(dx) * 1.6);
+          if (Math.abs(dx) > 0.4 && !pausedRef.current) {
+            off.x += Math.sign(dx) * spd * frameDt;
+            off.root.position.x = off.x;
+            off.root.rotation.y = dx > 0 ? Math.PI / 2 : -Math.PI / 2;
+          } else {
+            off.root.rotation.y = off.role === 'linesman_top' ? 0 : Math.PI;
+          }
+          off.animator.update(animDt, Math.abs(dx) > 0.4 ? spd : 0, false);
+        } else {
+          off.animator.update(animDt, 0, false);
+        }
+      }
 
       // Smooth damped camera preset tracking
       const preset = camPresetRef.current;
@@ -808,7 +901,10 @@ export const Match3DView: React.FC<Match3DViewProps> = ({
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
       window.removeEventListener('resize', handleResize);
-      pitchTex.dispose();
+      homeMeshes.forEach((m) => m.animator?.dispose());
+      awayMeshes.forEach((m) => m.animator?.dispose());
+      officialNodes.forEach((o) => o.animator.dispose());
+      stadium.disposables.forEach((d) => d.dispose());
       ballTex.dispose();
       renderer.dispose();
     };
@@ -882,40 +978,44 @@ export const Match3DView: React.FC<Match3DViewProps> = ({
             {competitionLabel}
           </div>
         )}
-        <div className="pointer-events-auto flex items-center gap-4 bg-[#0B1117]/92 border border-white/12 rounded-xl px-5 py-2.5 shadow-xl">
-          <div className="flex items-center gap-2.5">
-            <span
-              className="w-3 h-6 rounded-sm"
-              style={{ backgroundColor: homeClub.primaryColor }}
+        <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2.5 sm:gap-4 bg-[#0B1117]/92 border border-white/12 rounded-xl px-3.5 sm:px-5 py-2 sm:py-2.5 shadow-xl max-w-[96vw]">
+          <div className="flex items-center gap-2">
+            <ClubCrest
+              shortName={homeClub.shortName}
+              primaryColor={homeClub.primaryColor}
+              secondaryColor={homeClub.secondaryColor}
+              size={28}
             />
             <span className="font-display font-bold text-sm sm:text-base tracking-tight text-white">
               {homeClub.shortName}
             </span>
           </div>
 
-          <div className="flex items-center gap-3 px-3 py-1 bg-[#141E28] rounded-lg border border-white/10 font-mono tabular-nums">
-            <span className="text-xl font-bold text-white">{snapshot.homeGoals}</span>
+          <div className="flex items-center gap-2.5 px-2.5 sm:px-3 py-1 bg-[#141E28] rounded-lg border border-white/10 font-mono tabular-nums">
+            <span className="text-lg sm:text-xl font-bold text-white">{snapshot.homeGoals}</span>
             <span className="text-slate-500 text-sm">-</span>
-            <span className="text-xl font-bold text-white">{snapshot.awayGoals}</span>
+            <span className="text-lg sm:text-xl font-bold text-white">{snapshot.awayGoals}</span>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2">
             <span className="font-display font-bold text-sm sm:text-base tracking-tight text-white">
               {awayClub.shortName}
             </span>
-            <span
-              className="w-3 h-6 rounded-sm"
-              style={{ backgroundColor: awayClub.primaryColor }}
+            <ClubCrest
+              shortName={awayClub.shortName}
+              primaryColor={awayClub.primaryColor}
+              secondaryColor={awayClub.secondaryColor}
+              size={28}
             />
           </div>
 
-          <div className="h-6 w-px bg-white/10 mx-1" />
+          <div className="hidden sm:block h-6 w-px bg-white/10 mx-1" />
 
-          <div className="flex flex-col items-center min-w-[70px]">
-            <span className="font-mono text-sm font-bold text-emerald-400 tabular-nums">
+          <div className="flex flex-col items-center min-w-[64px]">
+            <span className="font-mono text-xs sm:text-sm font-bold text-emerald-400 tabular-nums">
               {String(snapshot.minute).padStart(2, '0')}:{String(snapshot.second).padStart(2, '0')}
             </span>
-            <span className="text-[11px] text-slate-400 whitespace-nowrap">
+            <span className="text-[10px] sm:text-[11px] text-slate-400 whitespace-nowrap">
               {snapshot.phase === 'first_half'
                 ? '1º Tempo'
                 : snapshot.phase === 'halftime'
@@ -926,14 +1026,14 @@ export const Match3DView: React.FC<Match3DViewProps> = ({
             </span>
           </div>
 
-          <div className="hidden md:flex items-center gap-1.5 pl-2 border-l border-white/10">
+          <div className="flex items-center gap-1 sm:gap-1.5 sm:pl-2 sm:border-l border-white/10">
             <button
               type="button"
               onClick={() => setPaused((p) => !p)}
               aria-label={paused ? 'Retomar partida' : 'Pausar partida'}
-              className="p-2 rounded-lg bg-[#19232E] hover:bg-[#22303F] text-slate-200 transition-colors cursor-pointer"
+              className="p-1.5 sm:p-2 rounded-lg bg-[#19232E] hover:bg-[#22303F] text-slate-200 transition-colors cursor-pointer"
             >
-              {paused ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />}
+              {paused ? <Play className="w-3.5 h-3.5 sm:w-4 sm:h-4" /> : <Pause className="w-3.5 h-3.5 sm:w-4 sm:h-4" />}
             </button>
             {[1, 2, 4].map((spd) => (
               <button
@@ -943,7 +1043,7 @@ export const Match3DView: React.FC<Match3DViewProps> = ({
                   setSpeed(spd);
                   setPaused(false);
                 }}
-                className={`px-2.5 py-1.5 text-xs font-mono font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                className={`px-2 sm:px-2.5 py-1 sm:py-1.5 text-[11px] sm:text-xs font-mono font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
                   speed === spd && !paused
                     ? 'bg-emerald-600 text-white'
                     : 'bg-[#19232E] text-slate-300 hover:bg-[#22303F]'
@@ -955,18 +1055,18 @@ export const Match3DView: React.FC<Match3DViewProps> = ({
             <button
               type="button"
               onClick={handleFastForwardToEnd}
-              className="px-2.5 py-1.5 text-xs font-medium rounded-lg bg-[#19232E] hover:bg-[#22303F] text-slate-200 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              className="px-2 sm:px-2.5 py-1 sm:py-1.5 text-[11px] sm:text-xs font-medium rounded-lg bg-[#19232E] hover:bg-[#22303F] text-slate-200 flex items-center gap-1 cursor-pointer whitespace-nowrap"
               title="Simular até o fim da partida"
             >
               <FastForward className="w-3.5 h-3.5" />
-              Finalizar
+              <span className="hidden sm:inline">Finalizar</span>
             </button>
           </div>
         </div>
 
         {/* Camera switcher strip */}
-        <div className="pointer-events-auto flex items-center gap-1 bg-[#0B1117]/90 border border-white/10 rounded-lg p-1">
-          <Camera className="w-3.5 h-3.5 text-slate-400 mx-1.5" />
+        <div className="pointer-events-auto flex items-center gap-1 bg-[#0B1117]/90 border border-white/10 rounded-lg p-1 overflow-x-auto max-w-[94vw]">
+          <Camera className="w-3.5 h-3.5 text-slate-400 mx-1.5 shrink-0" />
           {(
             [
               { id: 'broadcast', label: 'Transmissão TV' },
@@ -979,7 +1079,7 @@ export const Match3DView: React.FC<Match3DViewProps> = ({
               key={cam.id}
               type="button"
               onClick={() => setCameraPreset(cam.id)}
-              className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+              className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 cameraPreset === cam.id
                   ? 'bg-emerald-600 text-white'
                   : 'text-slate-300 hover:bg-white/10'

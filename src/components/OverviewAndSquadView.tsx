@@ -115,9 +115,15 @@ export const OverviewAndSquadView: React.FC<OverviewAndSquadViewProps> = ({
       {/* Top 3-Card Summary Row */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
         {/* Next Match Hero Card */}
-        <div className="lg:col-span-6 bg-[#121A22] border border-white/10 rounded-xl p-5 flex flex-col justify-between">
-          <div>
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 mb-4">
+        <div className="relative overflow-hidden lg:col-span-6 bg-[#121A22] border border-white/10 rounded-xl p-5 flex flex-col justify-between">
+          <img
+            src="/assets/images/stadium_night.jpg"
+            alt="Estádio em dia de jogo"
+            className="pointer-events-none absolute inset-0 w-full h-full object-cover opacity-20"
+          />
+          <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#121A22] via-[#121A22]/85 to-[#121A22]/65" />
+          <div className="relative z-10">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300 mb-4">
               <span className="font-semibold text-emerald-400">
                 {nextFixture
                   ? `${nextFixture.competitionName || leagueName} · ${nextFixture.stageName || `Semana ${currentRound}`}`

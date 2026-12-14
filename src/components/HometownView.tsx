@@ -23,6 +23,7 @@ import {
 } from '../engine/hometownEngine';
 import { COACH_CONTACT_ID } from '../engine/presidentConversationEngine';
 import { formatMoney } from '../utils/format';
+import { CharacterPortrait } from './CharacterPortrait';
 
 interface Props {
   state: GameState;
@@ -76,27 +77,44 @@ export const HometownView: React.FC<Props> = ({
   return (
     <div className="space-y-6">
       {/* Hometown & Owner Executive Header */}
-      <div className="bg-[#111B2E] border border-slate-800 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
-        <div className="space-y-1.5">
-          <div className="flex flex-wrap items-center gap-2 text-xs font-semibold uppercase tracking-wider text-emerald-400">
-            <Building2 className="w-4 h-4" />
-            <span>Modo Dono do Clube · Hometown FC</span>
-            <span className="text-slate-600">•</span>
-            <span className="text-amber-300">
-              Nível {town.tier}/5 — {TOWN_TIER_LABELS[town.tier]}
-            </span>
+      <div className="relative overflow-hidden bg-[#111B2E] border border-slate-800 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+        <img
+          src="/assets/images/hometown_city.jpg"
+          alt={`Panorama de ${town.cityName}`}
+          className="pointer-events-none absolute inset-0 w-full h-full object-cover opacity-25"
+        />
+        <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#0B1117]/95 via-[#0B1117]/80 to-[#0B1117]/65" />
+        <div className="relative z-10 flex items-center gap-4">
+          <CharacterPortrait
+            id="owner_president"
+            name={owner.name}
+            role="owner"
+            primaryColor={club.primaryColor}
+            secondaryColor={club.secondaryColor}
+            size={64}
+            age={owner.age}
+          />
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2 text-xs font-semibold uppercase tracking-wider text-emerald-400">
+              <Building2 className="w-4 h-4" />
+              <span>Modo Dono do Clube · Hometown FC</span>
+              <span className="text-slate-600">•</span>
+              <span className="text-amber-300">
+                Nível {town.tier}/5 — {TOWN_TIER_LABELS[town.tier]}
+              </span>
+            </div>
+            <h2 className="text-2xl font-extrabold text-white tracking-tight">
+              {town.cityName}
+              {town.stateCode ? `, ${town.stateCode}` : ''} · {club.name}
+            </h2>
+            <p className="text-sm text-slate-300">
+              Presidente <span className="text-slate-100 font-semibold">{owner.name}</span> ({owner.age} anos · {owner.generation}ª Geração) · Estádio{' '}
+              <span className="text-slate-100 font-semibold">{club.stadiumName}</span> ({club.stadiumCapacity.toLocaleString('pt-BR')} lugares)
+            </p>
           </div>
-          <h2 className="text-2xl font-extrabold text-white tracking-tight">
-            {town.cityName}
-            {town.stateCode ? `, ${town.stateCode}` : ''} · {club.name}
-          </h2>
-          <p className="text-sm text-slate-400">
-            Presidente <span className="text-slate-200 font-semibold">{owner.name}</span> ({owner.age} anos · {owner.generation}ª Geração) · Estádio{' '}
-            <span className="text-slate-200 font-semibold">{club.stadiumName}</span> ({club.stadiumCapacity.toLocaleString('pt-BR')} lugares)
-          </p>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 shrink-0">
+        <div className="relative z-10 grid grid-cols-2 sm:grid-cols-4 gap-3 shrink-0">
           <div className="bg-[#0B1220] border border-slate-800 rounded-lg px-3.5 py-2.5">
             <div className="text-[11px] uppercase tracking-wider text-slate-400">População</div>
             <div className="text-base font-bold text-white tabular-nums mt-0.5">
@@ -309,52 +327,69 @@ export const HometownView: React.FC<Props> = ({
                 const cost = getTownUpgradeCost(meta.key, level, mayorApproval);
                 const canAfford = !maxed && club.balance >= cost;
 
+                const projectImg =
+                  meta.key === 'stadium'
+                    ? '/assets/images/stadium_night.jpg'
+                    : meta.key === 'communityYouth' || meta.key === 'healthPark'
+                      ? '/assets/images/training_center.jpg'
+                      : '/assets/images/hometown_city.jpg';
+
                 return (
                   <div
                     key={meta.key}
-                    className="bg-[#111B2E] border border-slate-800 rounded-xl p-4 flex flex-col justify-between gap-4"
+                    className="bg-[#111B2E] border border-slate-800 rounded-xl overflow-hidden flex flex-col justify-between"
                   >
-                    <div className="space-y-2.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <h4 className="text-sm font-bold text-white">{meta.name}</h4>
-                        <span className="text-xs font-bold text-emerald-400 tabular-nums">
-                          Nv. {level}/5
-                        </span>
-                      </div>
-
-                      <div className="grid grid-cols-5 gap-1">
-                        {[1, 2, 3, 4, 5].map((step) => (
-                          <div
-                            key={step}
-                            className={`h-1.5 rounded-sm ${
-                              step <= level ? 'bg-emerald-500' : 'bg-slate-800'
-                            }`}
-                          />
-                        ))}
-                      </div>
-
-                      <p className="text-xs text-slate-400 leading-relaxed">{meta.effect}</p>
+                    <div className="h-24 w-full overflow-hidden relative bg-[#0B1220]">
+                      <img
+                        src={projectImg}
+                        alt={meta.name}
+                        loading="lazy"
+                        className="w-full h-full object-cover opacity-80"
+                      />
+                      <div className="absolute inset-0 bg-gradient-to-t from-[#111B2E] via-transparent to-transparent" />
+                      <span className="absolute bottom-2 right-3 text-xs font-bold text-emerald-300 bg-[#0B1117]/85 px-2 py-0.5 rounded tabular-nums">
+                        Nv. {level}/5
+                      </span>
                     </div>
 
-                    <button
-                      type="button"
-                      disabled={!canAfford}
-                      onClick={() => {
-                        onUpgradeTown(meta.key);
-                        flash(`${meta.name} evoluído para o Nível ${level + 1}!`);
-                      }}
-                      className={`w-full py-2 px-3 rounded-lg text-xs font-bold transition-colors tabular-nums cursor-pointer ${
-                        maxed
-                          ? 'bg-emerald-950/60 text-emerald-400 border border-emerald-500/30 cursor-default'
-                          : canAfford
-                            ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                            : 'bg-slate-800 text-slate-500 cursor-not-allowed'
-                      }`}
-                    >
-                      {maxed
-                        ? 'Obra no Nível Máximo'
-                        : `Investir ${formatMoney(cost)} (Nv. ${level + 1})`}
-                    </button>
+                    <div className="p-4 pt-2 flex flex-col justify-between gap-4 flex-1">
+                      <div className="space-y-2.5">
+                        <h4 className="text-sm font-bold text-white">{meta.name}</h4>
+
+                        <div className="grid grid-cols-5 gap-1">
+                          {[1, 2, 3, 4, 5].map((step) => (
+                            <div
+                              key={step}
+                              className={`h-1.5 rounded-sm ${
+                                step <= level ? 'bg-emerald-500' : 'bg-slate-800'
+                              }`}
+                            />
+                          ))}
+                        </div>
+
+                        <p className="text-xs text-slate-400 leading-relaxed">{meta.effect}</p>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={!canAfford}
+                        onClick={() => {
+                          onUpgradeTown(meta.key);
+                          flash(`${meta.name} evoluído para o Nível ${level + 1}!`);
+                        }}
+                        className={`w-full py-2 px-3 rounded-lg text-xs font-bold transition-colors tabular-nums cursor-pointer ${
+                          maxed
+                            ? 'bg-emerald-950/60 text-emerald-400 border border-emerald-500/30 cursor-default'
+                            : canAfford
+                              ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                              : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                        }`}
+                      >
+                        {maxed
+                          ? 'Obra no Nível Máximo'
+                          : `Investir ${formatMoney(cost)} (Nv. ${level + 1})`}
+                      </button>
+                    </div>
                   </div>
                 );
               })}
@@ -373,11 +408,22 @@ export const HometownView: React.FC<Props> = ({
                   key={npc.id}
                   className="bg-[#111B2E] border border-slate-800 rounded-xl p-4 space-y-3"
                 >
-                  <div>
-                    <div className="text-[11px] uppercase tracking-wider font-semibold text-sky-400">
-                      {npc.role}
+                  <div className="flex items-center gap-3">
+                    <CharacterPortrait
+                      id={npc.id}
+                      name={npc.name}
+                      role="staff"
+                      primaryColor="#0284C7"
+                      secondaryColor="#F8FAFC"
+                      size={44}
+                      age={44}
+                    />
+                    <div>
+                      <div className="text-[11px] uppercase tracking-wider font-semibold text-sky-400">
+                        {npc.role}
+                      </div>
+                      <div className="text-sm font-bold text-white mt-0.5">{npc.name}</div>
                     </div>
-                    <div className="text-sm font-bold text-white mt-0.5">{npc.name}</div>
                   </div>
                   <div className="space-y-1">
                     <div className="flex justify-between text-xs">
@@ -699,47 +745,64 @@ export const HometownView: React.FC<Props> = ({
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
               {owner.assets.map((asset) => {
                 const canBuy = !asset.owned && owner.personalWealth >= asset.cost;
+                const lowerName = `${asset.name} ${asset.category}`.toLowerCase();
+                const assetImg =
+                  /fazenda|haras|agro|sítio|campo/.test(lowerName)
+                    ? '/assets/images/rural_estate.jpg'
+                    : /mansão|casa|cobertura|residência|imóvel|apartamento/.test(lowerName)
+                      ? '/assets/images/owner_mansion.jpg'
+                      : '/assets/images/hometown_city.jpg';
                 return (
                   <div
                     key={asset.id}
-                    className={`bg-[#111B2E] border rounded-xl p-4 flex flex-col justify-between gap-4 ${
+                    className={`bg-[#111B2E] border rounded-xl overflow-hidden flex flex-col justify-between ${
                       asset.owned ? 'border-amber-500/40' : 'border-slate-800'
                     }`}
                   >
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <h4 className="text-sm font-bold text-white">{asset.name}</h4>
-                        <span className="text-[11px] font-semibold uppercase text-slate-400">
-                          {asset.category}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between text-xs pt-1 tabular-nums">
-                        <span className="text-emerald-400 font-semibold">
-                          Renda: +{formatMoney(asset.weeklyPassiveIncome)}/sem
-                        </span>
-                        <span className="text-amber-300 font-semibold flex items-center gap-1">
-                          <Sparkles className="w-3 h-3" /> +{asset.prestigeBonus} prestígio
-                        </span>
-                      </div>
+                    <div className="h-28 w-full relative bg-[#0B1220] overflow-hidden">
+                      <img
+                        src={assetImg}
+                        alt={asset.name}
+                        loading="lazy"
+                        className="w-full h-full object-cover opacity-85"
+                      />
+                      <div className="absolute inset-0 bg-gradient-to-t from-[#111B2E] via-transparent to-transparent" />
+                      <span className="absolute top-2.5 right-3 text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-[#0B1117]/85 text-slate-200 border border-white/10">
+                        {asset.category}
+                      </span>
                     </div>
 
-                    <button
-                      type="button"
-                      disabled={asset.owned || !canBuy}
-                      onClick={() => {
-                        onBuyAsset(asset.id);
-                        flash(`${asset.name} adquirido para seu patrimônio pessoal!`);
-                      }}
-                      className={`w-full py-2 px-3 rounded-lg text-xs font-bold transition-colors tabular-nums cursor-pointer ${
-                        asset.owned
-                          ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30 cursor-default'
-                          : canBuy
-                            ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                            : 'bg-slate-800 text-slate-500 cursor-not-allowed'
-                      }`}
-                    >
-                      {asset.owned ? 'Ativo Adquirido' : `Comprar por ${formatMoney(asset.cost)}`}
-                    </button>
+                    <div className="p-4 pt-2 flex flex-col justify-between gap-4 flex-1">
+                      <div className="space-y-1.5">
+                        <h4 className="text-sm font-bold text-white">{asset.name}</h4>
+                        <div className="flex items-center justify-between text-xs pt-1 tabular-nums">
+                          <span className="text-emerald-400 font-semibold">
+                            Renda: +{formatMoney(asset.weeklyPassiveIncome)}/sem
+                          </span>
+                          <span className="text-amber-300 font-semibold flex items-center gap-1">
+                            <Sparkles className="w-3 h-3" /> +{asset.prestigeBonus} prestígio
+                          </span>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={asset.owned || !canBuy}
+                        onClick={() => {
+                          onBuyAsset(asset.id);
+                          flash(`${asset.name} adquirido para seu patrimônio pessoal!`);
+                        }}
+                        className={`w-full py-2 px-3 rounded-lg text-xs font-bold transition-colors tabular-nums cursor-pointer ${
+                          asset.owned
+                            ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30 cursor-default'
+                            : canBuy
+                              ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                              : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                        }`}
+                      >
+                        {asset.owned ? 'Ativo Adquirido' : `Comprar por ${formatMoney(asset.cost)}`}
+                      </button>
+                    </div>
                   </div>
                 );
               })}
