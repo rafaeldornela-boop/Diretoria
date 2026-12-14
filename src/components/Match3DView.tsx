@@ -967,7 +967,7 @@ export const Match3DView: React.FC<Match3DViewProps> = ({
   const maxHeat = Math.max(1, ...snapshot.heatmapGrid);
 
   return (
-    <div className="relative w-full h-[calc(100vh-56px)] min-h-[620px] bg-[#09111A] overflow-hidden select-none">
+    <div className="relative w-full h-[calc(100dvh-56px)] min-h-[480px] bg-[#09111A] overflow-hidden select-none">
       {/* Dedicated Three.js WebGL Mount Container */}
       <div ref={mountRef} className="absolute inset-0 w-full h-full" />
 

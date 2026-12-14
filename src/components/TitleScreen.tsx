@@ -100,7 +100,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         <rect x="1150" y="250" width="210" height="400" fill="none" stroke="#10B981" strokeWidth="2" />
       </svg>
 
-      <main className="relative z-10 max-w-6xl w-full mx-auto px-6 py-8 flex-1 flex flex-col justify-center">
+      <main className="relative z-10 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 pb-24 sm:pb-8 flex-1 flex flex-col justify-center">
         {/* Header Lockup */}
         <div className="flex flex-col md:flex-row md:items-end justify-between gap-5 mb-6 pb-5 border-b border-white/10">
           <div className="flex items-center gap-4">
@@ -514,9 +514,33 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         )}
       </main>
 
-      <footer className="relative z-10 text-center py-3 text-xs text-slate-500">
+      <footer className="relative z-10 text-center py-3 pb-20 sm:pb-3 px-4 text-xs text-slate-500">
         Brasileirão Série A, B, C e D · Estaduais · Copa do Brasil · Libertadores · Simulação 3D em tempo real
       </footer>
+
+      {/* Mobile Sticky Bottom CTA */}
+      <div className="sm:hidden fixed bottom-0 inset-x-0 z-30 bg-[#0E151D]/95 backdrop-blur-md border-t border-white/10 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] flex items-center gap-2.5">
+        {hasSavedCareer && (
+          <button
+            type="button"
+            onClick={onContinueCareer}
+            className="px-3.5 py-2.5 bg-[#19232E] border border-white/12 text-slate-100 text-xs font-semibold rounded-xl flex items-center gap-1.5 cursor-pointer shrink-0"
+          >
+            <RotateCcw className="w-3.5 h-3.5 text-emerald-400" />
+            Continuar
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => (mode === 'hometown' ? handleLaunchCustom() : onStartCareer(selectedClubId))}
+          className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-bold rounded-xl flex items-center justify-center gap-2 shadow-lg cursor-pointer"
+        >
+          <Play className="w-4 h-4 fill-current" />
+          {mode === 'hometown'
+            ? `Fundar ${shortName.toUpperCase() || 'HFC'}`
+            : `Assumir ${selectedClub?.shortName}`}
+        </button>
+      </div>
     </div>
   );
 };

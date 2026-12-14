@@ -2,6 +2,7 @@ import React from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { Club, Fixture, LeagueStanding, NewsArticle, Player, TownState } from '../types/game';
 import { ClubCrest } from './ClubCrest';
+import { CharacterPortrait } from './CharacterPortrait';
 import { TOWN_TIER_LABELS } from '../engine/hometownEngine';
 import { formatMoney } from '../utils/format';
 import { ArrowUpRight, Building2, FastForward, MessageSquare, Newspaper, Play, SkipForward, Trophy, Users } from 'lucide-react';
@@ -401,7 +402,78 @@ export const OverviewAndSquadView: React.FC<OverviewAndSquadViewProps> = ({
           </span>
         </div>
 
-        <div className="overflow-x-auto">
+        {/* Mobile Squad Cards */}
+        <div className="sm:hidden divide-y divide-white/8">
+          {sortedSquad.map((p) => {
+            const isStarter = starterSet.has(p.id);
+            const avg =
+              p.seasonStats.ratingCount > 0
+                ? (p.seasonStats.ratingSum / p.seasonStats.ratingCount).toFixed(1)
+                : '—';
+            return (
+              <div key={p.id} className="p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-3">
+                  <button
+                    type="button"
+                    onClick={() => onInspectPlayer(p)}
+                    className="flex items-center gap-3 min-w-0 text-left cursor-pointer flex-1"
+                  >
+                    <CharacterPortrait
+                      id={p.id}
+                      name={p.name}
+                      role="player"
+                      primaryColor={userClub.primaryColor}
+                      secondaryColor={userClub.secondaryColor}
+                      size={44}
+                      age={p.age}
+                    />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="px-1.5 py-0.5 rounded bg-white/8 text-[10px] font-mono font-bold text-slate-200">
+                          {p.position}
+                        </span>
+                        <span className="text-sm font-bold text-white truncate">{p.name}</span>
+                      </div>
+                      <div className="text-[11px] text-slate-400 truncate mt-0.5">
+                        <span className={isStarter ? 'text-emerald-400 font-semibold' : 'text-slate-400'}>
+                          {isStarter ? 'Titular' : 'Reserva'}
+                        </span>{' '}
+                        · {p.age}a · {p.role}
+                      </div>
+                    </div>
+                  </button>
+
+                  <div className="text-right font-mono tabular-nums shrink-0">
+                    <div className="text-base font-extrabold text-white">
+                      {p.overall}{' '}
+                      <span className="text-xs font-semibold text-emerald-400">/{p.potential}</span>
+                    </div>
+                    <div className="text-[10px] text-amber-400">Nota {avg}</div>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
+                  <div className="flex items-center gap-3 text-slate-300">
+                    <span>Fís {p.fitness}%</span>
+                    <span>G {p.seasonStats.goals}</span>
+                    <span>A {p.seasonStats.assists}</span>
+                    <span className="text-emerald-400">{formatMoney(p.marketValue)}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onTalkToPlayer(p)}
+                    className="px-2.5 py-1.5 rounded-lg bg-[#19232E] border border-white/10 text-emerald-300 text-[11px] font-sans font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                  >
+                    <MessageSquare className="w-3 h-3" />
+                    Conversar
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="hidden sm:block overflow-x-auto">
           <table className="w-full text-xs text-left">
             <thead className="bg-[#0B1117] text-slate-400 border-b border-white/10">
               <tr>
