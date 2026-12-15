@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  ArrowLeft,
   BarChart3,
   Binoculars,
   Building2,
@@ -15,6 +16,7 @@ import {
   ShoppingBag,
   SkipForward,
   Sliders,
+  Users,
   X,
 } from 'lucide-react';
 import {
@@ -114,7 +116,8 @@ import {
 import { formatMoney } from './utils/format';
 import { TitleScreen } from './components/TitleScreen';
 import { ClubCrest } from './components/ClubCrest';
-import { OverviewAndSquadView } from './components/OverviewAndSquadView';
+import { ClubHubView } from './components/ClubHubView';
+import { SquadView } from './components/SquadView';
 import { YouthAcademyView } from './components/YouthAcademyView';
 import { NewsView } from './components/NewsView';
 import { ConversationsView, ConversationTarget } from './components/ConversationsView';
@@ -305,7 +308,7 @@ export default function App() {
     direction: 'in' | 'out';
   } | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
-  const [mobileMoreOpen, setMobileMoreOpen] = useState<boolean>(false);
+  const [navDrawerOpen, setNavDrawerOpen] = useState<boolean>(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -452,7 +455,7 @@ export default function App() {
     void persistSaveState(fresh);
     setGameState(fresh);
     setScreen('playing');
-    setActiveTab('hometown');
+    setActiveTab('overview');
     showToast(`${options.clubName} fundado na Série D em ${options.cityName}!`);
   };
 
@@ -990,6 +993,7 @@ export default function App() {
   }
 
   const unreadNewsCount = (gameState.newsFeed || []).filter((n) => !n.read).length;
+  const userStanding = leagueStandings.find((s) => s.clubId === userClub.id);
 
   const navItems: Array<{
     id: WorkspaceTab;
@@ -997,170 +1001,117 @@ export default function App() {
     icon: React.ComponentType<{ className?: string }>;
     badge?: number;
   }> = [
-    { id: 'overview', label: 'Elenco & Painel', icon: LayoutDashboard },
+    { id: 'overview', label: 'Hub do Clube', icon: LayoutDashboard },
+    { id: 'squad', label: 'Elenco Principal', icon: Users },
     {
       id: 'youth',
       label: 'Categorias de Base',
       icon: GraduationCap,
       badge: youthAlertsCount,
     },
-    {
-      id: 'news',
-      label: 'Notícias',
-      icon: Newspaper,
-      badge: unreadNewsCount,
-    },
-    { id: 'conversations', label: 'Conversas', icon: MessageSquare },
+    { id: 'tactics', label: 'Diretrizes Táticas', icon: Sliders },
+    { id: 'transfers', label: 'Contratações', icon: ShoppingBag },
+    { id: 'scouting', label: 'Olheiros', icon: Binoculars },
+    { id: 'finances', label: 'Finanças', icon: DollarSign },
     {
       id: 'hometown',
       label: 'Cidade & Dono',
       icon: Building2,
       badge: gameState.proposals.length,
     },
-    { id: 'tactics', label: 'Diretrizes Táticas', icon: Sliders },
-    { id: 'match3d', label: 'Assistir 3D', icon: Activity },
-    { id: 'transfers', label: 'Contratações', icon: ShoppingBag },
-    { id: 'scouting', label: 'Olheiros', icon: Binoculars },
-    { id: 'finances', label: 'Finanças', icon: DollarSign },
+    { id: 'conversations', label: 'Conversas', icon: MessageSquare },
+    {
+      id: 'news',
+      label: 'Notícias',
+      icon: Newspaper,
+      badge: unreadNewsCount,
+    },
     { id: 'stats', label: 'Ligas & Copas', icon: BarChart3 },
+    { id: 'match3d', label: 'Assistir 3D', icon: Activity },
   ];
+
+  const activeNavMeta = navItems.find((item) => item.id === activeTab);
+  const isHub = activeTab === 'overview';
 
   const competitionLabel = nextFixture
     ? `${nextFixture.competitionName || userLeague?.name || ''} · ${nextFixture.stageName || ''}`
     : undefined;
 
   return (
-    <div className="min-h-screen bg-[#0B1117] text-slate-100 flex flex-col lg:flex-row">
-      {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex lg:w-60 lg:flex-col lg:fixed lg:inset-y-0 bg-[#0E151D] border-r border-white/10 z-30">
-        <div className="p-4 border-b border-white/10 flex items-center gap-3">
-          <ClubCrest
-            shortName={userClub.shortName}
-            primaryColor={userClub.primaryColor}
-            secondaryColor={userClub.secondaryColor}
-            size={38}
-          />
-          <div className="min-w-0">
-            <div className="font-display font-bold text-sm text-white truncate">
-              {userClub.name}
-            </div>
-            <div className="text-[11px] text-emerald-400 font-semibold truncate">
-              {/^presidente$/i.test(gameState.owner.name.trim()) ? 'Presidente' : `Pres. ${gameState.owner.name}`}
-            </div>
-            <div className="text-[11px] text-slate-400 font-mono tabular-nums truncate">
-              {userLeague?.name.replace('Brasileirão ', '')} · T{gameState.season} S{Math.min(gameState.currentRound, gameState.totalRounds)}/{gameState.totalRounds}
-            </div>
-          </div>
-        </div>
-
-        <nav className="flex-1 p-3 space-y-1" aria-label="Navegação do Clube">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setActiveTab(item.id)}
-                className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                  active
-                    ? 'bg-emerald-600 text-white'
-                    : 'text-slate-300 hover:bg-white/6 hover:text-white'
-                }`}
-              >
-                <span className="flex items-center gap-3">
-                  <Icon className="w-4 h-4 shrink-0" />
-                  {item.label}
-                </span>
-                {item.badge && item.badge > 0 ? (
-                  <span
-                    className={`px-1.5 py-0.5 text-[10px] font-mono font-bold rounded tabular-nums ${
-                      active ? 'bg-white/20 text-white' : 'bg-amber-500/20 text-amber-300'
-                    }`}
-                  >
-                    {item.badge}
-                  </span>
-                ) : null}
-              </button>
-            );
-          })}
-        </nav>
-
-        <div className="p-3 border-t border-white/10 space-y-2">
-          <div className="bg-[#0B1117] rounded-lg p-2.5 text-[11px] font-mono tabular-nums space-y-1">
-            <div className="flex justify-between">
-              <span className="text-slate-400 font-sans">Caixa Clube</span>
-              <span className="text-white font-bold">{formatMoney(userClub.balance)}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-400 font-sans">Verba Compras</span>
-              <span className="text-emerald-400 font-bold">
-                {formatMoney(userClub.transferBudget)}
-              </span>
-            </div>
-            <div className="flex justify-between pt-1 border-t border-white/6">
-              <span className="text-slate-400 font-sans">Patrimônio Dono</span>
-              <span className="text-amber-300 font-bold">
-                {formatMoney(gameState.owner.personalWealth)}
-              </span>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setScreen('title')}
-            className="w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-[#141E28] hover:bg-[#1C2836] text-xs text-slate-300 cursor-pointer"
-          >
-            <Home className="w-3.5 h-3.5" />
-            Trocar de Clube
-          </button>
-        </div>
-      </aside>
-
-      {/* Main Content Area */}
-      <div className="flex-1 lg:pl-60 flex flex-col min-w-0">
-        {/* Top Action Bar */}
-        <header className="h-14 bg-[#0E151D] border-b border-white/10 px-3 sm:px-4 lg:px-6 flex items-center justify-between gap-2.5 sticky top-0 z-20">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <span className="lg:hidden shrink-0">
+    <div className="min-h-screen bg-[#0B1117] text-slate-100 flex flex-col">
+      {/* Clean Single-Row Top Bar */}
+      <header className="h-14 bg-[#0E151D] border-b border-white/10 px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-20">
+        {/* Left Zone: Club Identity on Hub, or Back-to-Hub Breadcrumb on Sub-Pages */}
+        <div className="flex items-center gap-3 min-w-0">
+          {isHub ? (
+            <>
               <ClubCrest
                 shortName={userClub.shortName}
                 primaryColor={userClub.primaryColor}
                 secondaryColor={userClub.secondaryColor}
-                size={28}
+                size={30}
               />
-            </span>
-            <div className="min-w-0">
-              <div className="font-display font-bold text-sm text-white truncate flex items-center gap-1.5">
-                <span className="lg:hidden">{userClub.shortName}</span>
-                <span className="hidden lg:inline">Tática Pro 3D</span>
-                <span className="lg:hidden text-[11px] font-mono text-emerald-400 font-semibold">
-                  · {userRank}º
-                </span>
+              <div className="min-w-0">
+                <div className="font-display font-bold text-sm text-white truncate">
+                  {userClub.name}
+                </div>
+                <div className="text-[11px] text-slate-400 font-mono tabular-nums truncate">
+                  {userLeague?.name.replace('Brasileirão ', '')} · T{gameState.season} S
+                  {Math.min(gameState.currentRound, gameState.totalRounds)}/{gameState.totalRounds}
+                </div>
               </div>
-              <div className="lg:hidden text-[10px] text-slate-400 font-mono tabular-nums truncate">
-                S{Math.min(gameState.currentRound, gameState.totalRounds)}/{gameState.totalRounds} · {formatMoney(userClub.balance)}
-              </div>
-            </div>
-            <span className="hidden lg:inline text-xs text-slate-400 truncate">
-              · {userClub.name} ({userLeague?.name} · {userRank}º)
-            </span>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            {activeTab === 'match3d' ? (
+            </>
+          ) : (
+            <>
               <button
                 type="button"
-                onClick={() => setActiveTab('overview')}
-                className="lg:hidden px-3 py-1.5 rounded-lg bg-[#19232E] border border-white/10 text-slate-200 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                onClick={() => {
+                  setActiveTab('overview');
+                  setNavDrawerOpen(false);
+                }}
+                aria-label="Voltar ao Hub"
+                className="px-3 py-1.5 rounded-lg bg-[#141E28] hover:bg-[#1C2836] border border-white/10 text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
-                Voltar ao Painel
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Hub
               </button>
-            ) : nextFixture ? (
+              <span className="text-slate-600 hidden sm:inline" aria-hidden="true">
+                /
+              </span>
+              <span className="font-display font-bold text-sm text-white truncate">
+                {activeNavMeta?.label || 'Clube'}
+              </span>
+              <span className="hidden md:inline text-xs text-slate-400 font-mono tabular-nums truncate">
+                · {userClub.shortName} · {formatMoney(userClub.balance)}
+              </span>
+            </>
+          )}
+        </div>
+
+        {/* Right Zone: Navigation & Match Action on Sub-Pages */}
+        <div className="flex items-center gap-2 shrink-0">
+          {!isHub && (
+            <button
+              type="button"
+              onClick={() => setNavDrawerOpen((open) => !open)}
+              aria-label="Abrir menu de navegação"
+              className="px-3 py-1.5 rounded-lg bg-[#141E28] hover:bg-[#1C2836] border border-white/10 text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              {navDrawerOpen ? <X className="w-3.5 h-3.5" /> : <Menu className="w-3.5 h-3.5" />}
+              <span>Telas</span>
+            </button>
+          )}
+
+          {!isHub &&
+            activeTab !== 'match3d' &&
+            (nextFixture ? (
               <button
                 type="button"
-                onClick={() => setActiveTab('match3d')}
-                className="px-3 sm:px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                onClick={() => {
+                  setNavDrawerOpen(false);
+                  setActiveTab('match3d');
+                }}
+                className="px-3 sm:px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Play className="w-3.5 h-3.5 fill-current" />
                 <span className="hidden sm:inline">Assistir vs</span>
@@ -1171,236 +1122,197 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleSimulateRound}
-                className="px-3 sm:px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                className="px-3 sm:px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 <SkipForward className="w-3.5 h-3.5" />
                 Avançar
               </button>
-            ) : null}
-          </div>
-        </header>
+            ) : null)}
+        </div>
+      </header>
 
-        {/* Mobile Bottom Navigation Bar */}
-        {activeTab !== 'match3d' && (
-          <nav
-            className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-[#0E151D]/95 backdrop-blur-md border-t border-white/10 px-1 pt-1.5 pb-[max(0.45rem,env(safe-area-inset-bottom))] grid grid-cols-5 gap-1"
-            aria-label="Menu Principal Mobile"
+      {/* Quick Navigation Drawer (accessible from any sub-page) */}
+      {navDrawerOpen && (
+        <div
+          className="fixed inset-0 z-40 bg-black/60 flex justify-end"
+          onClick={() => setNavDrawerOpen(false)}
+        >
+          <aside
+            role="dialog"
+            aria-modal="true"
+            aria-label="Navegação rápida entre telas"
+            className="w-full max-w-xs bg-[#0E151D] border-l border-white/10 h-full flex flex-col justify-between p-4 shadow-2xl overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
           >
-            {(
-              [
-                { id: 'overview', label: 'Painel', icon: LayoutDashboard },
-                { id: 'hometown', label: 'Cidade', icon: Building2, badge: gameState.proposals.length },
-                { id: 'tactics', label: 'Táticas', icon: Sliders },
-                { id: 'match3d', label: '3D', icon: Activity },
-              ] as const
-            ).map((item) => {
-              const Icon = item.icon;
-              const active = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => {
-                    setActiveTab(item.id);
-                    setMobileMoreOpen(false);
-                  }}
-                  className={`relative flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-lg text-[10px] font-semibold transition-colors cursor-pointer ${
-                    active ? 'text-emerald-400 bg-emerald-500/12' : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  <Icon className="w-4 h-4" />
-                  <span>{item.label}</span>
-                  {'badge' in item && item.badge && item.badge > 0 ? (
-                    <span className="absolute top-1 right-2.5 min-w-[15px] h-[15px] px-1 rounded-full bg-amber-500 text-[#0B1117] text-[9px] font-bold flex items-center justify-center tabular-nums">
-                      {item.badge}
-                    </span>
-                  ) : null}
-                </button>
-              );
-            })}
-
-            <button
-              type="button"
-              onClick={() => setMobileMoreOpen((o) => !o)}
-              className={`relative flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-lg text-[10px] font-semibold transition-colors cursor-pointer ${
-                mobileMoreOpen ||
-                ['youth', 'news', 'conversations', 'transfers', 'scouting', 'finances', 'stats'].includes(activeTab)
-                  ? 'text-emerald-400 bg-emerald-500/12'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              {mobileMoreOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
-              <span>Mais</span>
-              {unreadNewsCount > 0 && (
-                <span className="absolute top-1 right-2.5 min-w-[15px] h-[15px] px-1 rounded-full bg-emerald-500 text-[#0B1117] text-[9px] font-bold flex items-center justify-center tabular-nums">
-                  {unreadNewsCount}
-                </span>
-              )}
-            </button>
-          </nav>
-        )}
-
-        {/* Mobile "Mais" Drawer Sheet */}
-        {mobileMoreOpen && activeTab !== 'match3d' && (
-          <div
-            className="lg:hidden fixed inset-0 z-25 bg-black/65 flex items-end"
-            onClick={() => setMobileMoreOpen(false)}
-          >
-            <div
-              className="w-full bg-[#121A22] border-t border-white/15 rounded-t-2xl p-4 pb-24 space-y-4 shadow-2xl"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="flex items-center justify-between">
-                <div className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                  Menu do Clube · {userClub.name}
+            <div className="space-y-4">
+              <div className="flex items-center justify-between pb-3 border-b border-white/10">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <ClubCrest
+                    shortName={userClub.shortName}
+                    primaryColor={userClub.primaryColor}
+                    secondaryColor={userClub.secondaryColor}
+                    size={30}
+                  />
+                  <div className="min-w-0">
+                    <div className="font-display font-bold text-sm text-white truncate">
+                      {userClub.name}
+                    </div>
+                    <div className="text-[11px] text-slate-400 font-mono tabular-nums">
+                      T{gameState.season} · S{Math.min(gameState.currentRound, gameState.totalRounds)}/{gameState.totalRounds}
+                    </div>
+                  </div>
                 </div>
                 <button
                   type="button"
-                  onClick={() => setMobileMoreOpen(false)}
+                  onClick={() => setNavDrawerOpen(false)}
                   aria-label="Fechar menu"
-                  className="p-1.5 rounded-lg bg-[#19232E] text-slate-300 cursor-pointer"
+                  className="p-1.5 rounded-lg bg-[#141E28] hover:bg-[#1C2836] text-slate-300 cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
 
-              <div className="grid grid-cols-3 gap-2">
-                {navItems
-                  .filter((i) => !['overview', 'hometown', 'tactics', 'match3d'].includes(i.id))
-                  .map((item) => {
-                    const Icon = item.icon;
-                    const active = activeTab === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => {
-                          setActiveTab(item.id);
-                          setMobileMoreOpen(false);
-                        }}
-                        className={`relative flex flex-col items-center justify-center gap-1.5 p-3 rounded-xl border text-xs font-semibold cursor-pointer ${
-                          active
-                            ? 'bg-emerald-600/20 border-emerald-500/50 text-emerald-300'
-                            : 'bg-[#0E151D] border-white/8 text-slate-200'
-                        }`}
-                      >
-                        <Icon className="w-4 h-4 text-emerald-400" />
-                        <span className="text-[11px] text-center leading-tight">{item.label}</span>
-                        {item.badge && item.badge > 0 ? (
-                          <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-full bg-amber-500 text-[#0B1117] text-[9px] font-bold tabular-nums">
-                            {item.badge}
-                          </span>
-                        ) : null}
-                      </button>
-                    );
-                  })}
-              </div>
+              <nav className="space-y-1" aria-label="Telas do Clube">
+                {navItems.map((item) => {
+                  const Icon = item.icon;
+                  const active = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        setActiveTab(item.id);
+                        setNavDrawerOpen(false);
+                      }}
+                      className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                        active
+                          ? 'bg-emerald-600 text-white'
+                          : 'text-slate-300 hover:bg-white/6 hover:text-white'
+                      }`}
+                    >
+                      <span className="flex items-center gap-3">
+                        <Icon className="w-4 h-4 shrink-0" />
+                        {item.label}
+                      </span>
+                      {item.badge && item.badge > 0 ? (
+                        <span
+                          className={`text-[11px] font-mono font-bold tabular-nums ${
+                            active ? 'text-white' : 'text-amber-300'
+                          }`}
+                        >
+                          {item.badge}
+                        </span>
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </nav>
+            </div>
 
-              <div className="grid grid-cols-3 gap-2 bg-[#0B1117] border border-white/8 rounded-xl p-3 text-[11px] font-mono tabular-nums">
-                <div>
-                  <div className="text-slate-400 font-sans text-[10px]">Caixa</div>
-                  <div className="text-white font-bold">{formatMoney(userClub.balance)}</div>
-                </div>
-                <div>
-                  <div className="text-slate-400 font-sans text-[10px]">Transferências</div>
-                  <div className="text-emerald-400 font-bold">{formatMoney(userClub.transferBudget)}</div>
-                </div>
-                <div>
-                  <div className="text-slate-400 font-sans text-[10px]">Patrimônio</div>
-                  <div className="text-amber-300 font-bold">{formatMoney(gameState.owner.personalWealth)}</div>
-                </div>
-              </div>
-
+            <div className="pt-4 mt-4 border-t border-white/10">
               <button
                 type="button"
                 onClick={() => {
-                  setMobileMoreOpen(false);
+                  setNavDrawerOpen(false);
                   setScreen('title');
                 }}
-                className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl bg-[#19232E] border border-white/10 text-xs font-semibold text-slate-200 cursor-pointer"
+                className="w-full flex items-center justify-center gap-2 py-2.5 rounded-lg bg-[#141E28] hover:bg-[#1C2836] border border-white/10 text-xs font-semibold text-slate-200 cursor-pointer"
               >
                 <Home className="w-4 h-4" />
                 Trocar de Clube
               </button>
             </div>
-          </div>
-        )}
+          </aside>
+        </div>
+      )}
 
-        {/* Toast Notification */}
-        {toastMsg && (
-          <div className="fixed bottom-20 lg:bottom-5 right-4 left-4 sm:left-auto z-50 bg-[#121A22] border border-emerald-500/50 text-emerald-200 px-4 py-2.5 rounded-xl shadow-xl text-xs font-semibold text-center sm:text-left">
-            {toastMsg}
-          </div>
-        )}
+      {/* Toast Notification */}
+      {toastMsg && (
+        <div className="fixed bottom-5 right-4 left-4 sm:left-auto z-50 bg-[#121A22] border border-emerald-500/50 text-emerald-200 px-4 py-2.5 rounded-xl shadow-xl text-xs font-semibold text-center sm:text-left">
+          {toastMsg}
+        </div>
+      )}
 
-        {/* Active View */}
-        {activeTab === 'match3d' ? (
-          nextFixture && opponentClub ? (
-            <Match3DView
-              key={nextFixture.id}
-              homeClub={gameState.clubs[nextFixture.homeClubId]}
-              awayClub={gameState.clubs[nextFixture.awayClubId]}
-              userClubId={userClub.id}
-              competitionLabel={competitionLabel}
-              players={gameState.players}
-              onMatchFinish={handleFinishMatch3D}
-              onUpdateUserTactics={handleUpdateTactics}
-            />
-          ) : (
-            <div className="p-8 text-center space-y-4">
-              <div className="text-base font-bold text-white">
-                {isSeasonOver
-                  ? `Temporada ${gameState.season} Concluída`
-                  : `Semana ${gameState.currentRound} — Rodada de Copas sem jogo do ${userClub.shortName}`}
-              </div>
-              <p className="text-xs text-slate-400">
-                {isSeasonOver
-                  ? 'Confira o relatório de fim de temporada e inicie a próxima época.'
-                  : 'Avance a semana para simular os mata-matas paralelos e ir para a próxima partida do seu clube.'}
-              </p>
-              {!isSeasonOver && (
-                <button
-                  type="button"
-                  onClick={handleSimulateRound}
-                  className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-lg cursor-pointer"
-                >
-                  Avançar Semana
-                </button>
-              )}
-            </div>
-          )
+      {/* Active View */}
+      {activeTab === 'match3d' ? (
+        nextFixture && opponentClub ? (
+          <Match3DView
+            key={nextFixture.id}
+            homeClub={gameState.clubs[nextFixture.homeClubId]}
+            awayClub={gameState.clubs[nextFixture.awayClubId]}
+            userClubId={userClub.id}
+            competitionLabel={competitionLabel}
+            players={gameState.players}
+            onMatchFinish={handleFinishMatch3D}
+            onUpdateUserTactics={handleUpdateTactics}
+          />
         ) : (
-          <main className="p-3.5 sm:p-6 pb-24 lg:pb-6 max-w-7xl w-full mx-auto flex-1">
-            {activeTab === 'overview' && (
-              <OverviewAndSquadView
-                season={gameState.season}
-                currentRound={gameState.currentRound}
-                totalRounds={gameState.totalRounds}
-                userClub={userClub}
-                leagueName={userLeague?.name || 'Liga'}
-                squad={userSquad}
-                loanedOutPlayers={loanedOutPlayers}
-                nextFixture={nextFixture}
-                opponentClub={opponentClub}
-                lastMatch={gameState.lastMatchResult}
-                clubs={gameState.clubs}
-                leagueStandings={leagueStandings}
-                town={gameState.town}
-                ownerName={gameState.owner.name}
-                coachName={gameState.owner.coach.name}
-                pendingProposalsCount={gameState.proposals.length}
-                delegateCoach={gameState.owner.delegateLineupToCoach}
-                newsFeed={gameState.newsFeed || []}
-                onPlayMatch3D={() => setActiveTab('match3d')}
-                onSimulateRound={handleSimulateRound}
-                onSimulateToSeasonEnd={handleSimulateToSeasonEnd}
-                onOpenHometown={() => setActiveTab('hometown')}
-                onOpenConversations={() => setActiveTab('conversations')}
-                onOpenNews={() => setActiveTab('news')}
-                onTalkToPlayer={(p) => handleOpenConversation('players', p.id)}
-                onInspectPlayer={setInspectedPlayer}
-              />
+          <div className="p-8 text-center space-y-4">
+            <div className="text-base font-bold text-white">
+              {isSeasonOver
+                ? `Temporada ${gameState.season} Concluída`
+                : `Semana ${gameState.currentRound} — Rodada de Copas sem jogo do ${userClub.shortName}`}
+            </div>
+            <p className="text-xs text-slate-400">
+              {isSeasonOver
+                ? 'Confira o relatório de fim de temporada e inicie a próxima época.'
+                : 'Avance a semana para simular os mata-matas paralelos e ir para a próxima partida do seu clube.'}
+            </p>
+            {!isSeasonOver && (
+              <button
+                type="button"
+                onClick={handleSimulateRound}
+                className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-lg cursor-pointer"
+              >
+                Avançar Semana
+              </button>
             )}
+          </div>
+        )
+      ) : (
+        <main className="p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto flex-1">
+          {activeTab === 'overview' && (
+            <ClubHubView
+              season={gameState.season}
+              currentRound={gameState.currentRound}
+              totalRounds={gameState.totalRounds}
+              userClub={userClub}
+              leagueName={userLeague?.name || 'Liga'}
+              userRank={userRank}
+              userStanding={userStanding}
+              squadCount={userSquad.length}
+              loanedOutCount={loanedOutPlayers.length}
+              youthCount={userYouthPlayers.length}
+              youthAlertsCount={youthAlertsCount}
+              activeScoutsCount={gameState.scouts.length}
+              scoutReportsCount={gameState.scoutReports.length}
+              unreadNewsCount={unreadNewsCount}
+              pendingProposalsCount={gameState.proposals.length}
+              ownerName={gameState.owner.name}
+              coachName={gameState.owner.coach.name}
+              delegateCoach={gameState.owner.delegateLineupToCoach}
+              town={gameState.town}
+              nextFixture={nextFixture}
+              opponentClub={opponentClub}
+              lastMatch={gameState.lastMatchResult}
+              clubs={gameState.clubs}
+              onNavigate={(tab) => setActiveTab(tab)}
+              onPlayMatch3D={() => setActiveTab('match3d')}
+              onSimulateRound={handleSimulateRound}
+              onSimulateToSeasonEnd={handleSimulateToSeasonEnd}
+            />
+          )}
+
+          {activeTab === 'squad' && (
+            <SquadView
+              season={gameState.season}
+              userClub={userClub}
+              squad={userSquad}
+              loanedOutPlayers={loanedOutPlayers}
+              onTalkToPlayer={(p) => handleOpenConversation('players', p.id)}
+              onInspectPlayer={setInspectedPlayer}
+            />
+          )}
 
             {activeTab === 'youth' && (
               <YouthAcademyView
@@ -1549,7 +1461,6 @@ export default function App() {
             )}
           </main>
         )}
-      </div>
 
       {/* Modals */}
       {inspectedPlayer && (() => {

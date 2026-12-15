@@ -1130,6 +1130,7 @@ export type GameScreen = 'title' | 'playing' | 'season_end';
 
 export type WorkspaceTab =
   | 'overview'
+  | 'squad'
   | 'youth'
   | 'news'
   | 'conversations'
