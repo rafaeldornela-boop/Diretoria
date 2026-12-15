@@ -996,6 +996,7 @@ export function migrateGameStateIdentity(state: GameState): GameState {
   return {
     ...state,
     players: migratedPlayers,
+    scoutingMissions: Array.isArray(state.scoutingMissions) ? state.scoutingMissions : [],
     observerReports: state.observerReports ?? {},
     observedPlayerIds: state.observedPlayerIds ?? [],
     worldSeed: state.worldSeed ?? 20260712,

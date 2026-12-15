@@ -34,6 +34,7 @@ import {
   classifyClubOriginTier,
   recomputeFormativeWeights,
 } from './footballEcosystemEngine';
+import { isPlayerRefusingRenewalDueToPromise } from './negotiationEngine';
 
 export const COACH_CONTACT_ID = 'head_coach';
 
@@ -612,35 +613,45 @@ export function executePresidentConversation(
       nextPlayerTrust[player.id] = clamp(prevTrust + 10, 10, 100);
       impactSummary = `Bicho ${formatMoney(cost)} · Moral +${moraleGain} · Confiança +10`;
     } else if (topicId === 'player_renew') {
-      const isLoyal = player.specialTraits?.includes('Leal ao clube');
-      const wantsRaise = player.ambition === 'Deseja aumentar seu salário' || player.ambition === 'Quer ser a estrela do time';
-      const wageMultiplier = isLoyal ? 1.05 : wantsRaise ? 1.18 : 1.1;
-      const newWage = Math.round((player.wage * wageMultiplier) / 500) * 500;
-      const newYears = Math.min(5, player.contractYears + 2);
-      presidentLine = `Queremos construir história com você aqui no ${club.name}. Proponho renovar seu vínculo para ${newYears} anos com reajuste salarial para ${formatMoney(newWage, false)}/sem.`;
-      contactReply = isLoyal
-        ? `Nem precisa insistir, Presidente! Sou leal a este escudo e à cidade de ${state.town.cityName}. Contrato assinado!`
-        : `Negócio fechado, Presidente! Estou muito feliz no clube e em ${state.town.cityName}. Vamos conquistar títulos juntos!`;
-      nextPlayers[player.id] = {
-        ...player,
-        contractYears: newYears,
-        wage: newWage,
-        isTransferListed: false,
-        morale: clamp(player.morale + 12, 25, 100),
-      };
-      nextPlayerTrust[player.id] = clamp(prevTrust + 12, 10, 100);
-      impactSummary = `Contrato renovado (${newYears} anos · ${formatMoney(newWage, false)}/sem) · Moral +12`;
-      generatedNews = createConversationNewsArticle(
-        state,
-        `Contrato renovado! ${club.name} estende vínculo com ${player.name} por ${newYears} temporadas`,
-        `A diretoria agiu rápido no gabinete para valorizar o ${player.playingProfile} (${player.position}), afastando o assédio de rivais na janela.`,
-        'mercado',
-        {
-          speaker: player.name,
-          role: `${player.position} do ${club.shortName}`,
-          text: `Estou muito feliz no clube e em ${state.town.cityName}. Vamos conquistar títulos importantes juntos!`,
-        },
-      );
+      const renewalCheck = isPlayerRefusingRenewalDueToPromise(state, player.id);
+      if (renewalCheck.refusing) {
+        presidentLine = `Queremos construir história com você aqui no ${club.name} e propor uma renovação de contrato.`;
+        contactReply =
+          renewalCheck.reason ||
+          `Com todo respeito, Presidente, não me sinto seguro para renovar enquanto a promessa feita na minha contratação não for cumprida.`;
+        nextPlayerTrust[player.id] = clamp(prevTrust - 2, 10, 100);
+        impactSummary = `${player.name} recusou renovar devido à promessa descumprida.`;
+      } else {
+        const isLoyal = player.specialTraits?.includes('Leal ao clube');
+        const wantsRaise = player.ambition === 'Deseja aumentar seu salário' || player.ambition === 'Quer ser a estrela do time';
+        const wageMultiplier = isLoyal ? 1.05 : wantsRaise ? 1.18 : 1.1;
+        const newWage = Math.round((player.wage * wageMultiplier) / 500) * 500;
+        const newYears = Math.min(5, player.contractYears + 2);
+        presidentLine = `Queremos construir história com você aqui no ${club.name}. Proponho renovar seu vínculo para ${newYears} anos com reajuste salarial para ${formatMoney(newWage, false)}/sem.`;
+        contactReply = isLoyal
+          ? `Nem precisa insistir, Presidente! Sou leal a este escudo e à cidade de ${state.town.cityName}. Contrato assinado!`
+          : `Negócio fechado, Presidente! Estou muito feliz no clube e em ${state.town.cityName}. Vamos conquistar títulos juntos!`;
+        nextPlayers[player.id] = {
+          ...player,
+          contractYears: newYears,
+          wage: newWage,
+          isTransferListed: false,
+          morale: clamp(player.morale + 12, 25, 100),
+        };
+        nextPlayerTrust[player.id] = clamp(prevTrust + 12, 10, 100);
+        impactSummary = `Contrato renovado (${newYears} anos · ${formatMoney(newWage, false)}/sem) · Moral +12`;
+        generatedNews = createConversationNewsArticle(
+          state,
+          `Contrato renovado! ${club.name} estende vínculo com ${player.name} por ${newYears} temporadas`,
+          `A diretoria agiu rápido no gabinete para valorizar o ${player.playingProfile} (${player.position}), afastando o assédio de rivais na janela.`,
+          'mercado',
+          {
+            speaker: player.name,
+            role: `${player.position} do ${club.shortName}`,
+            text: `Estou muito feliz no clube e em ${state.town.cityName}. Vamos conquistar títulos importantes juntos!`,
+          },
+        );
+      }
     } else if (topicId === 'player_market_talk') {
       if (player.isTransferListed) {
         presidentLine = `Decidi retirar seu nome da lista de transferências, ${player.name}. Você continua nos planos do ${club.shortName}.`;

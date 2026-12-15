@@ -2065,10 +2065,15 @@ export function runAnnualFootballEcosystemCycle(
       }
     }
 
-    // Ensure formation record exists
+    // Ensure formation record & history arrays exist
     const formation = updated.formationRecord || ensurePlayerFormationRecord(updated, nextClubs, nextSeason);
-    if (!updated.formationRecord) {
-      updated = { ...updated, formationRecord: formation };
+    if (!updated.formationRecord || !Array.isArray(updated.transferHistory) || !Array.isArray(updated.careerMilestones)) {
+      updated = {
+        ...updated,
+        formationRecord: formation,
+        transferHistory: updated.transferHistory ?? [],
+        careerMilestones: updated.careerMilestones ?? [],
+      };
       changed = true;
     }
 

@@ -4,21 +4,24 @@ import {
   ClubFacilities,
   FinancialRecord,
   FootballEcosystemState,
+  NegotiationSystemState,
   Player,
   Scout,
 } from '../types/game';
 import { computeClubEffectiveWeeklyWages } from '../engine/footballEcosystemEngine';
 import { getYouthFacilityUpgradeCost } from '../engine/youthAcademyEngine';
 import { formatMoney } from '../utils/format';
-import { Building2, GraduationCap, TrendingDown, TrendingUp, Wallet } from 'lucide-react';
+import { Building2, FileSignature, GraduationCap, TrendingDown, TrendingUp, Wallet } from 'lucide-react';
 
 interface FinancesViewProps {
   club: Club;
   squad: Player[];
   players?: Record<string, Player>;
+  clubs?: Record<string, Club>;
   scouts: Scout[];
   records: FinancialRecord[];
   ecosystem?: FootballEcosystemState;
+  negotiations?: NegotiationSystemState;
   youthWeeklyCost?: number;
   onReallocateBudget: (newTransferBudget: number, newWageBudget: number) => void;
   onUpgradeFacility: (key: keyof ClubFacilities, cost: number) => void;
@@ -28,9 +31,11 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
   club,
   squad,
   players,
+  clubs,
   scouts,
   records,
   ecosystem,
+  negotiations,
   youthWeeklyCost = 0,
   onReallocateBudget,
   onUpgradeFacility,
@@ -341,6 +346,194 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
         );
       })()}
 
+      {/* Contractual Commitments: Future Installments, Conditional Bonuses & Sell-On Clauses */}
+      {negotiations && (() => {
+        const pendingInstallments = negotiations.installments.filter(
+          (inst) => inst.fromClubId === club.id && inst.seasonsRemaining > 0 && inst.remainingAmount > 0,
+        );
+        const pendingBonuses = negotiations.activeBonuses.filter(
+          (b) => b.payerClubId === club.id && !b.settled,
+        );
+        const activeSellOns = negotiations.sellOnClauses.filter(
+          (s) => s.holdingClubId === club.id && s.active,
+        );
+        const totalInstallmentsRemaining = pendingInstallments.reduce(
+          (sum, inst) => sum + inst.remainingAmount,
+          0,
+        );
+        const totalPotentialBonuses = pendingBonuses.reduce(
+          (sum, b) => sum + b.amount,
+          0,
+        );
+
+        const activeLoanClauses = Object.values(players || {}).filter(
+          (p) =>
+            p.activeLoan &&
+            p.activeLoan.loanClubId === club.id &&
+            (p.activeLoan.type === 'opcao_compra' || p.activeLoan.type === 'obrigacao_compra') &&
+            (p.activeLoan.buyFee ?? 0) > 0 &&
+            p.activeLoan.optionDecision !== 'recusada' &&
+            p.activeLoan.optionDecision !== 'expirada',
+        );
+
+        return (
+          <div className="bg-[#121A22] border border-white/10 rounded-xl p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
+                <FileSignature className="w-4 h-4 text-sky-400" />
+                Compromissos Contratuais & Parcelas Futuras
+              </h2>
+              <span className="text-xs font-mono tabular-nums text-slate-400">
+                {pendingInstallments.length} parcela(s) · {pendingBonuses.length} bônus ·{' '}
+                {activeSellOns.length} revenda(s) · {activeLoanClauses.length} cláusula(s) de empréstimo
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 font-mono tabular-nums text-xs">
+              <div className="bg-[#0B1117] border border-white/8 rounded-lg p-3">
+                <div className="text-slate-400 font-sans">Parcelas Futuras Pendentes</div>
+                <div className="text-base font-bold text-amber-300 mt-0.5">
+                  {formatMoney(totalInstallmentsRemaining)}
+                </div>
+              </div>
+              <div className="bg-[#0B1117] border border-white/8 rounded-lg p-3">
+                <div className="text-slate-400 font-sans">Exposição em Bônus por Metas</div>
+                <div className="text-base font-bold text-sky-300 mt-0.5">
+                  {formatMoney(totalPotentialBonuses)}
+                </div>
+              </div>
+              <div className="bg-[#0B1117] border border-white/8 rounded-lg p-3">
+                <div className="text-slate-400 font-sans">Cláusulas de Futura Venda</div>
+                <div className="text-base font-bold text-white mt-0.5">
+                  {activeSellOns.length} atleta(s)
+                </div>
+              </div>
+            </div>
+
+            {(pendingInstallments.length > 0 ||
+              pendingBonuses.length > 0 ||
+              activeSellOns.length > 0 ||
+              activeLoanClauses.length > 0) ? (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                {pendingInstallments.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-xs font-semibold text-slate-300">
+                      Cronograma de Parcelas de Transferência
+                    </div>
+                    <div className="divide-y divide-white/8 border border-white/8 rounded-lg bg-[#0B1117]">
+                      {pendingInstallments.map((inst) => (
+                        <div
+                          key={inst.id}
+                          className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-semibold text-white truncate">
+                              {inst.playerName}
+                            </div>
+                            <div className="text-[11px] text-slate-400 truncate">
+                              Credor: {clubs?.[inst.toClubId]?.name || 'Clube'} · Próxima em T{inst.nextDueSeason} ({inst.seasonsRemaining} temp. rest.)
+                            </div>
+                          </div>
+                          <div className="text-right font-mono tabular-nums shrink-0">
+                            <div className="font-bold text-amber-300">
+                              {formatMoney(inst.perSeasonAmount)}/temp
+                            </div>
+                            <div className="text-[10px] text-slate-400">
+                              Saldo {formatMoney(inst.remainingAmount)}
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {(pendingBonuses.length > 0 || activeSellOns.length > 0 || activeLoanClauses.length > 0) && (
+                  <div className="space-y-1.5">
+                    <div className="text-xs font-semibold text-slate-300">
+                      Bônus, Revenda & Cláusulas de Empréstimo
+                    </div>
+                    <div className="divide-y divide-white/8 border border-white/8 rounded-lg bg-[#0B1117] max-h-48 overflow-y-auto">
+                      {activeLoanClauses.map((lp) => {
+                        const loan = lp.activeLoan!;
+                        const isObligation = loan.type === 'obrigacao_compra';
+                        return (
+                          <div
+                            key={`lc_${lp.id}`}
+                            className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-semibold text-white truncate">
+                                {lp.name}{' '}
+                                <span
+                                  className={
+                                    isObligation
+                                      ? 'text-amber-300 font-normal'
+                                      : 'text-sky-300 font-normal'
+                                  }
+                                >
+                                  ({isObligation ? 'Obrigação' : 'Opção — não obrigatória'})
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-400 truncate">
+                                Origem: {loan.originClubName} · Só contabilizada se ativada/exercida
+                              </div>
+                            </div>
+                            <span className="font-mono font-bold text-amber-300 tabular-nums shrink-0">
+                              {formatMoney(loan.buyFee ?? 0)}
+                            </span>
+                          </div>
+                        );
+                      })}
+                      {pendingBonuses.slice(0, 8).map((bonus) => (
+                        <div
+                          key={bonus.id}
+                          className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-semibold text-white truncate">
+                              {bonus.playerName}
+                            </div>
+                            <div className="text-[11px] text-slate-400 truncate">
+                              {bonus.description}
+                            </div>
+                          </div>
+                          <span className="font-mono font-bold text-sky-300 tabular-nums shrink-0">
+                            {formatMoney(bonus.amount)}
+                          </span>
+                        </div>
+                      ))}
+                      {activeSellOns.map((so) => (
+                        <div
+                          key={so.id}
+                          className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-semibold text-white truncate">
+                              {so.playerName}
+                            </div>
+                            <div className="text-[11px] text-slate-400 truncate">
+                              Percentual de futura venda para {clubs?.[so.beneficiaryClubId]?.name || so.beneficiaryClubName}
+                            </div>
+                          </div>
+                          <span className="font-mono font-bold text-amber-300 tabular-nums shrink-0">
+                            {so.percentage}%
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <p className="text-xs text-slate-400">
+                Nenhum compromisso futuro de parcelamento, bônus condicional, empréstimo com compra ou revenda em aberto no momento.
+              </p>
+            )}
+          </div>
+        );
+      })()}
+
       {/* Ledger Table */}
       <div className="bg-[#121A22] border border-white/10 rounded-xl overflow-hidden">
         <div className="px-5 py-3.5 border-b border-white/10">
@@ -368,7 +561,14 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                     className={`py-2 px-3 font-medium ${
                       r.category === 'Compensação de Formação'
                         ? 'text-emerald-300'
-                        : 'text-slate-300'
+                        : r.category === 'Luvas & Comissões'
+                          ? 'text-amber-300'
+                          : r.category === 'Taxa de Empréstimo'
+                            ? 'text-sky-300'
+                          : r.category === 'Parcelas de Transferência' ||
+                              r.category === 'Bônus Contratuais'
+                            ? 'text-sky-300'
+                            : 'text-slate-300'
                     }`}
                   >
                     {r.category}

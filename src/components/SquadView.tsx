@@ -5,6 +5,7 @@ import {
   formatTenScale,
   getTopAttributeHighlights,
 } from '../engine/playerIdentityEngine';
+import { LOAN_TYPE_LABELS } from '../engine/loanEngine';
 import { formatMoney } from '../utils/format';
 import { MessageSquare, Search, Users } from 'lucide-react';
 
@@ -181,6 +182,19 @@ export const SquadView: React.FC<SquadViewProps> = ({
                                 · Emprestado
                               </span>
                             )}
+                            {p.contract?.promiseTracker.transferRequested ? (
+                              <span className="text-[11px] font-semibold text-rose-400 shrink-0">
+                                · Pediu saída
+                              </span>
+                            ) : p.contract?.promiseTracker.status === 'descumprida' ? (
+                              <span className="text-[11px] font-semibold text-amber-400 shrink-0">
+                                · Promessa quebrada
+                              </span>
+                            ) : p.contract?.promiseTracker.status === 'em_risco' ? (
+                              <span className="text-[11px] font-semibold text-amber-300 shrink-0">
+                                · Função em risco
+                              </span>
+                            ) : null}
                           </div>
                           <div className="text-[11px] text-slate-400 truncate mt-0.5">
                             <span
@@ -266,9 +280,28 @@ export const SquadView: React.FC<SquadViewProps> = ({
                               <span>{p.name}</span>
                               {isLoanedIn && (
                                 <span className="text-[11px] font-medium text-sky-300">
-                                  · Emprestado ({p.activeLoan?.originClubName})
+                                  · Emprestado ({p.activeLoan?.originClubName}
+                                  {p.activeLoan?.type === 'opcao_compra'
+                                    ? ` · Opção ${formatMoney(p.activeLoan.buyFee ?? 0)}`
+                                    : p.activeLoan?.type === 'obrigacao_compra'
+                                      ? ` · Obrigação ${formatMoney(p.activeLoan.buyFee ?? 0)}`
+                                      : ''}
+                                  )
                                 </span>
                               )}
+                              {p.contract?.promiseTracker.transferRequested ? (
+                                <span className="text-[11px] font-semibold text-rose-400">
+                                  · Pediu saída
+                                </span>
+                              ) : p.contract?.promiseTracker.status === 'descumprida' ? (
+                                <span className="text-[11px] font-semibold text-amber-400">
+                                  · Promessa quebrada
+                                </span>
+                              ) : p.contract?.promiseTracker.status === 'em_risco' ? (
+                                <span className="text-[11px] font-semibold text-amber-300">
+                                  · Função em risco
+                                </span>
+                              ) : null}
                             </div>
                             <div className="text-[11px] text-slate-400">
                               {p.nationality} · {p.specialTraits?.[0] || p.trait}
@@ -361,7 +394,9 @@ export const SquadView: React.FC<SquadViewProps> = ({
                       </span>
                     </div>
                     <div className="text-[11px] text-slate-400">
-                      Cedido ao <span className="text-sky-300 font-semibold">{loan?.loanClubName || 'Clube'}</span> · Retorna fim da T{loan?.endSeason ?? season}
+                      Cedido ao <span className="text-sky-300 font-semibold">{loan?.loanClubName || 'Clube'}</span> ·{' '}
+                      {LOAN_TYPE_LABELS[loan?.type || 'simples']}
+                      {(loan?.buyFee ?? 0) > 0 ? ` (${formatMoney(loan!.buyFee!)})` : ''} · Fim T{loan?.endSeason ?? season}
                     </div>
                   </button>
                   <div className="font-mono tabular-nums text-right">
@@ -369,7 +404,9 @@ export const SquadView: React.FC<SquadViewProps> = ({
                       {Math.round((loan?.wageSharePct ?? 0.65) * 100)}% do salário coberto
                     </div>
                     <div className="text-[11px] text-slate-400">
-                      Jogos na T{season}: {lp.seasonStats.matches}
+                      No empréstimo: {loan?.matchesPlayed ?? lp.seasonStats.matches}J ·{' '}
+                      {loan?.goalsDuringLoan ?? lp.seasonStats.goals}G ·{' '}
+                      {loan?.assistsDuringLoan ?? lp.seasonStats.assists}A
                     </div>
                   </div>
                 </div>

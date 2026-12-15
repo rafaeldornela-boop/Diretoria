@@ -24,14 +24,18 @@ import {
   CaptureOfferTier,
   ClubFacilities,
   ClubStaffCoach,
+  ClubTransferOffer,
   ConversationCategory,
   CustomClubOptions,
   GameScreen,
   GameState,
+  LoanOfferTerms,
+  PersonalContractOffer,
   Player,
   PlayingProfile,
   Position,
   Scout,
+  ScoutingMissionCriteria,
   ScoutingRegion,
   TacticsConfig,
   TownProjects,
@@ -47,11 +51,11 @@ import {
   advanceRoundAndSimulateOthers,
   computeSeasonAwards,
   createNewGameState,
-  executeTransfer,
   requestScoutReportForPlayer,
   sellUserPlayer,
   simulateMatchInstant,
   sortLeagueStandings,
+  deepenMissionCandidateObservation,
   startNextSeason,
   toggleObservePlayer,
 } from './engine/seasonEngine';
@@ -71,13 +75,17 @@ import {
   executePresidentConversation,
 } from './engine/presidentConversationEngine';
 import {
-  createEcosystemNewsArticle,
   createInitialNewsFeed,
-  prependNewsArticles,
   publishBoardStatement,
 } from './engine/newsEngine';
 import { migrateGameStateIdentity } from './engine/playerIdentityEngine';
-import { deepenExistingScoutReport } from './engine/scoutingEngine';
+import {
+  cancelScoutingMission,
+  createScoutingMission,
+  deepenExistingScoutReport,
+  migrateScoutingState,
+  updateScoutingMission,
+} from './engine/scoutingEngine';
 import { isSeniorSquadPlayer } from './engine/worldPopulationEngine';
 import {
   computeClubYouthWeeklyCost,
@@ -110,9 +118,21 @@ import {
   startYouthSpecialProgram,
 } from './engine/youthDevelopmentEngine';
 import {
-  loanPlayerToClub,
   migrateFootballEcosystemState,
 } from './engine/footballEcosystemEngine';
+import {
+  cancelActiveNegotiation,
+  migrateNegotiationState,
+  openOrResumeNegotiation,
+  submitClubOffer,
+  submitPersonalOffer,
+} from './engine/negotiationEngine';
+import {
+  declineLoanBuyOption,
+  executeLoanAgreement,
+  exerciseLoanBuyOption,
+  migrateLoanSystemState,
+} from './engine/loanEngine';
 import { formatMoney } from './utils/format';
 import { TitleScreen } from './components/TitleScreen';
 import { ClubCrest } from './components/ClubCrest';
@@ -164,10 +184,16 @@ function migrateParsedSave(parsed: GameState | null | undefined): GameState | nu
       if (!Array.isArray(parsed.newsFeed) || parsed.newsFeed.length === 0) {
         parsed.newsFeed = createInitialNewsFeed(parsed);
       }
-      return migrateFootballEcosystemState(
-        migrateYouthDevelopmentState(
-          migrateCaptureNetworkState(
-            migrateYouthAcademyState(migrateGameStateIdentity(parsed)),
+      return migrateLoanSystemState(
+        migrateNegotiationState(
+          migrateScoutingState(
+            migrateFootballEcosystemState(
+              migrateYouthDevelopmentState(
+                migrateCaptureNetworkState(
+                  migrateYouthAcademyState(migrateGameStateIdentity(parsed)),
+                ),
+              ),
+            ),
           ),
         ),
       );
@@ -634,53 +660,99 @@ export default function App() {
   };
 
   // Transfers, Loans, Scouting & Finance Handlers
-  const handleCompleteTransfer = (
-    playerId: string,
-    fee: number,
-    wage: number,
-    years: number,
-  ) => {
-    const pName = gameState.players[playerId]?.name;
-    setGameState((prev) => executeTransfer(prev, playerId, fee, wage, years));
-    showToast(`${pName || 'Jogador'} contratado!`);
+  const handleOpenNegotiation = (player: Player) => {
+    const res = openOrResumeNegotiation(latestGameStateRef.current, player.id);
+    if (!res.session) {
+      showToast(res.error || 'Negociação indisponível para este atleta no momento.');
+      return;
+    }
+    setGameState(res.state);
+    latestGameStateRef.current = res.state;
+    setNegotiationTarget({
+      player: res.state.players[player.id] || player,
+      mode: 'transfer',
+      direction: 'in',
+    });
+  };
+
+  const handleSubmitClubOffer = (playerId: string, offer: ClubTransferOffer) => {
+    const res = submitClubOffer(latestGameStateRef.current, playerId, offer);
+    setGameState(res.state);
+    latestGameStateRef.current = res.state;
+    if (res.error) {
+      showToast(res.error);
+    } else if (res.accepted) {
+      showToast('Acordo entre clubes fechado! Negocie agora com jogador e agente.');
+    } else if (res.session?.stage === 'encerrada') {
+      showToast('O clube vendedor encerrou as conversas.');
+    }
+    return { accepted: res.accepted, session: res.session, error: res.error };
+  };
+
+  const handleSubmitPersonalOffer = (playerId: string, offer: PersonalContractOffer) => {
+    const pName = latestGameStateRef.current.players[playerId]?.name || 'Jogador';
+    const res = submitPersonalOffer(latestGameStateRef.current, playerId, offer);
+    setGameState(res.state);
+    latestGameStateRef.current = res.state;
+    if (res.error) {
+      showToast(res.error);
+    } else if (res.accepted) {
+      showToast(`${pName} contratado com sucesso!`);
+    } else if (res.session?.stage === 'encerrada') {
+      showToast(`As conversas com ${pName} foram encerradas.`);
+    }
+    return { accepted: res.accepted, session: res.session, error: res.error };
+  };
+
+  const handleCancelNegotiation = (playerId: string) => {
+    setGameState((prev) => {
+      const next = cancelActiveNegotiation(prev, playerId);
+      latestGameStateRef.current = next;
+      return next;
+    });
+    setNegotiationTarget((curr) => (curr?.player.id === playerId ? null : curr));
+    showToast('Negociação encerrada.');
   };
 
   const handleCompleteLoan = (
     playerId: string,
     targetClubId: string,
-    durationSeasons: 1 | 2,
-    wageSharePct: number,
+    terms: LoanOfferTerms,
   ) => {
-    const endSeason = gameState.season + durationSeasons - 1;
-    const res = loanPlayerToClub({
-      state: gameState,
+    const res = executeLoanAgreement({
+      state: latestGameStateRef.current,
       playerId,
       targetClubId,
-      endSeason,
-      wageSharePct,
+      terms,
     });
     if (!res.ok) {
       showToast(res.message);
       return;
     }
-    const loanedPlayer = res.state.players[playerId];
-    const originName = loanedPlayer.activeLoan?.originClubName || 'Clube';
-    const destName = loanedPlayer.activeLoan?.loanClubName || 'Clube';
-    const article = createEcosystemNewsArticle({
-      id: `news_loan_s${gameState.season}_r${gameState.currentRound}_${playerId}`,
-      season: gameState.season,
-      round: gameState.currentRound,
-      category: 'mercado',
-      outlet: 'Portal Mercado FC',
-      headline: `Empréstimo fechado: ${loanedPlayer.name} defenderá o ${destName}`,
-      summary: `O ${originName} cedeu ${loanedPlayer.name} (${loanedPlayer.position}) ao ${destName} até o fim da Temporada ${endSeason}, com ${Math.round(wageSharePct * 100)}% do salário coberto pelo destino.`,
-      relatedClubId: gameState.userClubId,
-      relatedPlayerId: playerId,
-    });
-    setGameState({
-      ...res.state,
-      newsFeed: prependNewsArticles(res.state.newsFeed, [article]),
-    });
+    setGameState(res.state);
+    latestGameStateRef.current = res.state;
+    showToast(res.message);
+  };
+
+  const handleExerciseLoanOption = (playerId: string) => {
+    const res = exerciseLoanBuyOption(latestGameStateRef.current, playerId);
+    if (!res.ok) {
+      showToast(res.message);
+      return;
+    }
+    setGameState(res.state);
+    latestGameStateRef.current = res.state;
+    showToast(res.message);
+  };
+
+  const handleDeclineLoanOption = (playerId: string) => {
+    const res = declineLoanBuyOption(latestGameStateRef.current, playerId);
+    if (!res.ok) {
+      showToast(res.message);
+      return;
+    }
+    setGameState(res.state);
+    latestGameStateRef.current = res.state;
     showToast(res.message);
   };
 
@@ -762,6 +834,43 @@ export default function App() {
   const handleToggleObservePlayer = (playerId: string) => {
     const res = toggleObservePlayer(gameState, playerId);
     setGameState(res.state);
+    showToast(res.message);
+  };
+
+  const handleCreateMission = (params: {
+    scoutId: string;
+    criteria: ScoutingMissionCriteria;
+    objective?: string;
+  }): boolean => {
+    const res = createScoutingMission(gameState, params);
+    if (res.ok) setGameState(res.state);
+    showToast(res.message);
+    return res.ok;
+  };
+
+  const handleUpdateMission = (
+    missionId: string,
+    patch: {
+      scoutId?: string;
+      criteria?: ScoutingMissionCriteria;
+      objective?: string;
+    },
+  ): boolean => {
+    const res = updateScoutingMission(gameState, missionId, patch);
+    if (res.ok) setGameState(res.state);
+    showToast(res.message);
+    return res.ok;
+  };
+
+  const handleCancelMission = (missionId: string) => {
+    const res = cancelScoutingMission(gameState, missionId);
+    if (res.ok) setGameState(res.state);
+    showToast(res.message);
+  };
+
+  const handleDeepenCandidateObservation = (playerId: string, missionId: string) => {
+    const res = deepenMissionCandidateObservation(gameState, playerId, missionId);
+    if (res.ok) setGameState(res.state);
     showToast(res.message);
   };
 
@@ -1403,11 +1512,12 @@ export default function App() {
                 players={gameState.players}
                 userClub={userClub}
                 onInspectPlayer={setInspectedPlayer}
-                onNegotiatePlayer={(p) =>
-                  setNegotiationTarget({ player: p, mode: 'transfer', direction: 'in' })
-                }
+                onNegotiatePlayer={handleOpenNegotiation}
+                onCancelNegotiation={handleCancelNegotiation}
                 onToggleObservePlayer={handleToggleObservePlayer}
                 onRequestScoutReport={handleRequestScoutReport}
+                onExerciseLoanOption={handleExerciseLoanOption}
+                onDeclineLoanOption={handleDeclineLoanOption}
               />
             )}
 
@@ -1421,13 +1531,15 @@ export default function App() {
                 userClub={userClub}
                 onHireScout={handleHireScout}
                 onAssignScout={handleAssignScout}
+                onCreateMission={handleCreateMission}
+                onUpdateMission={handleUpdateMission}
+                onCancelMission={handleCancelMission}
+                onDeepenCandidateObservation={handleDeepenCandidateObservation}
                 onDeepenReport={handleDeepenReport}
                 onToggleShortlist={handleToggleShortlist}
                 onToggleObservePlayer={handleToggleObservePlayer}
                 onInspectPlayer={setInspectedPlayer}
-                onNegotiatePlayer={(p) =>
-                  setNegotiationTarget({ player: p, mode: 'transfer', direction: 'in' })
-                }
+                onNegotiatePlayer={handleOpenNegotiation}
               />
             )}
 
@@ -1436,9 +1548,11 @@ export default function App() {
                 club={userClub}
                 squad={userSquad}
                 players={gameState.players}
+                clubs={gameState.clubs}
                 scouts={gameState.scouts}
                 records={gameState.finances}
                 ecosystem={gameState.ecosystem}
+                negotiations={gameState.negotiations}
                 youthWeeklyCost={youthWeeklyCost}
                 onReallocateBudget={handleReallocateBudget}
                 onUpgradeFacility={handleUpgradeFacility}
@@ -1476,12 +1590,12 @@ export default function App() {
             }
             isUserPlayer={currentPlayer.clubId === userClub.id}
             onClose={() => setInspectedPlayer(null)}
-            onOpenTransferModal={(p) =>
-              setNegotiationTarget({ player: p, mode: 'transfer', direction: 'in' })
-            }
+            onOpenTransferModal={handleOpenNegotiation}
             onOpenLoanModal={(p, direction) =>
               setNegotiationTarget({ player: p, mode: 'loan', direction })
             }
+            onExerciseLoanOption={handleExerciseLoanOption}
+            onDeclineLoanOption={handleDeclineLoanOption}
             onToggleTransferList={handleToggleTransferList}
             onSellPlayer={handleSellPlayer}
             onTalkToPlayer={(p) => handleOpenConversation('players', p.id)}
@@ -1519,7 +1633,9 @@ export default function App() {
             initialMode={negotiationTarget.mode}
             loanDirection={negotiationTarget.direction}
             onClose={() => setNegotiationTarget(null)}
-            onCompleteTransfer={handleCompleteTransfer}
+            onSubmitClubOffer={handleSubmitClubOffer}
+            onSubmitPersonalOffer={handleSubmitPersonalOffer}
+            onCancelNegotiation={handleCancelNegotiation}
             onCompleteLoan={handleCompleteLoan}
           />
         );

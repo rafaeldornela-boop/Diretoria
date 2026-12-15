@@ -4,10 +4,12 @@ import {
   GameState,
   Player,
   Scout,
+  ScoutingMissionCriteria,
   ScoutingRegion,
   ScoutReport,
 } from '../types/game';
 import { formatMoney } from '../utils/format';
+import { formatAttributeRange } from '../engine/playerIdentityEngine';
 import {
   evaluatePlayerBySportingDirector,
   getPlayerVisibilityAssessment,
@@ -15,6 +17,7 @@ import {
   MAX_SIMULTANEOUS_OBSERVATIONS,
 } from '../engine/scoutingEngine';
 import { isUnattachedYouth } from '../engine/worldPopulationEngine';
+import { ScoutingMissionsPanel } from './ScoutingMissionsPanel';
 import {
   Binoculars,
   Bookmark,
@@ -23,6 +26,7 @@ import {
   Eye,
   Search,
   ShieldAlert,
+  Target,
   UserCheck,
   UserPlus,
 } from 'lucide-react';
@@ -40,6 +44,21 @@ interface ScoutingViewProps {
     region: ScoutingRegion,
     focus: Scout['missionFocus'],
   ) => void;
+  onCreateMission: (params: {
+    scoutId: string;
+    criteria: ScoutingMissionCriteria;
+    objective?: string;
+  }) => boolean;
+  onUpdateMission: (
+    missionId: string,
+    patch: {
+      scoutId?: string;
+      criteria?: ScoutingMissionCriteria;
+      objective?: string;
+    },
+  ) => boolean;
+  onCancelMission: (missionId: string) => void;
+  onDeepenCandidateObservation: (playerId: string, missionId: string) => void;
   onDeepenReport: (reportId: string) => void;
   onToggleShortlist: (reportId: string) => void;
   onToggleObservePlayer: (playerId: string) => void;
@@ -47,7 +66,7 @@ interface ScoutingViewProps {
   onNegotiatePlayer: (player: Player) => void;
 }
 
-type ScoutingSubTab = 'scouts' | 'observer' | 'director';
+type ScoutingSubTab = 'missions' | 'scouts' | 'observer' | 'director';
 
 const REGIONS: Array<{ name: ScoutingRegion; profile: string }> = [
   { name: 'América do Sul', profile: 'Alta densidade de pontas dribladores, armadores e atacantes móveis.' },
@@ -67,15 +86,25 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
   userClub,
   onHireScout,
   onAssignScout,
+  onCreateMission,
+  onUpdateMission,
+  onCancelMission,
+  onDeepenCandidateObservation,
   onDeepenReport,
   onToggleShortlist,
   onToggleObservePlayer,
   onInspectPlayer,
   onNegotiatePlayer,
 }) => {
-  const [subTab, setSubTab] = useState<ScoutingSubTab>('scouts');
+  const [subTab, setSubTab] = useState<ScoutingSubTab>('missions');
   const [regionFilter, setRegionFilter] = useState<'ALL' | ScoutingRegion>('ALL');
   const [onlyShortlist, setOnlyShortlist] = useState(false);
+
+  const activeMissions = (state.scoutingMissions ?? []).filter((m) => m.status === 'ativa');
+  const activeMissionByScout = useMemo(
+    () => new Map(activeMissions.map((m) => [m.scoutId, m])),
+    [activeMissions],
+  );
 
   const visibleReports = reports.filter((r) => {
     const p = players[r.playerId];
@@ -130,10 +159,27 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           {(
             [
-              { id: 'scouts', label: `Olheiros (${visibleReports.length})`, icon: Binoculars },
-              { id: 'observer', label: `Observador (${observedIds.length}/${MAX_SIMULTANEOUS_OBSERVATIONS})`, icon: UserCheck },
+              {
+                id: 'missions',
+                label: `Missões de Observação (${activeMissions.length})`,
+                icon: Target,
+              },
+              {
+                id: 'observer',
+                label: `Observador Individual (${observedIds.length}/${MAX_SIMULTANEOUS_OBSERVATIONS})`,
+                icon: UserCheck,
+              },
+              {
+                id: 'scouts',
+                label: `Olheiros & Relatórios (${visibleReports.length})`,
+                icon: Binoculars,
+              },
               { id: 'director', label: `Diretor de Futebol`, icon: Briefcase },
-            ] as Array<{ id: ScoutingSubTab; label: string; icon: React.ComponentType<{ className?: string }> }>
+            ] as Array<{
+              id: ScoutingSubTab;
+              label: string;
+              icon: React.ComponentType<{ className?: string }>;
+            }>
           ).map((t) => {
             const Icon = t.icon;
             return (
@@ -154,6 +200,23 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
           })}
         </div>
       </div>
+
+      {/* TAB 0: MISSÕES DE OBSERVAÇÃO (BUSCA GERAL POR CRITÉRIOS) */}
+      {subTab === 'missions' && (
+        <ScoutingMissionsPanel
+          state={state}
+          scouts={scouts}
+          players={players}
+          clubs={clubs}
+          observedIds={observedIds}
+          onCreateMission={onCreateMission}
+          onUpdateMission={onUpdateMission}
+          onCancelMission={onCancelMission}
+          onDeepenCandidateObservation={onDeepenCandidateObservation}
+          onInspectPlayer={onInspectPlayer}
+          onHireScout={onHireScout}
+        />
+      )}
 
       {/* TAB 1: OLHEIROS & RELATÓRIOS */}
       {subTab === 'scouts' && (
@@ -205,75 +268,104 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                   Equipe de Olheiros ({hiredScouts.length}/{scouts.length})
                 </h2>
 
-                {hiredScouts.map((s) => (
-                  <div
-                    key={s.id}
-                    className="bg-[#0B1117] border border-white/8 rounded-lg p-3 space-y-2.5"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="text-xs font-bold text-white">{s.name}</div>
-                        <div className="text-[11px] text-slate-400">
-                          {s.nationality} · Especialidade: {s.specialtyRegion}
+                {hiredScouts.map((s) => {
+                  const activeMission = activeMissionByScout.get(s.id);
+                  return (
+                    <div
+                      key={s.id}
+                      className="bg-[#0B1117] border border-white/8 rounded-lg p-3 space-y-2.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="text-xs font-bold text-white">{s.name}</div>
+                          <div className="text-[11px] text-slate-400">
+                            {s.nationality} · Especialidade: {s.specialtyRegion}
+                          </div>
+                        </div>
+                        <div className="text-right font-mono text-[11px] tabular-nums text-emerald-400">
+                          Téc {s.judgingAbility}/20 · Teto {s.judgingPotential}/20
                         </div>
                       </div>
-                      <div className="text-right font-mono text-[11px] tabular-nums text-emerald-400">
-                        Téc {s.judgingAbility}/20 · Teto {s.judgingPotential}/20
+
+                      {activeMission ? (
+                        <div className="bg-emerald-950/25 border border-emerald-500/30 rounded-md p-2.5 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2 text-[11px]">
+                            <span className="text-emerald-300 font-semibold">
+                              Em Missão Estruturada ({activeMission.criteria.position})
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setSubTab('missions')}
+                              className="text-sky-300 hover:text-sky-200 underline cursor-pointer"
+                            >
+                              Ver missão
+                            </button>
+                          </div>
+                          <div className="text-[11px] text-slate-300 truncate">
+                            {activeMission.objective}
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-2 gap-2">
+                          <select
+                            value={s.assignedRegion || s.specialtyRegion}
+                            onChange={(e) =>
+                              onAssignScout(
+                                s.id,
+                                e.target.value as ScoutingRegion,
+                                s.missionFocus,
+                              )
+                            }
+                            aria-label={`Região de ${s.name}`}
+                            className="bg-[#121A22] border border-white/12 rounded-md px-2 py-1.5 text-[11px] text-white"
+                          >
+                            {REGIONS.map((r) => (
+                              <option key={r.name} value={r.name}>
+                                {r.name}
+                              </option>
+                            ))}
+                          </select>
+
+                          <select
+                            value={s.missionFocus}
+                            onChange={(e) =>
+                              onAssignScout(
+                                s.id,
+                                s.assignedRegion || s.specialtyRegion,
+                                e.target.value as Scout['missionFocus'],
+                              )
+                            }
+                            aria-label={`Foco de ${s.name}`}
+                            className="bg-[#121A22] border border-white/12 rounded-md px-2 py-1.5 text-[11px] text-white"
+                          >
+                            <option value="wonderkids">Jovens Promessas</option>
+                            <option value="first_team">Titulares Imediatos</option>
+                            <option value="bargains">Oportunidades</option>
+                          </select>
+                        </div>
+                      )}
+
+                      <div>
+                        <div className="flex justify-between text-[11px] text-slate-400 mb-1">
+                          <span>
+                            {activeMission ? 'Progresso da Missão Ativa' : 'Varredura Regional'}
+                          </span>
+                          <span className="font-mono tabular-nums text-white">
+                            {activeMission ? activeMission.progress : s.missionProgress}%
+                          </span>
+                        </div>
+                        <div className="h-1.5 bg-[#121A22] rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-emerald-500 transition-all"
+                            style={{
+                              width: `${activeMission ? activeMission.progress : s.missionProgress}%`,
+                            }}
+                          />
+                        </div>
                       </div>
                     </div>
-
-                    <div className="grid grid-cols-2 gap-2">
-                      <select
-                        value={s.assignedRegion || s.specialtyRegion}
-                        onChange={(e) =>
-                          onAssignScout(
-                            s.id,
-                            e.target.value as ScoutingRegion,
-                            s.missionFocus,
-                          )
-                        }
-                        aria-label={`Região de ${s.name}`}
-                        className="bg-[#121A22] border border-white/12 rounded-md px-2 py-1.5 text-[11px] text-white"
-                      >
-                        {REGIONS.map((r) => (
-                          <option key={r.name} value={r.name}>
-                            {r.name}
-                          </option>
-                        ))}
-                      </select>
-
-                      <select
-                        value={s.missionFocus}
-                        onChange={(e) =>
-                          onAssignScout(
-                            s.id,
-                            s.assignedRegion || s.specialtyRegion,
-                            e.target.value as Scout['missionFocus'],
-                          )
-                        }
-                        aria-label={`Foco de ${s.name}`}
-                        className="bg-[#121A22] border border-white/12 rounded-md px-2 py-1.5 text-[11px] text-white"
-                      >
-                        <option value="wonderkids">Jovens Promessas</option>
-                        <option value="first_team">Titulares Imediatos</option>
-                        <option value="bargains">Oportunidades</option>
-                      </select>
-                    </div>
-
-                    <div>
-                      <div className="flex justify-between text-[11px] text-slate-400 mb-1">
-                        <span>Progresso da Missão</span>
-                        <span className="font-mono tabular-nums text-white">{s.missionProgress}%</span>
-                      </div>
-                      <div className="h-1.5 bg-[#121A22] rounded-full overflow-hidden">
-                        <div
-                          className="h-full bg-emerald-500 transition-all"
-                          style={{ width: `${s.missionProgress}%` }}
-                        />
-                      </div>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
 
               {availableScouts.length > 0 && (
@@ -543,13 +635,17 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                           {p.name} ({p.position})
                         </button>
                         <div className="text-xs text-slate-400">
-                          {obs.observedProfile} · {p.age} anos · {c ? c.name : 'Sem clube'}
+                          {obs.observedProfile ?? 'Perfil tático em identificação'} · {p.age} anos ·{' '}
+                          {c ? c.name : 'Sem clube'}
                         </div>
                       </div>
                       <div className="text-right font-mono text-xs tabular-nums">
                         <div className="text-sky-300 font-semibold">{stageText}</div>
                         <div className="text-[11px] text-slate-400">
                           {obs.roundsWatched} rodada(s) · {obs.reliability}% conf.
+                          {obs.uncertaintyTenScale !== undefined
+                            ? ` · ±${obs.uncertaintyTenScale.toFixed(1).replace('.', ',')}`
+                            : ''}
                         </div>
                       </div>
                     </div>
@@ -558,30 +654,50 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                       {obs.behavioralNotes}
                     </p>
 
+                    {obs.observedCharacteristics && obs.observedCharacteristics.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pt-1 text-[11px] font-mono tabular-nums">
+                        {obs.observedCharacteristics.slice(0, 4).map((ch) => (
+                          <span
+                            key={ch.id}
+                            className="px-2 py-0.5 rounded bg-[#0B1117] border border-white/8 text-slate-200"
+                          >
+                            {ch.label}:{' '}
+                            <strong className="text-emerald-300">
+                              {formatAttributeRange(ch.min, ch.max)}
+                            </strong>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
                     <div className="grid grid-cols-2 gap-3 pt-2 border-t border-white/8 text-[11px]">
                       <div>
                         <div className="text-slate-400 font-semibold mb-1">Pontos Fortes em Campo</div>
                         <div className="text-emerald-300 font-mono tabular-nums">
-                          {obs.fieldStrengths.join(' · ')}
+                          {obs.fieldStrengths.length > 0
+                            ? obs.fieldStrengths.join(' · ')
+                            : 'Em apuração inicial'}
                         </div>
                       </div>
                       <div>
                         <div className="text-slate-400 font-semibold mb-1">Limitações Observadas</div>
                         <div className="text-amber-300 font-mono tabular-nums">
-                          {obs.fieldLimitations.join(' · ')}
+                          {obs.fieldLimitations.length > 0
+                            ? obs.fieldLimitations.join(' · ')
+                            : 'Em apuração inicial'}
                         </div>
                       </div>
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/8 text-xs">
                       <div className="text-slate-400">
-                        {obs.discoveredPersonality ? (
+                        {obs.stage === 'completo' && obs.discoveredPersonality ? (
                           <span>
                             Perfil: <strong className="text-white">{obs.discoveredPersonality}</strong>
                             {obs.discoveredAmbition ? ` · ${obs.discoveredAmbition}` : ''}
                           </span>
                         ) : (
-                          'Personalidade em apuração — avance rodadas'
+                          'Personalidade, ambição e traços especiais seguem ocultos até o dossiê completo'
                         )}
                       </div>
                       <div className="flex items-center gap-2">
@@ -676,6 +792,7 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                 </div>
               ) : (
                 directorEvaluatedTargets.map(({ player: p, assessment: d, report }) => {
+                  const vis = getPlayerVisibilityAssessment(state, p);
                   const verdictColor =
                     d.verdict === 'Recomenda Forte'
                       ? 'text-emerald-400'
@@ -697,7 +814,7 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                             {p.name} ({p.position})
                           </button>
                           <div className="text-[11px] text-slate-400">
-                            {p.playingProfile} · {p.age} anos · {d.squadNeedLevel} · {d.tacticalFitLabel} ({d.tacticalFitScore}%)
+                            {vis.observedProfile ?? 'Perfil em apuração'} · {p.age} anos · {d.squadNeedLevel} · {d.tacticalFitLabel} ({d.tacticalFitScore}%)
                           </div>
                         </div>
 

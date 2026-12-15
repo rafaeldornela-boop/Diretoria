@@ -52,6 +52,11 @@ import {
   CAREER_TRAJECTORY_LABELS,
   ORIGIN_TIER_LABELS,
 } from '../engine/footballEcosystemEngine';
+import { PROMISED_ROLE_META } from '../engine/negotiationEngine';
+import {
+  describeLoanObligationProgress,
+  LOAN_TYPE_LABELS,
+} from '../engine/loanEngine';
 
 interface PlayerDetailModalProps {
   state?: GameState;
@@ -61,6 +66,8 @@ interface PlayerDetailModalProps {
   onClose: () => void;
   onOpenTransferModal?: (player: Player) => void;
   onOpenLoanModal?: (player: Player, direction: 'in' | 'out') => void;
+  onExerciseLoanOption?: (playerId: string) => void;
+  onDeclineLoanOption?: (playerId: string) => void;
   onToggleTransferList?: (playerId: string) => void;
   onSellPlayer?: (playerId: string) => void;
   onTalkToPlayer?: (player: Player) => void;
@@ -118,6 +125,8 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
   onClose,
   onOpenTransferModal,
   onOpenLoanModal,
+  onExerciseLoanOption,
+  onDeclineLoanOption,
   onToggleTransferList,
   onSellPlayer,
   onTalkToPlayer,
@@ -261,7 +270,7 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                   : userCaptureReport
                     ? `Perfil observado: ${userCaptureReport.observedProfile}`
                     : externalVis?.observedProfile
-                      ? `Perfil: ${player.playingProfile} · ${externalVis.knownPersonality || 'Em observação'}`
+                      ? `Perfil estimado: ${externalVis.observedProfile} · ${externalVis.knownPersonality || 'Personalidade em apuração'}`
                       : 'Perfil de jogo aguardando relatório de observação'}
               </div>
             </div>
@@ -343,6 +352,207 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
               </div>
             </div>
           </div>
+
+          {/* Signed Contract Terms & Role Promise (Etapa 2) */}
+          {isUserPlayer && !isYouth && player.contract && (() => {
+            const c = player.contract;
+            const tracker = c.promiseTracker;
+            const roleMeta = PROMISED_ROLE_META[c.promisedRole];
+            const statusMeta =
+              tracker.status === 'cumprida'
+                ? { label: 'Promessa Cumprida', cls: 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300' }
+                : tracker.status === 'em_risco'
+                  ? { label: 'Promessa em Risco', cls: 'bg-amber-950/60 border-amber-500/40 text-amber-300' }
+                  : tracker.status === 'descumprida'
+                    ? { label: 'Promessa Descumprida', cls: 'bg-rose-950/60 border-rose-500/40 text-rose-300' }
+                    : { label: 'Em Avaliação', cls: 'bg-sky-950/50 border-sky-500/35 text-sky-300' };
+
+            return (
+              <div className="bg-[#0B1117] border border-white/10 rounded-lg p-4 space-y-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                      Contrato & Função Prometida
+                    </div>
+                    <div className="text-sm font-bold text-white mt-0.5">
+                      {roleMeta.label}{' '}
+                      <span className="text-xs font-normal text-slate-400">
+                        · {c.squadImportance}
+                      </span>
+                    </div>
+                  </div>
+                  <span
+                    className={`px-2.5 py-1 rounded-md border text-[11px] font-semibold ${statusMeta.cls}`}
+                  >
+                    {statusMeta.label}
+                  </span>
+                </div>
+
+                {tracker.transferRequested && (
+                  <div className="rounded-md border border-rose-500/40 bg-rose-950/35 px-3 py-2 text-[11px] text-rose-200 flex items-center gap-2">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      Atleta solicitou transferência por quebra da promessa de espaço no elenco.
+                    </span>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 font-mono tabular-nums text-[11px]">
+                  <div className="bg-[#121A22] border border-white/8 rounded-md px-2.5 py-2">
+                    <div className="text-[10px] text-slate-400 font-sans">Titularidade (Elegível)</div>
+                    <div className="font-bold text-white mt-0.5">
+                      {tracker.matchesStarted} / {tracker.eligibleTeamMatches} jogos
+                    </div>
+                  </div>
+                  <div className="bg-[#121A22] border border-white/8 rounded-md px-2.5 py-2">
+                    <div className="text-[10px] text-slate-400 font-sans">Luvas na Assinatura</div>
+                    <div className="font-bold text-amber-300 mt-0.5">
+                      {c.signingBonus > 0 ? formatMoney(c.signingBonus) : 'Sem luvas'}
+                    </div>
+                  </div>
+                  <div className="bg-[#121A22] border border-white/8 rounded-md px-2.5 py-2">
+                    <div className="text-[10px] text-slate-400 font-sans">Cláusulas</div>
+                    <div className="font-bold text-slate-200 mt-0.5 font-sans truncate">
+                      {c.releaseClause > 0
+                        ? `Multa ${formatMoney(c.releaseClause)}`
+                        : c.promotionWageRisePct > 0
+                          ? `Acesso +${c.promotionWageRisePct}%`
+                          : 'Contrato padrão'}
+                    </div>
+                  </div>
+                </div>
+
+                {tracker.note && (
+                  <div className="text-[11px] text-slate-300">{tracker.note}</div>
+                )}
+              </div>
+            );
+          })()}
+
+          {/* Active Loan Contract Details (Etapa 3) */}
+          {player.activeLoan && (() => {
+            const loan = player.activeLoan;
+            const loanType = loan.type || 'simples';
+            const isUserBorrowing = Boolean(state && loan.loanClubId === state.userClubId);
+            const canDecideOption =
+              isUserBorrowing &&
+              loanType === 'opcao_compra' &&
+              (loan.optionDecision ?? 'pendente') === 'pendente' &&
+              state &&
+              (state.season < (loan.optionDeadlineSeason ?? loan.endSeason) ||
+                (state.season === (loan.optionDeadlineSeason ?? loan.endSeason) &&
+                  state.currentRound <= (loan.optionDeadlineRound ?? state.totalRounds)));
+            const obProgress =
+              loanType === 'obrigacao_compra' ? describeLoanObligationProgress(loan) : null;
+
+            return (
+              <div className="bg-[#0B1117] border border-sky-500/35 rounded-lg p-4 space-y-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[10px] uppercase tracking-wider text-sky-400">
+                      Contrato de Empréstimo Ativo
+                    </div>
+                    <div className="text-sm font-bold text-white mt-0.5">
+                      {LOAN_TYPE_LABELS[loanType]} · {loan.originClubName} → {loan.loanClubName}
+                    </div>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-md border bg-sky-950/60 border-sky-500/40 text-sky-200 text-[11px] font-semibold font-mono tabular-nums">
+                    Fim: Temp. {loan.endSeason}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 font-mono tabular-nums text-[11px]">
+                  <div className="bg-[#121A22] border border-white/8 rounded-md px-2.5 py-2">
+                    <div className="text-[10px] text-slate-400 font-sans">Divisão Salarial</div>
+                    <div className="font-bold text-white mt-0.5">
+                      {Math.round(loan.wageSharePct * 100)}% destino /{' '}
+                      {Math.round((1 - loan.wageSharePct) * 100)}% origem
+                    </div>
+                  </div>
+                  <div className="bg-[#121A22] border border-white/8 rounded-md px-2.5 py-2">
+                    <div className="text-[10px] text-slate-400 font-sans">Desempenho no Empréstimo</div>
+                    <div className="font-bold text-emerald-300 mt-0.5">
+                      {loan.matchesPlayed ?? 0}J · {loan.goalsDuringLoan ?? 0}G ·{' '}
+                      {loan.assistsDuringLoan ?? 0}A
+                    </div>
+                  </div>
+                  <div className="bg-[#121A22] border border-white/8 rounded-md px-2.5 py-2">
+                    <div className="text-[10px] text-slate-400 font-sans">
+                      {loanType === 'simples'
+                        ? 'Taxa de Empréstimo'
+                        : loanType === 'opcao_compra'
+                          ? 'Opção de Compra'
+                          : 'Obrigação de Compra'}
+                    </div>
+                    <div className="font-bold text-amber-300 mt-0.5">
+                      {loanType === 'simples'
+                        ? (loan.loanFee ?? 0) > 0
+                          ? formatMoney(loan.loanFee!)
+                          : 'Sem taxa'
+                        : `${formatMoney(loan.buyFee ?? 0)}${(loan.buyInstallmentSeasons ?? 1) > 1 ? ` (${loan.buyInstallmentSeasons}x)` : ''}`}
+                    </div>
+                  </div>
+                </div>
+
+                {loanType === 'opcao_compra' && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-300 bg-[#121A22] border border-white/8 rounded-md px-3 py-2">
+                    <span>
+                      Prazo limite: Rodada {loan.optionDeadlineRound ?? state?.totalRounds ?? 32} (Temp.{' '}
+                      {loan.optionDeadlineSeason ?? loan.endSeason})
+                      {(loan.sellOnPct ?? 0) > 0 ? ` · ${loan.sellOnPct}% futura venda` : ''}
+                    </span>
+                    <span className="font-semibold text-amber-300">
+                      {loan.optionDecision === 'recusada'
+                        ? 'Opção recusada'
+                        : loan.optionDecision === 'expirada'
+                          ? 'Prazo expirado'
+                          : 'Decisão pendente'}
+                    </span>
+                  </div>
+                )}
+
+                {obProgress && (
+                  <div className="space-y-1.5 bg-[#121A22] border border-amber-500/25 rounded-md px-3 py-2">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-amber-200 font-semibold">{obProgress.label}</span>
+                      {(loan.sellOnPct ?? 0) > 0 && (
+                        <span className="text-slate-400 font-mono">{loan.sellOnPct}% revenda</span>
+                      )}
+                    </div>
+                    <div className="h-1.5 bg-[#0B1117] rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-amber-400"
+                        style={{ width: `${obProgress.progressPct}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {canDecideOption && (onExerciseLoanOption || onDeclineLoanOption) && (
+                  <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                    {onDeclineLoanOption && (
+                      <button
+                        type="button"
+                        onClick={() => onDeclineLoanOption(player.id)}
+                        className="px-3 py-1.5 rounded-md bg-[#19232E] hover:bg-red-950/60 border border-white/10 text-slate-200 hover:text-red-200 text-xs font-semibold cursor-pointer"
+                      >
+                        Recusar Opção
+                      </button>
+                    )}
+                    {onExerciseLoanOption && (
+                      <button
+                        type="button"
+                        onClick={() => onExerciseLoanOption(player.id)}
+                        className="px-3.5 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        Exercer Opção de Compra ({formatMoney(loan.buyFee ?? 0)})
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Formation Origin Metadata (Etapa 3) */}
           {(player.youthOriginSource || player.originCity || player.originClubOrProject) && (
@@ -945,6 +1155,58 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                           </div>
                         </div>
                       ))}
+                  </div>
+                </div>
+              )}
+
+              {player.loanHistory && player.loanHistory.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-xs font-semibold text-slate-300">
+                    Histórico de Empréstimos
+                  </div>
+                  <div className="divide-y divide-white/8 border border-white/8 rounded-lg bg-[#121A22]">
+                    {player.loanHistory.slice(0, 6).map((lh) => (
+                      <div
+                        key={lh.id}
+                        className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                      >
+                        <div>
+                          <span className="font-mono text-slate-400">
+                            T{lh.startSeason}
+                            {lh.endSeason !== lh.startSeason ? `–T${lh.endSeason}` : ''}
+                          </span>{' '}
+                          ·{' '}
+                          <span className="font-semibold text-white">
+                            {lh.originClubName} → {lh.loanClubName}
+                          </span>{' '}
+                          <span className="text-sky-300">({LOAN_TYPE_LABELS[lh.type]})</span>
+                          <div className="text-[10px] text-slate-400 mt-0.5">
+                            {lh.matchesPlayed}J · {lh.goals}G · {lh.assists}A ·{' '}
+                            {Math.round(lh.wageSharePct * 100)}% sal. destino
+                          </div>
+                        </div>
+                        <div className="text-right font-mono tabular-nums">
+                          <div
+                            className={
+                              lh.outcome === 'retornou'
+                                ? 'text-slate-300 font-sans'
+                                : 'text-emerald-400 font-semibold font-sans'
+                            }
+                          >
+                            {lh.outcome === 'comprado_opcao'
+                              ? 'Comprado via opção'
+                              : lh.outcome === 'comprado_obrigacao'
+                                ? 'Comprado via obrigação'
+                                : 'Retornou à origem'}
+                          </div>
+                          {lh.finalFeePaid > 0 && (
+                            <div className="text-[10px] text-amber-300">
+                              {formatMoney(lh.finalFeePaid)}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 </div>
               )}

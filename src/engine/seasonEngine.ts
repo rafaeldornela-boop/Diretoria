@@ -27,6 +27,7 @@ import {
   prependNewsArticles,
 } from './newsEngine';
 import {
+  advanceScoutingMissionsRound,
   buildScoutReport,
   createOrAdvanceObserverReport,
   deepenExistingScoutReport,
@@ -62,6 +63,16 @@ import {
   initializeFootballEcosystem,
   runAnnualFootballEcosystemCycle,
 } from './footballEcosystemEngine';
+import {
+  createInitialNegotiationState,
+  processAnnualNegotiationCommitments,
+  processRoundNegotiationConsequences,
+  settleSellOnClauseOnSale,
+} from './negotiationEngine';
+import {
+  processRoundLoanUpdates,
+  processSeasonEndLoans,
+} from './loanEngine';
 import { formatMoney } from '../utils/format';
 
 export const TOTAL_SEASON_ROUNDS = 32;
@@ -501,6 +512,7 @@ export function createNewGameState(
     cups,
     scouts,
     scoutReports: initialReports,
+    scoutingMissions: [],
     observerReports: {},
     observedPlayerIds: [],
     finances: initialFinances,
@@ -515,6 +527,7 @@ export function createNewGameState(
     newsFeed: [],
     worldSeed,
     populationSequence: captureInit.populationSequence,
+    negotiations: createInitialNegotiationState(),
   };
 
   baseState.proposals = generateRoundProposals(baseState);
@@ -1379,10 +1392,16 @@ export function advanceRoundAndSimulateOthers(
     personalWealth: working.owner.personalWealth + ownerDividend + passiveIncome,
   };
 
-  // Global Scout Missions Progress (using multi-source uncertainty engine)
+  // Global Scout Missions Progress (structured missions run in advanceScoutingMissionsRound;
+  // scouts without an active structured mission preserve their existing regional sweep)
+  const busyMissionScoutIds = new Set(
+    (working.scoutingMissions ?? [])
+      .filter((m) => m.status === 'ativa')
+      .map((m) => m.scoutId),
+  );
   let nextReports = [...working.scoutReports];
   const nextScouts = working.scouts.map((scout) => {
-    if (!scout.hired || !scout.assignedRegion) return scout;
+    if (!scout.hired || !scout.assignedRegion || busyMissionScoutIds.has(scout.id)) return scout;
     const gain = 28 + scout.adaptability * 1.4;
     let nextProg = scout.missionProgress + gain;
 
@@ -1437,6 +1456,9 @@ export function advanceRoundAndSimulateOthers(
   const observerName = chiefScout
     ? `Observação · Equipe ${chiefScout.name.split(' ')[0]}`
     : 'Celso Alencar (Observador)';
+  const observerQuality = chiefScout
+    ? clamp(Math.round(chiefScout.rating / 5), 10, 19)
+    : 13;
   for (const pid of activeObservedIds) {
     const target = working.players[pid];
     if (!target) continue;
@@ -1446,12 +1468,13 @@ export function advanceRoundAndSimulateOthers(
       round: working.currentRound,
       observerName,
       analyticsLevel: updatedClub.facilities.analytics,
+      observerQuality,
     });
   }
 
   const nextRound = working.currentRound + 1;
 
-  const afterTick: GameState = {
+  const afterTickBeforeMissions: GameState = {
     ...working,
     currentRound: nextRound,
     clubs: {
@@ -1467,22 +1490,35 @@ export function advanceRoundAndSimulateOthers(
     finances: newFinances.slice(0, 90),
   };
 
+  // Advance structured observation missions on the calendar round
+  const afterTick = advanceScoutingMissionsRound({
+    ...afterTickBeforeMissions,
+    currentRound: working.currentRound,
+  });
+  afterTick.currentRound = nextRound;
+
   // Continuous Etapa 3 Regional Capture + Etapa 4 Individual Youth Development cycle (user & AI clubs)
   const afterCapture = advanceYouthDevelopmentRound(advanceRegionalCaptureRound(afterTick));
 
+  // Etapa 2: Evaluate role promises & conditional contract/transfer bonuses on the completed round
+  const afterNegotiations = processRoundNegotiationConsequences(afterCapture, working.currentRound);
+
+  // Etapa 3: Track loan stats, trigger buy obligations, and resolve option deadlines
+  const afterLoans = processRoundLoanUpdates(afterNegotiations, working.currentRound);
+
   // Refresh President's Desk executive proposals if low
-  if (afterCapture.proposals.length < 2 && nextRound <= afterCapture.totalRounds) {
-    const fresh = generateRoundProposals(afterCapture);
-    const existingTypes = new Set(afterCapture.proposals.map((p) => p.type));
-    const toAdd = fresh.filter((p) => !existingTypes.has(p.type)).slice(0, 2 - afterCapture.proposals.length);
-    afterCapture.proposals = [...afterCapture.proposals, ...toAdd];
+  if (afterLoans.proposals.length < 2 && nextRound <= afterLoans.totalRounds) {
+    const fresh = generateRoundProposals(afterLoans);
+    const existingTypes = new Set(afterLoans.proposals.map((p) => p.type));
+    const toAdd = fresh.filter((p) => !existingTypes.has(p.type)).slice(0, 2 - afterLoans.proposals.length);
+    afterLoans.proposals = [...afterLoans.proposals, ...toAdd];
   }
 
   // Daily Sports Press: generate round match report, transfer buzz, and board pulse
-  const roundNews = generateRoundNewsArticles(afterCapture, working.currentRound);
-  afterCapture.newsFeed = prependNewsArticles(afterCapture.newsFeed, roundNews);
+  const roundNews = generateRoundNewsArticles(afterLoans, working.currentRound);
+  afterLoans.newsFeed = prependNewsArticles(afterLoans.newsFeed, roundNews);
 
-  return afterCapture;
+  return afterLoans;
 }
 
 export function sortLeagueStandings(
@@ -1814,6 +1850,10 @@ export function startNextSeason(state: GameState): GameState {
     fixtures: nextFixtures,
     cups: nextCups,
     scoutReports: popCycle.scoutReports,
+    scoutingMissions: (state.scoutingMissions ?? []).map((m) => ({
+      ...m,
+      results: m.results.filter((c) => isPlayerActive(nextPlayers[c.playerId])),
+    })),
     observedPlayerIds: popCycle.observedPlayerIds,
     observerReports: popCycle.observerReports,
     owner: nextOwner,
@@ -1842,12 +1882,24 @@ export function startNextSeason(state: GameState): GameState {
   };
   nextState.newsFeed = prependNewsArticles(nextState.newsFeed, [seasonTransitionArticle]);
   const maintained = runAnnualCaptureMaintenance(nextState);
-  return runAnnualFootballEcosystemCycle({
-    state: maintained,
+  const relegatedClubIds = new Set(movedDown.map((m) => m.id));
+  const afterLoans = processSeasonEndLoans(maintained, {
+    finishedSeason: state.season,
+    nextSeason: nextSeasonNum,
+    relegatedClubIds,
+  });
+  const afterEcosystem = runAnnualFootballEcosystemCycle({
+    state: afterLoans,
     finishedSeason: state.season,
     nextSeason: nextSeasonNum,
     championClubIds,
     finishedAwards: [userLeagueAward],
+  });
+  return processAnnualNegotiationCommitments(afterEcosystem, {
+    finishedSeason: state.season,
+    nextSeason: nextSeasonNum,
+    userWonLeague: leagueRank === 1,
+    userPromoted,
   });
 }
 
@@ -1918,6 +1970,7 @@ export function executeTransfer(
   const player = state.players[playerId];
   if (!player || !isPlayerActive(player) || player.activeLoan) return state;
   const buyingClub = state.clubs[state.userClubId];
+  if (player.clubId === buyingClub.id) return state;
   const sellingClub = player.clubId ? state.clubs[player.clubId] || null : null;
 
   const ecoRes = applyPermanentTransferWithEcosystem({
@@ -1997,9 +2050,11 @@ export function sellUserPlayer(state: GameState, playerId: string): GameState {
     saleFee,
   );
 
+  const settledState = settleSellOnClauseOnSale(ecoRes.state, playerId, saleFee);
+
   return {
-    ...ecoRes.state,
-    newsFeed: prependNewsArticles(ecoRes.state.newsFeed, [saleArticle]),
+    ...settledState,
+    newsFeed: prependNewsArticles(settledState.newsFeed, [saleArticle]),
   };
 }
 
@@ -2048,6 +2103,9 @@ export function toggleObservePlayer(
   const observerName = chiefScout
     ? `Observação · Equipe ${chiefScout.name.split(' ')[0]}`
     : 'Celso Alencar (Observador)';
+  const observerQuality = chiefScout
+    ? clamp(Math.round(chiefScout.rating / 5), 10, 19)
+    : 13;
 
   const existing = state.observerReports?.[playerId];
   const initialObs =
@@ -2057,6 +2115,7 @@ export function toggleObservePlayer(
       round: state.currentRound,
       observerName,
       analyticsLevel: userClub.facilities.analytics,
+      observerQuality,
     });
 
   return {
@@ -2070,6 +2129,80 @@ export function toggleObservePlayer(
     },
     message: `Observador designado para acompanhar ${player.name}. Relatório inicial disponível.`,
     active: true,
+  };
+}
+
+/**
+ * Starts individual observation for a candidate discovered inside a ScoutingMission
+ * without mixing general missions with individual tracking.
+ */
+export function deepenMissionCandidateObservation(
+  state: GameState,
+  playerId: string,
+  sourceMissionId?: string,
+): { state: GameState; ok: boolean; message: string } {
+  const player = state.players[playerId];
+  const userClub = state.clubs[state.userClubId];
+  if (!player || !isPlayerActive(player) || player.clubId === userClub.id) {
+    return {
+      state,
+      ok: false,
+      message: 'Este jogador não está disponível para observação individual.',
+    };
+  }
+
+  const currentObserved = state.observedPlayerIds || [];
+  if (currentObserved.includes(playerId)) {
+    return {
+      state,
+      ok: true,
+      message: `${player.name} já está em acompanhamento individual na aba Observador.`,
+    };
+  }
+  if (currentObserved.length >= MAX_SIMULTANEOUS_OBSERVATIONS) {
+    return {
+      state,
+      ok: false,
+      message: `Limite de ${MAX_SIMULTANEOUS_OBSERVATIONS} alvos simultâneos em observação individual atingido. Libere uma vaga na aba Observador.`,
+    };
+  }
+
+  const sourceMission = sourceMissionId
+    ? (state.scoutingMissions ?? []).find((m) => m.id === sourceMissionId)
+    : undefined;
+  const chiefScout = state.owner.staff.find((s) => s.role === 'Chefe de Olheiros');
+  const observerName = sourceMission
+    ? `${sourceMission.scoutName} (Acompanhamento)`
+    : chiefScout
+      ? `Observação · Equipe ${chiefScout.name.split(' ')[0]}`
+      : 'Celso Alencar (Observador)';
+  const observerQuality =
+    sourceMission?.scoutQuality ??
+    (chiefScout ? clamp(Math.round(chiefScout.rating / 5), 10, 19) : 13);
+
+  const existing = state.observerReports?.[playerId];
+  const report =
+    existing ??
+    createOrAdvanceObserverReport({
+      player,
+      round: state.currentRound,
+      observerName,
+      analyticsLevel: userClub.facilities.analytics,
+      observerQuality,
+      sourceMissionId,
+    });
+
+  return {
+    state: {
+      ...state,
+      observedPlayerIds: [...currentObserved, playerId],
+      observerReports: {
+        ...(state.observerReports || {}),
+        [playerId]: report,
+      },
+    },
+    ok: true,
+    message: `${player.name} encaminhado para Observação Individual. Avance rodadas para aprofundar o dossiê.`,
   };
 }
 

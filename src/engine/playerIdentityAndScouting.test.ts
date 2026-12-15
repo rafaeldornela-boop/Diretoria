@@ -316,18 +316,23 @@ test('4. Scouting multi-fonte: Olheiros com incerteza real, Observador progressi
   assert.ok(deepened.knowledge <= 92);
   assert.ok(deepened.uncertainty !== undefined && deepened.uncertainty <= weakRep.uncertainty);
 
-  // Progressive Observer: inicial -> acompanhamento -> completo uncovers personality, ambition & traits
+  // Progressive Observer: inicial -> acompanhamento -> completo uncovers personality, ambition & traits strictly at completo
   const obs1 = createOrAdvanceObserverReport({ player: externalTarget, round: 1 });
   assert.equal(obs1.stage, 'inicial');
   assert.equal(obs1.discoveredAmbition, undefined);
+  assert.equal(obs1.discoveredPersonality, undefined);
+  assert.equal(obs1.discoveredTraits.length, 0);
 
   const obs2 = createOrAdvanceObserverReport({ player: externalTarget, existing: obs1, round: 2 });
   assert.equal(obs2.stage, 'acompanhamento');
-  assert.ok(obs2.discoveredPersonality);
+  assert.equal(obs2.discoveredPersonality, undefined);
+  assert.equal(obs2.discoveredAmbition, undefined);
+  assert.ok(obs2.reliability > obs1.reliability);
 
   const obs3 = createOrAdvanceObserverReport({ player: externalTarget, existing: obs2, round: 3 });
   const obs4 = createOrAdvanceObserverReport({ player: externalTarget, existing: obs3, round: 4 });
   assert.equal(obs4.stage, 'completo');
+  assert.equal(obs4.discoveredPersonality, externalTarget.personality.archetype);
   assert.equal(obs4.discoveredAmbition, externalTarget.ambition);
   assert.equal(obs4.discoveredTraits.length, externalTarget.specialTraits.length);
   assert.ok(obs4.fieldStrengths.length >= 1);

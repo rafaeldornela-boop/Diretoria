@@ -9,8 +9,13 @@ import {
 } from '../types/game';
 import { formatMoney } from '../utils/format';
 import { getPlayerVisibilityAssessment } from '../engine/scoutingEngine';
+import { PROXIMITY_SIGNAL_LABELS } from '../engine/negotiationEngine';
+import {
+  describeLoanObligationProgress,
+  LOAN_TYPE_LABELS,
+} from '../engine/loanEngine';
 import { isUnattachedYouth, isYouthAcademyPlayer } from '../engine/worldPopulationEngine';
-import { Binoculars, Eye, Search } from 'lucide-react';
+import { ArrowLeftRight, Binoculars, Eye, Handshake, Search } from 'lucide-react';
 
 interface TransfersViewProps {
   state: GameState;
@@ -20,8 +25,11 @@ interface TransfersViewProps {
   userClub: Club;
   onInspectPlayer: (player: Player) => void;
   onNegotiatePlayer: (player: Player) => void;
+  onCancelNegotiation?: (playerId: string) => void;
   onToggleObservePlayer: (playerId: string) => void;
   onRequestScoutReport: (playerId: string) => void;
+  onExerciseLoanOption?: (playerId: string) => void;
+  onDeclineLoanOption?: (playerId: string) => void;
 }
 
 const POSITIONS: Array<'ALL' | Position> = [
@@ -66,8 +74,11 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
   userClub,
   onInspectPlayer,
   onNegotiatePlayer,
+  onCancelNegotiation,
   onToggleObservePlayer,
   onRequestScoutReport,
+  onExerciseLoanOption,
+  onDeclineLoanOption,
 }) => {
   const [search, setSearch] = useState('');
   const [leagueFilter, setLeagueFilter] = useState<string>('ALL');
@@ -171,6 +182,203 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
           </span>
         </div>
       </div>
+
+      {/* Active Negotiations Strip */}
+      {(() => {
+        const activeSessions = Object.values(state.negotiations?.sessions || {}).filter(
+          (s) =>
+            (s.stage === 'clube' || s.stage === 'pessoal') &&
+            players[s.playerId] &&
+            players[s.playerId].clubId !== userClub.id,
+        );
+        if (activeSessions.length === 0) return null;
+        return (
+          <div className="bg-[#121A22] border border-emerald-500/30 rounded-xl p-4 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-xs font-bold text-white flex items-center gap-2">
+                <Handshake className="w-4 h-4 text-emerald-400" />
+                Negociações em Andamento ({activeSessions.length})
+              </h2>
+              <span className="text-[11px] text-slate-400">
+                Retome de onde parou sem perder o avanço entre clubes
+              </span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              {activeSessions.map((sess) => {
+                const target = players[sess.playerId];
+                const seller = sess.sellingClubId ? clubs[sess.sellingClubId] : null;
+                const sig =
+                  sess.stage === 'clube'
+                    ? PROXIMITY_SIGNAL_LABELS[sess.clubSignal]
+                    : PROXIMITY_SIGNAL_LABELS[sess.personalSignal];
+                return (
+                  <div
+                    key={sess.id}
+                    className="bg-[#0B1117] border border-white/10 rounded-lg px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-semibold text-white truncate">
+                        {target.name} ({target.position}) ·{' '}
+                        <span className="text-slate-400 font-normal">
+                          {sess.stage === 'clube'
+                            ? `Fase 1: ${seller?.shortName || 'Clube'}`
+                            : sess.isFreeAgent
+                              ? 'Agente Livre · Contrato'
+                              : 'Fase 2: Jogador & Agente'}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-emerald-300 truncate mt-0.5">
+                        {sig.label}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {onCancelNegotiation && (
+                        <button
+                          type="button"
+                          onClick={() => onCancelNegotiation(target.id)}
+                          className="px-2.5 py-1.5 rounded-md bg-[#19232E] hover:bg-red-950/60 text-slate-300 hover:text-red-200 text-[11px] font-semibold cursor-pointer"
+                        >
+                          Encerrar
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onNegotiatePlayer(target)}
+                        className="px-3 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold cursor-pointer"
+                      >
+                        Retomar
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Active Loans & Upcoming Buy Option / Obligation Deadlines */}
+      {(() => {
+        const userLoans = Object.values(players).filter(
+          (p) =>
+            p.careerStatus !== 'retired' &&
+            p.activeLoan &&
+            (p.activeLoan.loanClubId === userClub.id || p.activeLoan.originClubId === userClub.id),
+        );
+        if (userLoans.length === 0) return null;
+        return (
+          <div className="bg-[#121A22] border border-sky-500/30 rounded-xl p-4 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-xs font-bold text-white flex items-center gap-2">
+                <ArrowLeftRight className="w-4 h-4 text-sky-400" />
+                Empréstimos Ativos & Prazos ({userLoans.length})
+              </h2>
+              <span className="text-[11px] text-slate-400">
+                Acompanhe cláusulas de compra, metas e retornos automáticos
+              </span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              {userLoans.map((p) => {
+                const loan = p.activeLoan!;
+                const isIncoming = loan.loanClubId === userClub.id;
+                const loanType = loan.type || 'simples';
+                const canDecideOption =
+                  isIncoming &&
+                  loanType === 'opcao_compra' &&
+                  (loan.optionDecision ?? 'pendente') === 'pendente' &&
+                  (state.season < (loan.optionDeadlineSeason ?? loan.endSeason) ||
+                    (state.season === (loan.optionDeadlineSeason ?? loan.endSeason) &&
+                      state.currentRound <= (loan.optionDeadlineRound ?? state.totalRounds)));
+                const obProgress =
+                  loanType === 'obrigacao_compra' ? describeLoanObligationProgress(loan) : null;
+
+                return (
+                  <div
+                    key={p.id}
+                    className="bg-[#0B1117] border border-white/10 rounded-lg px-3.5 py-3 flex flex-col justify-between gap-2.5 text-xs"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onInspectPlayer(p)}
+                        className="text-left min-w-0 cursor-pointer hover:text-sky-300"
+                      >
+                        <div className="font-semibold text-white truncate">
+                          {p.name} ({p.position}) ·{' '}
+                          <span className={isIncoming ? 'text-sky-300' : 'text-amber-300'}>
+                            {isIncoming
+                              ? `Recebido (${loan.originClubName})`
+                              : `Cedido (${loan.loanClubName})`}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-400 mt-0.5">
+                          {LOAN_TYPE_LABELS[loanType]} · Fim T{loan.endSeason} ·{' '}
+                          {Math.round(loan.wageSharePct * 100)}% sal. destino ·{' '}
+                          {loan.matchesPlayed ?? 0}J / {loan.goalsDuringLoan ?? 0}G /{' '}
+                          {loan.assistsDuringLoan ?? 0}A
+                        </div>
+                      </button>
+                      {(loan.buyFee ?? 0) > 0 && (
+                        <div className="text-right font-mono tabular-nums shrink-0">
+                          <div className="text-[11px] font-bold text-amber-300">
+                            {formatMoney(loan.buyFee!)}
+                          </div>
+                          <div className="text-[10px] text-slate-400">
+                            {loanType === 'opcao_compra'
+                              ? `Prazo R${loan.optionDeadlineRound ?? state.totalRounds}/T${loan.optionDeadlineSeason ?? loan.endSeason}`
+                              : 'Obrigação'}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {obProgress && (
+                      <div className="text-[11px] text-amber-200 bg-amber-950/30 border border-amber-500/25 rounded px-2.5 py-1.5">
+                        {obProgress.label}
+                      </div>
+                    )}
+
+                    {loanType === 'opcao_compra' && loan.optionDecision === 'recusada' && (
+                      <div className="text-[11px] text-slate-400">
+                        Opção recusada — retorno automático ao fim da T{loan.endSeason}.
+                      </div>
+                    )}
+
+                    {loanType === 'opcao_compra' && loan.optionDecision === 'expirada' && (
+                      <div className="text-[11px] text-slate-400">
+                        Prazo da opção expirado — retorno automático ao fim da T{loan.endSeason}.
+                      </div>
+                    )}
+
+                    {canDecideOption && (onExerciseLoanOption || onDeclineLoanOption) && (
+                      <div className="flex items-center justify-end gap-2 pt-1">
+                        {onDeclineLoanOption && (
+                          <button
+                            type="button"
+                            onClick={() => onDeclineLoanOption(p.id)}
+                            className="px-2.5 py-1.5 rounded-md bg-[#19232E] hover:bg-red-950/60 text-slate-300 hover:text-red-200 text-[11px] font-semibold cursor-pointer"
+                          >
+                            Recusar Opção
+                          </button>
+                        )}
+                        {onExerciseLoanOption && (
+                          <button
+                            type="button"
+                            onClick={() => onExerciseLoanOption(p.id)}
+                            className="px-3 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold cursor-pointer"
+                          >
+                            Exercer Compra ({formatMoney(loan.buyFee ?? 0)})
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Filters Bar */}
       <div className="bg-[#121A22] border border-white/10 rounded-xl p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-center">
@@ -390,10 +598,18 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                             className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold whitespace-nowrap ${
                               p.activeLoan
                                 ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
-                                : 'bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer'
+                                : state.negotiations?.sessions?.[p.id]?.stage === 'pessoal' ||
+                                    state.negotiations?.sessions?.[p.id]?.stage === 'clube'
+                                  ? 'bg-amber-600 hover:bg-amber-500 text-white cursor-pointer'
+                                  : 'bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer'
                             }`}
                           >
-                            {p.activeLoan ? 'Emprestado' : 'Negociar'}
+                            {p.activeLoan
+                              ? 'Emprestado'
+                              : state.negotiations?.sessions?.[p.id]?.stage === 'pessoal' ||
+                                  state.negotiations?.sessions?.[p.id]?.stage === 'clube'
+                                ? 'Retomar'
+                                : 'Negociar'}
                           </button>
                         </div>
                       </td>

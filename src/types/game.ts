@@ -534,14 +534,103 @@ export interface PlayerTransferEvent {
   solidarityDistributed: number;
 }
 
+export type LoanType = 'simples' | 'opcao_compra' | 'obrigacao_compra';
+
+export type LoanObligationConditionType =
+  | 'jogos'
+  | 'participacao_pct'
+  | 'permanencia_divisao'
+  | 'sem_condicao';
+
+export interface LoanObligationCondition {
+  type: LoanObligationConditionType;
+  targetValue: number; // matches count for 'jogos', percentage (10..90) for 'participacao_pct', 1 for 'permanencia_divisao' / 'sem_condicao'
+  label: string;
+  met: boolean;
+  metSeason?: number;
+  metRound?: number;
+}
+
+export type LoanStatus =
+  | 'ativo'
+  | 'opcao_pendente'
+  | 'obrigacao_ativada'
+  | 'convertido'
+  | 'encerrado';
+
+export type LoanOptionDecision = 'pendente' | 'exercida' | 'recusada' | 'expirada';
+
+export interface LoanOfferTerms {
+  type: LoanType;
+  durationSeasons: 1 | 2;
+  loanFee: number; // upfront BRL paid by destination club to origin club
+  wageSharePct: number; // 0.3..1.0 paid by destination club (origin pays 1 - wageSharePct)
+  buyFee?: number; // agreed purchase price for opcao_compra or obrigacao_compra
+  buyInstallmentSeasons?: 1 | 2 | 3; // optional installment plan on purchase conversion
+  sellOnPct?: number; // 0..30 future sale % if converted to permanent
+  optionDeadlineRound?: number; // round in endSeason by which option can be exercised (default totalRounds)
+  obligationConditionType?: LoanObligationConditionType;
+  obligationTargetValue?: number;
+}
+
+export interface LoanHistoryEntry {
+  id: string;
+  loanId: string;
+  originClubId: string;
+  originClubName: string;
+  loanClubId: string;
+  loanClubName: string;
+  type: LoanType;
+  startSeason: number;
+  startRound: number;
+  endSeason: number;
+  endRound: number;
+  wageSharePct: number;
+  loanFee: number;
+  buyFee: number;
+  sellOnPct: number;
+  outcome: 'retornou' | 'comprado_opcao' | 'comprado_obrigacao' | 'encerrado';
+  matchesPlayed: number;
+  goals: number;
+  assists: number;
+  finalFeePaid: number;
+  conditionSummary?: string;
+}
+
 export interface PlayerLoanState {
+  id?: string;
+  type?: LoanType; // defaults to 'simples' for backward compatibility
   originClubId: string;
   originClubName: string;
   loanClubId: string;
   loanClubName: string;
   startSeason: number;
+  startRound?: number;
   endSeason: number;
-  wageSharePct: number; // 0.3..1.0
+  endRound?: number;
+  wageSharePct: number; // 0.3..1.0 (fraction paid by destination club)
+  loanFee?: number; // upfront fee paid at start of loan
+  buyFee?: number; // agreed transfer fee for option/obligation (never billed until exercised/triggered)
+  buyInstallmentSeasons?: 1 | 2 | 3;
+  sellOnPct?: number; // 0..30
+  optionDeadlineSeason?: number;
+  optionDeadlineRound?: number;
+  optionDecision?: LoanOptionDecision;
+  obligationCondition?: LoanObligationCondition | null;
+  status?: LoanStatus;
+  matchesPlayed?: number;
+  startsPlayed?: number;
+  teamMatchesSinceStart?: number;
+  goalsDuringLoan?: number;
+  assistsDuringLoan?: number;
+  lastTrackedSeason?: number;
+  lastTrackedRound?: number;
+  lastSeasonMatchesSnapshot?: number;
+  lastSeasonGoalsSnapshot?: number;
+  lastSeasonAssistsSnapshot?: number;
+  originLeagueIdAtStart?: string;
+  loanLeagueIdAtStart?: string;
+  settledEventId?: string;
 }
 
 export type CareerMilestoneKind =
@@ -636,6 +725,7 @@ export interface Player {
   formationRecord?: PlayerFormationRecord;
   transferHistory?: PlayerTransferEvent[];
   activeLoan?: PlayerLoanState | null;
+  loanHistory?: LoanHistoryEntry[];
   careerMilestones?: PlayerCareerMilestone[];
   proDebutSeason?: number;
   proDebutClubId?: string;
@@ -645,6 +735,8 @@ export interface Player {
   titlesWon?: number;
   careerTrajectoryState?: CareerTrajectoryState;
   marketInterestClubIds?: string[];
+  agentId?: string;
+  contract?: PlayerContractDetails;
   seasonStats: PlayerSeasonStats;
   careerHistory: SeasonHistoryEntry[];
 }
@@ -824,6 +916,17 @@ export interface ScoutReport {
 
 export type ObserverStage = 'inicial' | 'acompanhamento' | 'completo';
 
+export type ScoutingCharacteristicCategory = 'tecnica' | 'fisica';
+
+export interface ObservedCharacteristicEstimate {
+  id: string;
+  label: string;
+  category: ScoutingCharacteristicCategory;
+  min: number; // 0-100 internal estimated range
+  max: number;
+  bandLabel: 'Fraco' | 'Regular' | 'Bom' | 'Forte' | 'Elite';
+}
+
 export interface ObserverReport {
   playerId: string;
   observerName: string;
@@ -834,13 +937,101 @@ export interface ObserverReport {
   discoveredTraits: PlayerSpecialTrait[];
   discoveredAmbition?: PlayerAmbition;
   discoveredPersonality?: PersonalityArchetype;
-  observedProfile: PlayingProfile;
+  observedProfile?: PlayingProfile;
   fieldStrengths: string[];
   fieldLimitations: string[];
   behavioralNotes: string;
   reliability: number; // 0-100
-  refinedAttributes: Record<keyof PlayerAttributes, AttributeRange>;
-  potentialBand: PotentialBand;
+  uncertaintyTenScale?: number; // 0-10 scale half-width
+  refinedAttributes: Partial<Record<keyof PlayerAttributes, AttributeRange>>;
+  observedCharacteristics?: ObservedCharacteristicEstimate[];
+  potentialBand?: PotentialBand;
+  observerQuality?: number; // 1-20
+  sourceMissionId?: string;
+}
+
+export type ScoutingMissionDepth = 'superficial' | 'padrao' | 'aprofundada';
+
+export type ScoutingMissionStatus = 'ativa' | 'concluida' | 'cancelada';
+
+export type ScoutingMissionRegionFilter = ScoutingRegion | 'TODAS';
+
+export interface ScoutingMissionCriteria {
+  position: Position;
+  technicalCharacteristics: string[];
+  physicalCharacteristics: string[];
+  tacticalProfile: PlayingProfile | null;
+  minAge: number;
+  maxAge: number;
+  region: ScoutingMissionRegionFilter;
+  depth: ScoutingMissionDepth;
+}
+
+export type ScoutingMissionDiscoveryOutcome =
+  | 'nenhum'
+  | 'poucos'
+  | 'varios'
+  | 'talento_excepcional';
+
+export interface ScoutingMissionCandidate {
+  playerId: string;
+  discoveredStep: number;
+  discoveredRound: number;
+  discoveredSeason: number;
+  stage: ObserverStage;
+  reliability: number; // 0-100
+  uncertaintyTenScale: number;
+  perceivedFitMin: number; // 0-100 estimated compatibility range
+  perceivedFitMax: number;
+  fitLabel: 'Observação Inicial' | 'Compatível' | 'Alto Encaixe' | 'Alvo Prioritário';
+  isExceptionalFind: boolean;
+  estimatedAttributes: Partial<Record<keyof PlayerAttributes, AttributeRange>>;
+  observedCharacteristics: ObservedCharacteristicEstimate[];
+  observedProfile?: PlayingProfile;
+  potentialBand?: PotentialBand;
+  discoveredTraits: PlayerSpecialTrait[];
+  discoveredPersonality?: PersonalityArchetype;
+  discoveredAmbition?: PlayerAmbition;
+  scoutNote: string;
+  originTag: 'clube' | 'livre' | 'promessa';
+}
+
+export interface ScoutingMissionPartialReport {
+  step: number;
+  season: number;
+  round: number;
+  stage: ObserverStage;
+  reliability: number;
+  playersEvaluatedSoFar: number;
+  newCandidateIds: string[];
+  summary: string;
+}
+
+export interface ScoutingMission {
+  id: string;
+  scoutId: string;
+  scoutName: string;
+  scoutQuality: number; // effective 1-20 rating snapshot
+  objective: string;
+  criteria: ScoutingMissionCriteria;
+  status: ScoutingMissionStatus;
+  startSeason: number;
+  startRound: number;
+  estimatedTotalRounds: number;
+  roundsElapsed: number;
+  expectedCompletionSeason: number;
+  expectedCompletionRound: number;
+  progress: number; // 0-100
+  totalSteps: number;
+  completedSteps: number;
+  evaluatedPlayersCount: number;
+  outcomeType?: ScoutingMissionDiscoveryOutcome;
+  partialReports: ScoutingMissionPartialReport[];
+  results: ScoutingMissionCandidate[];
+  summaryNote: string;
+  lastUpdatedSeason: number;
+  lastUpdatedRound: number;
+  version: number;
 }
 
 export type DirectorVerdict =
@@ -874,6 +1065,10 @@ export interface FinancialRecord {
     | 'Patrocínio'
     | 'Salários'
     | 'Transferência'
+    | 'Taxa de Empréstimo'
+    | 'Luvas & Comissões'
+    | 'Parcelas de Transferência'
+    | 'Bônus Contratuais'
     | 'Olheiros'
     | 'Infraestrutura'
     | 'Base & Formação'
@@ -883,6 +1078,263 @@ export interface FinancialRecord {
     | 'Aporte do Dono';
   description: string;
   amount: number; // positive = income, negative = expense
+}
+
+// ============================================================================
+// Etapa 2: Professional Negotiation Engine (Relationships, Contracts, Promises)
+// ============================================================================
+
+export type RelationshipQualityLabel =
+  | 'Excelente'
+  | 'Boa'
+  | 'Neutra'
+  | 'Desgastada'
+  | 'Ruim';
+
+export interface RelationshipRecord {
+  entityId: string;
+  entityType: 'agent' | 'player' | 'club';
+  /** Internal hidden affinity score (0-100); never display raw number to user. */
+  score: number;
+  completedDeals: number;
+  failedNegotiations: number;
+  rejectedOffers: number;
+  promisesKept: number;
+  promisesBroken: number;
+  rivalryLevel: number; // 0 = none, 1 = regional, 2 = classic derby
+  lastInteractionSeason: number;
+  lastInteractionRound: number;
+  recentNote?: string;
+}
+
+export interface PlayerAgent {
+  id: string;
+  name: string;
+  agencyName: string;
+  /** Internal negotiation personality traits (hidden from UI). */
+  feeAppetite: number; // 0.05..0.14 typical commission sensitivity
+  patience: number; // 2..5 negotiation rounds tolerance
+  loyaltyBias: number; // 0..100 preference for long-term trusted clubs
+  careerFocus: number; // 0..100 weight given to sporting step vs pure cash
+}
+
+export type PromisedSquadRole =
+  | 'titular_importante'
+  | 'titular_regular'
+  | 'rotacao'
+  | 'reserva'
+  | 'jovem_desenvolvimento';
+
+export type SquadImportanceLevel =
+  | 'Pilar do Elenco'
+  | 'Peça Central'
+  | 'Opção Frequente'
+  | 'Composição de Elenco'
+  | 'Projeto de Base';
+
+export type PromiseFulfillmentStatus =
+  | 'em_avaliacao'
+  | 'cumprida'
+  | 'em_risco'
+  | 'descumprida';
+
+export interface PlayerRolePromiseTracker {
+  promisedRole: PromisedSquadRole;
+  squadImportance: SquadImportanceLevel;
+  assignedSeason: number;
+  assignedRound: number;
+  status: PromiseFulfillmentStatus;
+  eligibleTeamMatches: number;
+  matchesStarted: number;
+  matchesPlayed: number;
+  consecutiveSnubs: number;
+  breachCount: number;
+  transferRequested: boolean;
+  lastEvaluatedRound: number;
+  lastEvaluatedSeason: number;
+  note: string;
+}
+
+export interface PlayerContractDetails {
+  signedSeason: number;
+  signedRound: number;
+  weeklyWage: number;
+  contractYears: number;
+  signingBonus: number; // luvas (upfront, never recurring weekly wage)
+  agentCommission: number; // upfront commission
+  appearanceBonus: number; // triggered at 15 matches in a season
+  goalAssistBonus: number; // triggered at goal/assist target in a season
+  titleBonus: number; // triggered on league/cup title
+  performanceBonus: number; // triggered on avg rating >= 7.2 with >= 10 matches
+  promisedRole: PromisedSquadRole;
+  squadImportance: SquadImportanceLevel;
+  releaseClause: number; // 0 = none
+  promotionWageRisePct: number; // 0, 10, 15
+  sellOnClubId?: string | null;
+  sellOnPct?: number; // 0..30
+  promiseTracker: PlayerRolePromiseTracker;
+}
+
+export type NegotiationStage = 'clube' | 'pessoal' | 'concluida' | 'encerrada';
+
+export type NegotiationProximitySignal =
+  | 'muito_distante'
+  | 'pouco_interessante'
+  | 'considerando'
+  | 'proximo_acordo'
+  | 'ultima_oportunidade'
+  | 'encerrada'
+  | 'acordo_fechado';
+
+export interface ClubTransferOffer {
+  upfrontFee: number;
+  installmentsTotal: number;
+  installmentSeasons: 1 | 2 | 3;
+  performanceAddOns: number; // club-to-club conditional bonus (e.g. 20 matches or title)
+  sellOnPct: number; // 0..30
+  includedPlayerId: string | null;
+}
+
+export interface PersonalContractOffer {
+  weeklyWage: number;
+  contractYears: number; // 1..5
+  signingBonus: number; // luvas
+  agentCommission: number;
+  appearanceBonus: number;
+  goalAssistBonus: number;
+  titleBonus: number;
+  performanceBonus: number;
+  promisedRole: PromisedSquadRole;
+  squadImportance: SquadImportanceLevel;
+  releaseClause: number;
+  promotionWageRisePct: number; // 0, 10, 15
+}
+
+export interface NegotiationTurnEntry {
+  id: string;
+  round: number;
+  season: number;
+  phase: 'clube' | 'pessoal';
+  actor: 'clube_usuario' | 'clube_vendedor' | 'jogador' | 'agente' | 'sistema';
+  signal: NegotiationProximitySignal;
+  message: string;
+  summary?: string;
+}
+
+/** Internal hidden bounds for a negotiation session; NEVER expose raw values in UI. */
+export interface NegotiationHiddenLimits {
+  sellerMinNetValue: number;
+  sellerTargetValue: number;
+  sellerMaxInstallmentShare: number; // 0..0.65
+  sellerPrefersCash: boolean;
+  sellerPatienceLeft: number;
+  sellerMaxPatience: number;
+  playerMinWage: number;
+  playerTargetWage: number;
+  playerMinSigningBonus: number;
+  playerMinRoleRank: number; // 1 (jovem) .. 5 (titular_importante)
+  playerSportingInterest: number; // 0..100
+  playerPatienceLeft: number;
+  playerMaxPatience: number;
+  agentMinCommission: number;
+  agentTargetCommission: number;
+  agentMinPackageValue: number;
+  agentPatienceLeft: number;
+}
+
+export interface NegotiationSession {
+  id: string;
+  playerId: string;
+  sellingClubId: string | null;
+  agentId: string;
+  isFreeAgent: boolean;
+  stage: NegotiationStage;
+  startedSeason: number;
+  startedRound: number;
+  lastUpdatedSeason: number;
+  lastUpdatedRound: number;
+  clubAttempts: number;
+  personalAttempts: number;
+  clubSignal: NegotiationProximitySignal;
+  personalSignal: NegotiationProximitySignal;
+  clubReaction: string;
+  playerReaction: string;
+  agentReaction: string;
+  lastClubOffer: ClubTransferOffer | null;
+  clubCounterOffer: ClubTransferOffer | null;
+  agreedClubOffer: ClubTransferOffer | null;
+  lastPersonalOffer: PersonalContractOffer | null;
+  personalCounterOffer: PersonalContractOffer | null;
+  agreedPersonalOffer: PersonalContractOffer | null;
+  closedReason?: string;
+  cooldownUntilSeason?: number;
+  cooldownUntilRound?: number;
+  history: NegotiationTurnEntry[];
+  hiddenLimits: NegotiationHiddenLimits;
+}
+
+export interface TransferInstallmentSchedule {
+  id: string;
+  playerId: string;
+  playerName: string;
+  fromClubId: string; // buyer paying
+  toClubId: string; // seller receiving
+  totalAmount: number;
+  remainingAmount: number;
+  perSeasonAmount: number;
+  seasonsRemaining: number;
+  nextDueSeason: number;
+  createdSeason: number;
+  createdRound: number;
+}
+
+export type ConditionalBonusKind =
+  | 'club_appearances'
+  | 'player_appearances'
+  | 'player_goal_assist'
+  | 'player_title'
+  | 'player_performance';
+
+export interface ConditionalBonusObligation {
+  id: string;
+  kind: ConditionalBonusKind;
+  playerId: string;
+  playerName: string;
+  payerClubId: string;
+  recipientClubId?: string | null; // set for club-to-club add-on; null for player bonus
+  amount: number;
+  threshold: number;
+  description: string;
+  recurringAnnual: boolean;
+  paidSeasons: number[];
+  settled: boolean;
+  createdSeason: number;
+}
+
+export interface SellOnClauseRecord {
+  id: string;
+  playerId: string;
+  playerName: string;
+  holdingClubId: string;
+  beneficiaryClubId: string;
+  beneficiaryClubName: string;
+  percentage: number; // 5..30
+  createdSeason: number;
+  active: boolean;
+}
+
+export interface NegotiationSystemState {
+  version: number;
+  agents: Record<string, PlayerAgent>;
+  playerAgentMap: Record<string, string>;
+  agentRelations: Record<string, RelationshipRecord>;
+  playerRelations: Record<string, RelationshipRecord>;
+  clubRelations: Record<string, RelationshipRecord>;
+  sessions: Record<string, NegotiationSession>; // keyed by playerId
+  installments: TransferInstallmentSchedule[];
+  activeBonuses: ConditionalBonusObligation[];
+  sellOnClauses: SellOnClauseRecord[];
+  processedLoanEventIds?: string[];
 }
 
 export interface SeasonAward {
@@ -1307,6 +1759,7 @@ export interface GameState {
   cups: CupTournament[];
   scouts: Scout[];
   scoutReports: ScoutReport[];
+  scoutingMissions?: ScoutingMission[];
   observerReports: Record<string, ObserverReport>;
   observedPlayerIds: string[];
   finances: FinancialRecord[];
@@ -1324,4 +1777,5 @@ export interface GameState {
   worldSeed?: number;
   populationSequence?: number;
   ecosystem?: FootballEcosystemState;
+  negotiations?: NegotiationSystemState;
 }
