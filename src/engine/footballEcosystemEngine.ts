@@ -1069,7 +1069,7 @@ export function applyPermanentTransferWithEcosystem(params: {
     : migrateFootballEcosystemState(params.state);
   const player = migrated.players[params.playerId];
   const buyingClub = migrated.clubs[params.buyingClubId];
-  if (!player || !buyingClub || !isPlayerActive(player)) {
+  if (!player || !buyingClub || !isPlayerActive(player) || player.activeLoan) {
     return {
       state: migrated,
       solidarityPaid: 0,
@@ -1463,6 +1463,301 @@ export function applyPermanentTransferWithEcosystem(params: {
   };
 }
 
+export interface ClubEffectiveWageBreakdown {
+  ownSquadWages: number;
+  loanedInWages: number;
+  loanedOutResidualWages: number;
+  totalWeeklyWages: number;
+  loanedInCount: number;
+  loanedOutCount: number;
+}
+
+/**
+ * Calculates weekly payroll considering active loan wage-sharing:
+ * - Own non-loaned players: 100% of wage
+ * - Players borrowed IN: wage * wageSharePct
+ * - Players loaned OUT: wage * (1 - wageSharePct)
+ */
+export function computeClubEffectiveWeeklyWages(
+  clubId: string,
+  players: Record<string, Player>,
+): ClubEffectiveWageBreakdown {
+  let ownSquadWages = 0;
+  let loanedInWages = 0;
+  let loanedOutResidualWages = 0;
+  let loanedInCount = 0;
+  let loanedOutCount = 0;
+
+  for (const pid in players) {
+    const p = players[pid];
+    if (!isSeniorSquadPlayer(p)) continue;
+    if (p.clubId === clubId) {
+      if (p.activeLoan && p.activeLoan.loanClubId === clubId) {
+        loanedInWages += Math.round(p.wage * p.activeLoan.wageSharePct);
+        loanedInCount += 1;
+      } else {
+        ownSquadWages += p.wage;
+      }
+    } else if (p.activeLoan && p.activeLoan.originClubId === clubId) {
+      loanedOutResidualWages += Math.round(p.wage * (1 - p.activeLoan.wageSharePct));
+      loanedOutCount += 1;
+    }
+  }
+
+  return {
+    ownSquadWages,
+    loanedInWages,
+    loanedOutResidualWages,
+    totalWeeklyWages: ownSquadWages + loanedInWages + loanedOutResidualWages,
+    loanedInCount,
+    loanedOutCount,
+  };
+}
+
+export interface EligibleLoanDestination {
+  club: Club;
+  fitScore: number;
+  suggestedWageSharePct: number;
+  maxWageSharePct: number;
+  interestReason: string;
+}
+
+/**
+ * Lists AI clubs interested/eligible to take a player on loan based on squad size,
+ * positional depth, reputation fit, and active market interest.
+ */
+export function getEligibleLoanDestinations(
+  state: GameState,
+  playerId: string,
+): EligibleLoanDestination[] {
+  const player = state.players[playerId];
+  if (!player || !isSeniorSquadPlayer(player) || !player.clubId || player.activeLoan) {
+    return [];
+  }
+  const originClub = state.clubs[player.clubId];
+  if (!originClub) return [];
+
+  const originSquad = Object.values(state.players).filter(
+    (p) => p.clubId === originClub.id && isSeniorSquadPlayer(p),
+  );
+  if (originSquad.length <= 14) return [];
+  if (
+    player.position === 'GOL' &&
+    originSquad.filter((p) => p.position === 'GOL').length <= 2
+  ) {
+    return [];
+  }
+
+  const squadsByClub = new Map<string, Player[]>();
+  for (const p of Object.values(state.players)) {
+    if (!isSeniorSquadPlayer(p) || !p.clubId) continue;
+    let arr = squadsByClub.get(p.clubId);
+    if (!arr) {
+      arr = [];
+      squadsByClub.set(p.clubId, arr);
+    }
+    arr.push(p);
+  }
+
+  const interestSet = new Set(player.marketInterestClubIds || []);
+  const results: EligibleLoanDestination[] = [];
+
+  for (const c of Object.values(state.clubs)) {
+    if (c.id === originClub.id || c.leagueId === 'conmebol_ext') continue;
+    const squad = squadsByClub.get(c.id) || [];
+    if (squad.length >= 26) continue;
+    if (c.balance < player.wage * 6) continue;
+
+    const samePosCount = squad.filter((x) => x.position === player.position).length;
+    const minNeeded = player.position === 'GOL' ? 2 : player.position === 'ZAG' ? 4 : 2;
+    const posNeed = Math.max(0, minNeeded - samePosCount);
+    const hasInterest = interestSet.has(c.id);
+
+    const avgPosOvr =
+      samePosCount > 0
+        ? squad
+            .filter((x) => x.position === player.position)
+            .reduce((s, x) => s + x.overall, 0) / samePosCount
+        : c.reputation - 5;
+
+    const tierFit =
+      player.overall >= avgPosOvr - 2 && c.reputation <= originClub.reputation + 6
+        ? 12 - Math.abs(c.reputation - (player.overall - 2)) * 0.4
+        : 0;
+    const squadRoomScore = Math.max(0, 24 - squad.length) * 1.4;
+    const fitScore =
+      (hasInterest ? 14 : 0) + posNeed * 9 + tierFit + squadRoomScore;
+
+    if (fitScore <= 4) continue;
+
+    const affordRatio = clamp(c.wageBudget / Math.max(150_000, player.wage * 12), 0.35, 1.0);
+    const maxShare =
+      Math.round(
+        clamp(
+          0.5 +
+            (c.reputation - 52) * 0.011 +
+            (player.overall >= avgPosOvr + 2 ? 0.12 : 0) +
+            (posNeed > 0 ? 0.1 : 0) +
+            affordRatio * 0.1,
+          0.5,
+          1.0,
+        ) * 20,
+      ) / 20;
+    const suggested =
+      Math.round(clamp(maxShare - 0.1, 0.4, Math.min(0.9, maxShare)) * 20) / 20;
+
+    let reason = 'Busca opção para compor elenco';
+    if (hasInterest) reason = 'Monitorou o atleta na última janela';
+    else if (posNeed > 0) reason = `Carência na posição (${player.position})`;
+    else if (player.overall >= avgPosOvr + 2) reason = 'Reforço técnico imediato';
+    else if (squad.length <= 19) reason = 'Espaço garantido no grupo';
+
+    results.push({
+      club: c,
+      fitScore,
+      suggestedWageSharePct: suggested,
+      maxWageSharePct: maxShare,
+      interestReason: reason,
+    });
+  }
+
+  return results
+    .sort((a, b) => b.fitScore - a.fitScore || b.club.reputation - a.club.reputation || a.club.id.localeCompare(b.club.id))
+    .slice(0, 20);
+}
+
+export function evaluateManualLoanOffer(params: {
+  state: GameState;
+  playerId: string;
+  targetClubId: string;
+  durationSeasons: 1 | 2;
+  wageSharePct: number;
+  direction: 'in' | 'out';
+}): {
+  accepted: boolean;
+  reason: string;
+  suggestedWageSharePct?: number;
+} {
+  const { state, playerId, targetClubId, durationSeasons, wageSharePct, direction } = params;
+  const player = state.players[playerId];
+  const targetClub = state.clubs[targetClubId];
+
+  if (!player || !isSeniorSquadPlayer(player) || !player.clubId) {
+    return { accepted: false, reason: 'Atleta indisponível para empréstimo no elenco profissional.' };
+  }
+  if (player.activeLoan) {
+    return {
+      accepted: false,
+      reason: `${player.name} já cumpre empréstimo até o fim da Temporada ${player.activeLoan.endSeason}.`,
+    };
+  }
+  const originClub = state.clubs[player.clubId];
+  if (!originClub || !targetClub || targetClub.id === originClub.id) {
+    return { accepted: false, reason: 'Clube selecionado é inválido para esta negociação.' };
+  }
+  if (durationSeasons !== 1 && durationSeasons !== 2) {
+    return { accepted: false, reason: 'Duração de empréstimo deve ser de 1 ou 2 temporadas.' };
+  }
+  if (durationSeasons > Math.max(1, player.contractYears)) {
+    return {
+      accepted: false,
+      reason: `Contrato atual (${player.contractYears} temporada restantes) não comporta empréstimo de ${durationSeasons} temporadas.`,
+    };
+  }
+  const share = clamp(wageSharePct, 0.3, 1.0);
+
+  const originSquad = Object.values(state.players).filter(
+    (p) => p.clubId === originClub.id && isSeniorSquadPlayer(p),
+  );
+  const targetSquad = Object.values(state.players).filter(
+    (p) => p.clubId === targetClub.id && isSeniorSquadPlayer(p),
+  );
+
+  const minOriginFloor = direction === 'out' ? 14 : 18;
+  if (originSquad.length <= minOriginFloor) {
+    return {
+      accepted: false,
+      reason: `${originClub.shortName} não pode emprestar com elenco reduzido (${originSquad.length}/${minOriginFloor + 1}+ necessários).`,
+    };
+  }
+  if (
+    player.position === 'GOL' &&
+    originSquad.filter((p) => p.position === 'GOL').length <= 2
+  ) {
+    return {
+      accepted: false,
+      reason: `${originClub.shortName} precisa manter ao menos 2 goleiros no elenco principal.`,
+    };
+  }
+  if (targetSquad.length >= 26) {
+    return {
+      accepted: false,
+      reason: `O elenco do ${targetClub.name} já atingiu o limite máximo para empréstimos.`,
+    };
+  }
+
+  if (direction === 'out') {
+    const destOption = getEligibleLoanDestinations(state, playerId).find(
+      (d) => d.club.id === targetClub.id,
+    );
+    const maxWilling = destOption ? destOption.maxWageSharePct : 0.7;
+    const weeklyDestCost = Math.round(player.wage * share);
+    if (targetClub.balance < weeklyDestCost * 8) {
+      return {
+        accepted: false,
+        reason: `${targetClub.name} não possui fluxo de caixa suficiente para assumir essa cota salarial.`,
+      };
+    }
+    if (share > maxWilling + 0.001) {
+      return {
+        accepted: false,
+        reason: `${targetClub.shortName} aceita o empréstimo arcando com até ${Math.round(maxWilling * 100)}% do salário.`,
+        suggestedWageSharePct: maxWilling,
+      };
+    }
+    return {
+      accepted: true,
+      reason: `${targetClub.name} aceitou receber ${player.name} por ${durationSeasons} temporada${durationSeasons > 1 ? 's' : ''} (${Math.round(share * 100)}% do salário)!`,
+    };
+  }
+
+  // Incoming loan (user club borrowing from another club)
+  const isIndispensableCore =
+    player.overall >= originClub.reputation + 4 && !player.isTransferListed && player.age >= 24;
+  if (isIndispensableCore) {
+    return {
+      accepted: false,
+      reason: `${originClub.name} considera ${player.name} peça-chave do elenco e só negocia transferência definitiva.`,
+    };
+  }
+
+  const requiredShare =
+    Math.round(
+      clamp(
+        0.55 +
+          (player.overall >= originClub.reputation ? 0.15 : 0) +
+          (player.age <= 22 && !player.isTransferListed ? 0.1 : 0) -
+          (player.isTransferListed ? 0.15 : 0) +
+          (durationSeasons === 2 ? 0.05 : 0),
+        0.4,
+        0.95,
+      ) * 20,
+    ) / 20;
+
+  if (share + 0.001 < requiredShare) {
+    return {
+      accepted: false,
+      reason: `${originClub.shortName} exige que o ${targetClub.shortName} cubra pelo menos ${Math.round(requiredShare * 100)}% do salário.`,
+      suggestedWageSharePct: requiredShare,
+    };
+  }
+
+  return {
+    accepted: true,
+    reason: `${originClub.name} liberou ${player.name} por empréstimo ao ${targetClub.shortName} por ${durationSeasons} temporada${durationSeasons > 1 ? 's' : ''}!`,
+  };
+}
+
 /**
  * Allows the user (or engine) to loan an active senior squad player to another club
  * preserving the same Player ID and returning automatically at endSeason.
@@ -1495,7 +1790,28 @@ export function loanPlayerToClub(params: {
     return { state: migrated, ok: false, message: 'Clube de origem não encontrado.' };
   }
 
-  const endSeason = params.endSeason ?? migrated.season;
+  const originSquadBefore = Object.values(migrated.players).filter(
+    (p) => p.clubId === originClub.id && isSeniorSquadPlayer(p),
+  );
+  const targetSquadBefore = Object.values(migrated.players).filter(
+    (p) => p.clubId === targetClub.id && isSeniorSquadPlayer(p),
+  );
+  if (originSquadBefore.length <= 14) {
+    return { state: migrated, ok: false, message: `${originClub.shortName} não possui elenco suficiente para emprestar.` };
+  }
+  if (
+    player.position === 'GOL' &&
+    originSquadBefore.filter((p) => p.position === 'GOL').length <= 2
+  ) {
+    return { state: migrated, ok: false, message: `${originClub.shortName} precisa manter ao menos 2 goleiros no elenco.` };
+  }
+  if (targetSquadBefore.length >= 27) {
+    return { state: migrated, ok: false, message: `${targetClub.name} atingiu o limite máximo do elenco.` };
+  }
+
+  const maxAllowedEndSeason = migrated.season + Math.max(1, player.contractYears) - 1;
+  const requestedEnd = params.endSeason ?? migrated.season;
+  const endSeason = clamp(requestedEnd, migrated.season, maxAllowedEndSeason);
   const wageSharePct = clamp(params.wageSharePct ?? 0.65, 0.3, 1.0);
   const eco: FootballEcosystemState = {
     ...migrated.ecosystem!,
@@ -1521,7 +1837,7 @@ export function loanPlayerToClub(params: {
     round: migrated.currentRound,
     kind: 'emprestimo',
     title: `Emprestado ao ${targetClub.shortName}`,
-    detail: `Cedido pelo ${originClub.shortName} até o fim da Temporada ${endSeason} para ganhar rodagem.`,
+    detail: `Cedido pelo ${originClub.shortName} até o fim da Temporada ${endSeason} (${Math.round(wageSharePct * 100)}% do salário).`,
     clubId: targetClub.id,
     clubName: targetClub.name,
   };

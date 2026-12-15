@@ -2102,6 +2102,7 @@ export function offerAcademySpotToProspect(
     };
     const signedByRival: Player = {
       ...rivalDraft,
+      transferHistory: [],
       formationRecord: recordFormativeSeasonForPlayer(
         rivalDraft,
         bestRival.club,
@@ -2238,6 +2239,7 @@ export function offerAcademySpotToProspect(
   };
   const enrolledPlayer: Player = {
     ...enrolledDraft,
+    transferHistory: [],
     formationRecord: recordFormativeSeasonForPlayer(
       enrolledDraft,
       club,
@@ -2755,6 +2757,7 @@ export function advanceRegionalCaptureRound(state: GameState): GameState {
         };
         const enrolled: Player = {
           ...enrolledDraft,
+          transferHistory: [],
           formationRecord: recordFormativeSeasonForPlayer(
             enrolledDraft,
             aiClub,

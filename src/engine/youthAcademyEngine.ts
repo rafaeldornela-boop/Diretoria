@@ -1882,6 +1882,65 @@ export function runAnnualYouthDevelopmentAndAI(params: {
         }
         setBucket(catId, kept);
       }
+
+      // Post-release cleanup: promote remaining over-age AI youths into newly opened upper brackets or release cleanly
+      for (const catId of ['sub18', 'sub17', 'sub15'] as YouthCategoryId[]) {
+        const spec = YOUTH_CATEGORY_SPECS[catId];
+        const nextCat = getNextActiveCategoryUp(activeAcademy, catId);
+        const curBucket = getBucket(catId);
+        if (!curBucket.some((yp) => yp.age > spec.maxAge)) continue;
+
+        const retained: Player[] = [];
+        const targetBucket = nextCat ? [...getBucket(nextCat)] : null;
+        const targetCap = nextCat ? activeAcademy.categories[nextCat].maxCapacity : 0;
+
+        for (const yp of curBucket) {
+          if (yp.age <= spec.maxAge) {
+            retained.push(yp);
+            continue;
+          }
+          if (nextCat && targetBucket && targetBucket.length < targetCap) {
+            const nextSpec = YOUTH_CATEGORY_SPECS[nextCat];
+            const moved: Player = {
+              ...yp,
+              youthCategory: nextCat,
+              ageLimitWarning: yp.age >= nextSpec.alertAge,
+            };
+            nextPlayers[yp.id] = moved;
+            targetBucket.push(moved);
+            continue;
+          }
+          const entersFreeMarket =
+            yp.age >= 17 &&
+            yp.overall >= 65 &&
+            currentSeniorFreeAgents < 80 &&
+            rng() < 0.35;
+          if (entersFreeMarket) {
+            nextPlayers[yp.id] = {
+              ...yp,
+              clubId: null,
+              squadLevel: 'senior',
+              youthCategory: undefined,
+              ageLimitWarning: false,
+              contractYears: 0,
+              isTransferListed: true,
+              wage: calculateWeeklyWage(yp.overall),
+              marketValue: calculateMarketValue(yp.overall, yp.potential, yp.age),
+            };
+            releasedToFreeAgencyIds.push(yp.id);
+            currentSeniorFreeAgents++;
+          } else {
+            delete nextPlayers[yp.id];
+          }
+          clubSeasonStats[clubId].releases++;
+          activeAcademy.categories[catId].lastSeasonReleases++;
+        }
+
+        setBucket(catId, retained);
+        if (nextCat && targetBucket) {
+          setBucket(nextCat, targetBucket);
+        }
+      }
     } else {
       // User club: NEVER auto-promote; give 1 grace season with alert at age 20->21 in Sub-20,
       // then enforce hard over-age exit at age >= 22 (Sub-20) or maxAge + 2 (blocked lower categories).

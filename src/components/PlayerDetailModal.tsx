@@ -60,6 +60,7 @@ interface PlayerDetailModalProps {
   isUserPlayer: boolean;
   onClose: () => void;
   onOpenTransferModal?: (player: Player) => void;
+  onOpenLoanModal?: (player: Player, direction: 'in' | 'out') => void;
   onToggleTransferList?: (playerId: string) => void;
   onSellPlayer?: (playerId: string) => void;
   onTalkToPlayer?: (player: Player) => void;
@@ -116,6 +117,7 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
   isUserPlayer,
   onClose,
   onOpenTransferModal,
+  onOpenLoanModal,
   onToggleTransferList,
   onSellPlayer,
   onTalkToPlayer,
@@ -1071,30 +1073,51 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                   Conversar no Gabinete
                 </button>
               )}
-              {onToggleTransferList && (
-                <button
-                  type="button"
-                  onClick={() => onToggleTransferList(player.id)}
-                  className="px-4 py-2 text-xs font-semibold rounded-lg bg-[#19232E] hover:bg-[#233140] border border-white/10 text-slate-200 flex items-center gap-1.5 cursor-pointer"
-                >
-                  <ArrowLeftRight className="w-3.5 h-3.5" />
-                  {player.isTransferListed
-                    ? 'Remover da Lista de Transferências'
-                    : 'Listar para Transferência'}
-                </button>
-              )}
-              {onSellPlayer && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onSellPlayer(player.id);
-                    onClose();
-                  }}
-                  className="px-4 py-2 text-xs font-semibold rounded-lg bg-amber-600 hover:bg-amber-500 text-white flex items-center gap-1.5 cursor-pointer"
-                >
-                  <DollarSign className="w-3.5 h-3.5" />
-                  Vender por {formatMoney(Math.round(player.marketValue * 0.95))}
-                </button>
+              {player.activeLoan ? (
+                <span className="text-xs text-sky-300/90 bg-sky-950/35 border border-sky-500/25 px-3 py-2 rounded-lg">
+                  Emprestado pelo {player.activeLoan.originClubName} até o fim da T{player.activeLoan.endSeason} ({Math.round(player.activeLoan.wageSharePct * 100)}% do salário assumido).
+                </span>
+              ) : (
+                <>
+                  {onToggleTransferList && (
+                    <button
+                      type="button"
+                      onClick={() => onToggleTransferList(player.id)}
+                      className="px-4 py-2 text-xs font-semibold rounded-lg bg-[#19232E] hover:bg-[#233140] border border-white/10 text-slate-200 flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <ArrowLeftRight className="w-3.5 h-3.5" />
+                      {player.isTransferListed
+                        ? 'Remover da Lista de Transferências'
+                        : 'Listar para Transferência'}
+                    </button>
+                  )}
+                  {onOpenLoanModal && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenLoanModal(player, 'out');
+                      }}
+                      className="px-4 py-2 text-xs font-semibold rounded-lg bg-sky-600/20 hover:bg-sky-600/35 border border-sky-500/40 text-sky-300 flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <ArrowLeftRight className="w-3.5 h-3.5" />
+                      Emprestar Jogador
+                    </button>
+                  )}
+                  {onSellPlayer && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSellPlayer(player.id);
+                        onClose();
+                      }}
+                      className="px-4 py-2 text-xs font-semibold rounded-lg bg-amber-600 hover:bg-amber-500 text-white flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <DollarSign className="w-3.5 h-3.5" />
+                      Vender por {formatMoney(Math.round(player.marketValue * 0.95))}
+                    </button>
+                  )}
+                </>
               )}
             </>
           ) : player.careerStatus === 'retired' ? (
@@ -1104,6 +1127,12 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
           ) : isCaptureProspect ? (
             <span className="text-xs text-slate-400">
               Use os controles da Rede de Captação para acompanhar, avaliar no CT ou oferecer vaga na base.
+            </span>
+          ) : player.activeLoan ? (
+            <span className="text-xs text-sky-300/90 bg-sky-950/30 border border-sky-500/25 px-3 py-2 rounded-lg">
+              {player.activeLoan.originClubId === state?.userClubId
+                ? `Atleta do seu clube emprestado ao ${player.activeLoan.loanClubName} até o fim da Temporada ${player.activeLoan.endSeason} (${Math.round(player.activeLoan.wageSharePct * 100)}% do salário coberto).`
+                : `Atleta emprestado (${player.activeLoan.originClubName} → ${player.activeLoan.loanClubName}) até o fim da Temporada ${player.activeLoan.endSeason} — indisponível para novas negociações.`}
             </span>
           ) : (
             <>
@@ -1125,6 +1154,18 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                 >
                   <Binoculars className="w-3.5 h-3.5" />
                   Relatório de Olheiro (R$ 60 mil)
+                </button>
+              )}
+              {onOpenLoanModal && player.clubId !== null && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenLoanModal(player, 'in');
+                  }}
+                  className="px-4 py-2 text-xs font-semibold rounded-lg bg-sky-600/25 hover:bg-sky-600/40 border border-sky-500/40 text-sky-200 cursor-pointer"
+                >
+                  Propor Empréstimo
                 </button>
               )}
               {onOpenTransferModal && (

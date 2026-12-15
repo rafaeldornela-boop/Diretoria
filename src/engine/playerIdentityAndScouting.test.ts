@@ -33,6 +33,7 @@ import {
   TOTAL_SEASON_ROUNDS,
 } from './seasonEngine';
 import { executePresidentConversation } from './presidentConversationEngine';
+import { isSeniorSquadPlayer } from './worldPopulationEngine';
 import { Club, Player, PlayerAttributes, Scout } from '../types/game';
 
 function makeAttrs(overrides: Partial<PlayerAttributes>): PlayerAttributes {
@@ -58,7 +59,7 @@ test('1. Escala 0-10 formatada corretamente e geração procedural equilibrada e
   assert.equal(formatAttributeRange(80, 80), '8,0');
 
   const state = createNewGameState('flamengo');
-  const allPlayers = Object.values(state.players);
+  const seniorPlayers = Object.values(state.players).filter(isSeniorSquadPlayer);
 
   const avgByLeague = (leagueId: string) => {
     const clubIds = new Set(
@@ -66,7 +67,7 @@ test('1. Escala 0-10 formatada corretamente e geração procedural equilibrada e
         .filter((c) => c.leagueId === leagueId)
         .map((c) => c.id),
     );
-    const list = allPlayers.filter((p) => p.clubId && clubIds.has(p.clubId));
+    const list = seniorPlayers.filter((p) => p.clubId && clubIds.has(p.clubId));
     return list.reduce((s, p) => s + p.overall, 0) / Math.max(1, list.length);
   };
 
@@ -80,7 +81,7 @@ test('1. Escala 0-10 formatada corretamente e geração procedural equilibrada e
   assert.ok(avgC > avgD + 2, `Série C (${avgC.toFixed(1)}) deve ser superior à Série D (${avgD.toFixed(1)})`);
 
   // Check real attribute specialization (non-uniform clones): outfield players should have clear spread between best & worst outfield attribute
-  const outfield = allPlayers.filter((p) => p.position !== 'GOL');
+  const outfield = seniorPlayers.filter((p) => p.position !== 'GOL');
   const spreads = outfield.map((p) => {
     const vals = [
       p.attributes.finishing,
@@ -236,7 +237,7 @@ test('3. Personalidade, características especiais e ambições são coerentes (
 
   // Verify Temperamental vs Profissional exemplar produce different morale reactions to criticism
   const baseState = createNewGameState('flamengo');
-  const squad = Object.values(baseState.players).filter((p) => p.clubId === 'flamengo');
+  const squad = Object.values(baseState.players).filter((p) => p.clubId === 'flamengo' && isSeniorSquadPlayer(p));
   const pA = squad[0];
   const pB = squad[1];
 
@@ -261,7 +262,7 @@ test('3. Personalidade, características especiais e ambições são coerentes (
 test('4. Scouting multi-fonte: Olheiros com incerteza real, Observador progressivo e Diretor que pode discordar', () => {
   let state = createNewGameState('flamengo');
   const externalTarget = Object.values(state.players).find(
-    (p) => p.clubId !== 'flamengo' && p.clubId !== null && p.position === 'ATA',
+    (p) => isSeniorSquadPlayer(p) && p.clubId !== 'flamengo' && p.clubId !== null && p.position === 'ATA',
   )!;
 
   // Before any scouting/observation, visibility hides exact attributes
@@ -442,6 +443,7 @@ test('5. Motor de partida 3D (LiveMatchEngine) responde de verdade a atributos, 
     });
 
     for (let step = 0; step < 3000 && engine.state.phase !== 'fulltime'; step++) {
+      if (engine.state.phase === 'halftime') engine.resumeSecondHalf();
       engine.step(0.15, 2.0);
     }
 
@@ -473,9 +475,9 @@ test('5. Motor de partida 3D (LiveMatchEngine) responde de verdade a atributos, 
 test('6. Evolução de temporada atualiza atributos individuais, sincroniza perfil e mantém compatibilidade de saves antigos', () => {
   let state = createNewGameState('flamengo');
 
-  // Pick a young player with room to grow and give him heavy minutes + Profissional exemplar
+  // Pick a young senior player with room to grow and give him heavy minutes + Profissional exemplar
   const youngId = Object.values(state.players).find(
-    (p) => p.clubId === 'flamengo' && p.age <= 22 && p.potential > p.overall + 4,
+    (p) => isSeniorSquadPlayer(p) && p.clubId === 'flamengo' && p.age <= 22 && p.potential > p.overall + 4,
   )?.id;
 
   // Simulate full season & advance to Season 2

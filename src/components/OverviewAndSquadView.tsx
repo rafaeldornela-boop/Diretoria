@@ -18,6 +18,7 @@ interface OverviewAndSquadViewProps {
   userClub: Club;
   leagueName: string;
   squad: Player[];
+  loanedOutPlayers?: Player[];
   nextFixture: Fixture | null;
   opponentClub: Club | null;
   lastMatch: Fixture | null;
@@ -46,6 +47,7 @@ export const OverviewAndSquadView: React.FC<OverviewAndSquadViewProps> = ({
   userClub,
   leagueName,
   squad,
+  loanedOutPlayers = [],
   nextFixture,
   opponentClub,
   lastMatch,
@@ -415,8 +417,10 @@ export const OverviewAndSquadView: React.FC<OverviewAndSquadViewProps> = ({
             const isStarter = starterSet.has(p.id);
             const avg =
               p.seasonStats.ratingCount > 0
-                ? (p.seasonStats.ratingSum / p.seasonStats.ratingCount).toFixed(1)
+                ? (p.seasonStats.ratingSum / p.seasonStats.ratingCount).toFixed(1).replace('.', ',')
                 : '—';
+            const topQuals = getTopAttributeHighlights(p, 1);
+            const isLoanedIn = p.activeLoan?.loanClubId === userClub.id;
             return (
               <div key={p.id} className="p-3.5 space-y-2.5">
                 <div className="flex items-center justify-between gap-3">
@@ -435,25 +439,29 @@ export const OverviewAndSquadView: React.FC<OverviewAndSquadViewProps> = ({
                       age={p.age}
                     />
                     <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="px-1.5 py-0.5 rounded bg-white/8 text-[10px] font-mono font-bold text-slate-200">
                           {p.position}
                         </span>
                         <span className="text-sm font-bold text-white truncate">{p.name}</span>
+                        {isLoanedIn && (
+                          <span className="px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-[10px] font-semibold text-sky-300 shrink-0">
+                            Emprestado
+                          </span>
+                        )}
                       </div>
                       <div className="text-[11px] text-slate-400 truncate mt-0.5">
                         <span className={isStarter ? 'text-emerald-400 font-semibold' : 'text-slate-400'}>
                           {isStarter ? 'Titular' : 'Reserva'}
                         </span>{' '}
-                        · {p.age}a · {p.role}
+                        · {p.age}a · {p.playingProfile}
                       </div>
                     </div>
                   </button>
 
                   <div className="text-right font-mono tabular-nums shrink-0">
-                    <div className="text-base font-extrabold text-white">
-                      {p.overall}{' '}
-                      <span className="text-xs font-semibold text-emerald-400">/{p.potential}</span>
+                    <div className="text-sm font-bold text-sky-300">
+                      {topQuals[0] ? `${topQuals[0].label.split(' ')[0]} ${formatTenScale(topQuals[0].value)}` : '—'}
                     </div>
                     <div className="text-[10px] text-amber-400">Nota {avg}</div>
                   </div>
@@ -504,6 +512,7 @@ export const OverviewAndSquadView: React.FC<OverviewAndSquadViewProps> = ({
                     ? (p.seasonStats.ratingSum / p.seasonStats.ratingCount).toFixed(1).replace('.', ',')
                     : '—';
                 const topQuals = getTopAttributeHighlights(p, 2);
+                const isLoanedIn = p.activeLoan?.loanClubId === userClub.id;
                 return (
                   <tr
                     key={p.id}
@@ -515,7 +524,14 @@ export const OverviewAndSquadView: React.FC<OverviewAndSquadViewProps> = ({
                         onClick={() => onInspectPlayer(p)}
                         className="text-left hover:text-emerald-400 cursor-pointer"
                       >
-                        <div className="font-semibold text-white">{p.name}</div>
+                        <div className="font-semibold text-white flex items-center gap-1.5 flex-wrap">
+                          <span>{p.name}</span>
+                          {isLoanedIn && (
+                            <span className="px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-[10px] font-semibold text-sky-300">
+                              Emprestado ({p.activeLoan?.originClubName})
+                            </span>
+                          )}
+                        </div>
                         <div className="text-[11px] text-slate-400">
                           {p.nationality} · {p.specialTraits?.[0] || p.trait}
                         </div>
@@ -575,6 +591,54 @@ export const OverviewAndSquadView: React.FC<OverviewAndSquadViewProps> = ({
           </table>
         </div>
       </div>
+
+      {loanedOutPlayers && loanedOutPlayers.length > 0 && (
+        <div className="bg-[#121A22] border border-sky-500/25 rounded-xl overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-white/10 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-display text-sm font-bold text-white flex items-center gap-2">
+              Atletas Emprestados pelo Clube ({loanedOutPlayers.length})
+            </h2>
+            <span className="text-xs text-slate-400">
+              Retorno automático garantido preservando histórico e evolução
+            </span>
+          </div>
+          <div className="divide-y divide-white/8">
+            {loanedOutPlayers.map((lp) => {
+              const loan = lp.activeLoan;
+              return (
+                <div
+                  key={lp.id}
+                  className="px-5 py-3 flex flex-wrap items-center justify-between gap-3 text-xs hover:bg-white/[0.02]"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onInspectPlayer(lp)}
+                    className="text-left hover:text-sky-300 cursor-pointer"
+                  >
+                    <div className="font-semibold text-white">
+                      {lp.name}{' '}
+                      <span className="font-mono text-[11px] text-slate-400">
+                        ({lp.position} · {lp.age}a)
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      Cedido ao <span className="text-sky-300 font-semibold">{loan?.loanClubName || 'Clube'}</span> · Retorna fim da T{loan?.endSeason ?? season}
+                    </div>
+                  </button>
+                  <div className="font-mono tabular-nums text-right">
+                    <div className="text-emerald-300 font-semibold">
+                      {Math.round((loan?.wageSharePct ?? 0.65) * 100)}% do salário coberto
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      Jogos na T{season}: {lp.seasonStats.matches}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

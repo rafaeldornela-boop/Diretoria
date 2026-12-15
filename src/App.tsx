@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   BarChart3,
@@ -69,7 +69,9 @@ import {
   executePresidentConversation,
 } from './engine/presidentConversationEngine';
 import {
+  createEcosystemNewsArticle,
   createInitialNewsFeed,
+  prependNewsArticles,
   publishBoardStatement,
 } from './engine/newsEngine';
 import { migrateGameStateIdentity } from './engine/playerIdentityEngine';
@@ -105,7 +107,10 @@ import {
   migrateYouthDevelopmentState,
   startYouthSpecialProgram,
 } from './engine/youthDevelopmentEngine';
-import { migrateFootballEcosystemState } from './engine/footballEcosystemEngine';
+import {
+  loanPlayerToClub,
+  migrateFootballEcosystemState,
+} from './engine/footballEcosystemEngine';
 import { formatMoney } from './utils/format';
 import { TitleScreen } from './components/TitleScreen';
 import { ClubCrest } from './components/ClubCrest';
@@ -125,12 +130,11 @@ import { TransferNegotiationModal } from './components/TransferNegotiationModal'
 import { SeasonEndModal } from './components/SeasonEndModal';
 
 const STORAGE_KEY = 'tatica_pro_3d_save_v2';
+const IDB_NAME = 'diretoria_saves_db';
+const IDB_STORE = 'saves';
 
-function loadSavedState(): GameState | null {
+function migrateParsedSave(parsed: GameState | null | undefined): GameState | null {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as GameState;
     if (
       parsed &&
       parsed.clubs &&
@@ -171,15 +175,120 @@ function loadSavedState(): GameState | null {
   return null;
 }
 
+function readLegacyLocalSave(): GameState | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return null;
+    return migrateParsedSave(JSON.parse(raw) as GameState);
+  } catch {
+    return null;
+  }
+}
+
+function openSaveDatabase(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) {
+          db.createObjectStore(IDB_STORE);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function readSaveFromIndexedDB(): Promise<GameState | null> {
+  const db = await openSaveDatabase();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const store = tx.objectStore(IDB_STORE);
+      const getReq = store.get(STORAGE_KEY);
+      getReq.onsuccess = () => {
+        const raw = getReq.result as GameState | undefined;
+        resolve(migrateParsedSave(raw));
+      };
+      getReq.onerror = () => resolve(null);
+      tx.oncomplete = () => db.close();
+      tx.onerror = () => {
+        db.close();
+        resolve(null);
+      };
+    } catch {
+      db.close();
+      resolve(null);
+    }
+  });
+}
+
+async function writeSaveToIndexedDB(state: GameState): Promise<boolean> {
+  const db = await openSaveDatabase();
+  if (!db) return false;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      const store = tx.objectStore(IDB_STORE);
+      const putReq = store.put(state, STORAGE_KEY);
+      putReq.onerror = () => resolve(false);
+      tx.oncomplete = () => {
+        db.close();
+        resolve(true);
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve(false);
+      };
+    } catch {
+      db.close();
+      resolve(false);
+    }
+  });
+}
+
+async function persistSaveState(state: GameState): Promise<void> {
+  const okIdb = await writeSaveToIndexedDB(state);
+  if (okIdb) {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem(STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return;
+  }
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 export default function App() {
   const isAutostart =
     typeof window !== 'undefined' &&
     new URLSearchParams(window.location.search).get('autostart') === '1';
 
-  const savedInitial = useMemo(() => loadSavedState(), []);
-  const [gameState, setGameState] = useState<GameState>(() =>
-    savedInitial || createNewGameState('flamengo'),
+  const legacyInitial = useMemo(() => readLegacyLocalSave(), []);
+  const savedCareerRef = useRef<GameState | null>(legacyInitial);
+  const [hasSavedCareer, setHasSavedCareer] = useState<boolean>(
+    () => legacyInitial !== null,
   );
+  const [gameState, setGameState] = useState<GameState>(
+    () => legacyInitial || createNewGameState('flamengo'),
+  );
+  const latestGameStateRef = useRef<GameState>(gameState);
   const [screen, setScreen] = useState<GameScreen>(() =>
     isAutostart ? 'playing' : 'title',
   );
@@ -190,23 +299,54 @@ export default function App() {
   const [youthDevTargetPlayerId, setYouthDevTargetPlayerId] = useState<string | null>(null);
   const [conversationTarget, setConversationTarget] = useState<ConversationTarget | null>(null);
   const [inspectedPlayer, setInspectedPlayer] = useState<Player | null>(null);
-  const [negotiatingPlayer, setNegotiatingPlayer] = useState<Player | null>(null);
+  const [negotiationTarget, setNegotiationTarget] = useState<{
+    player: Player;
+    mode: 'transfer' | 'loan';
+    direction: 'in' | 'out';
+  } | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [mobileMoreOpen, setMobileMoreOpen] = useState<boolean>(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void readSaveFromIndexedDB().then((idbSave) => {
+      if (cancelled) return;
+      if (idbSave) {
+        savedCareerRef.current = idbSave;
+        setHasSavedCareer(true);
+      } else if (legacyInitial) {
+        void writeSaveToIndexedDB(legacyInitial);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [legacyInitial]);
 
   useEffect(() => {
     document.body.dataset.state = screen === 'title' ? 'title' : 'playing';
   }, [screen]);
 
   useEffect(() => {
-    if (screen === 'playing') {
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(gameState));
-      } catch {
-        // Ignore storage quota errors
-      }
-    }
+    latestGameStateRef.current = gameState;
+    if (screen !== 'playing') return;
+    savedCareerRef.current = gameState;
+    setHasSavedCareer(true);
+    const timer = window.setTimeout(() => {
+      void persistSaveState(latestGameStateRef.current);
+    }, 350);
+    return () => window.clearTimeout(timer);
   }, [gameState, screen]);
+
+  useEffect(() => {
+    const handleFlush = () => {
+      if (screen === 'playing') {
+        void persistSaveState(latestGameStateRef.current);
+      }
+    };
+    window.addEventListener('pagehide', handleFlush);
+    return () => window.removeEventListener('pagehide', handleFlush);
+  }, [screen]);
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
@@ -219,6 +359,16 @@ export default function App() {
     () =>
       Object.values(gameState.players).filter(
         (p) => p.clubId === userClub.id && isSeniorSquadPlayer(p),
+      ),
+    [gameState.players, userClub.id],
+  );
+  const loanedOutPlayers = useMemo(
+    () =>
+      Object.values(gameState.players).filter(
+        (p) =>
+          isSeniorSquadPlayer(p) &&
+          p.activeLoan?.originClubId === userClub.id &&
+          p.clubId !== userClub.id,
       ),
     [gameState.players, userClub.id],
   );
@@ -284,6 +434,10 @@ export default function App() {
   const handleStartNewCareer = (clubId: string) => {
     const careerSeed = (Math.floor(Math.random() * 1_900_000_000) + 1) ^ (Date.now() & 0x3fffffff);
     const fresh = createNewGameState(clubId, undefined, { worldSeed: Math.abs(careerSeed) || 1 });
+    latestGameStateRef.current = fresh;
+    savedCareerRef.current = fresh;
+    setHasSavedCareer(true);
+    void persistSaveState(fresh);
     setGameState(fresh);
     setScreen('playing');
     setActiveTab('overview');
@@ -292,6 +446,10 @@ export default function App() {
   const handleStartCustomHometown = (options: CustomClubOptions) => {
     const careerSeed = (Math.floor(Math.random() * 1_900_000_000) + 1) ^ (Date.now() & 0x3fffffff);
     const fresh = createNewGameState('hometown_fc', options, { worldSeed: Math.abs(careerSeed) || 1 });
+    latestGameStateRef.current = fresh;
+    savedCareerRef.current = fresh;
+    setHasSavedCareer(true);
+    void persistSaveState(fresh);
     setGameState(fresh);
     setScreen('playing');
     setActiveTab('hometown');
@@ -299,8 +457,16 @@ export default function App() {
   };
 
   const handleContinueCareer = () => {
-    if (savedInitial) {
-      setGameState(savedInitial);
+    if (savedCareerRef.current) {
+      setGameState(savedCareerRef.current);
+    } else {
+      void readSaveFromIndexedDB().then((idbSave) => {
+        const recovered = idbSave || readLegacyLocalSave();
+        if (recovered) {
+          savedCareerRef.current = recovered;
+          setGameState(recovered);
+        }
+      });
     }
     setScreen('playing');
     setActiveTab('overview');
@@ -464,15 +630,55 @@ export default function App() {
     }));
   };
 
-  // Transfers, Scouting & Finance Handlers
+  // Transfers, Loans, Scouting & Finance Handlers
   const handleCompleteTransfer = (
     playerId: string,
     fee: number,
     wage: number,
     years: number,
   ) => {
+    const pName = gameState.players[playerId]?.name;
     setGameState((prev) => executeTransfer(prev, playerId, fee, wage, years));
-    showToast(`${gameState.players[playerId]?.name} contratado!`);
+    showToast(`${pName || 'Jogador'} contratado!`);
+  };
+
+  const handleCompleteLoan = (
+    playerId: string,
+    targetClubId: string,
+    durationSeasons: 1 | 2,
+    wageSharePct: number,
+  ) => {
+    const endSeason = gameState.season + durationSeasons - 1;
+    const res = loanPlayerToClub({
+      state: gameState,
+      playerId,
+      targetClubId,
+      endSeason,
+      wageSharePct,
+    });
+    if (!res.ok) {
+      showToast(res.message);
+      return;
+    }
+    const loanedPlayer = res.state.players[playerId];
+    const originName = loanedPlayer.activeLoan?.originClubName || 'Clube';
+    const destName = loanedPlayer.activeLoan?.loanClubName || 'Clube';
+    const article = createEcosystemNewsArticle({
+      id: `news_loan_s${gameState.season}_r${gameState.currentRound}_${playerId}`,
+      season: gameState.season,
+      round: gameState.currentRound,
+      category: 'mercado',
+      outlet: 'Portal Mercado FC',
+      headline: `Empréstimo fechado: ${loanedPlayer.name} defenderá o ${destName}`,
+      summary: `O ${originName} cedeu ${loanedPlayer.name} (${loanedPlayer.position}) ao ${destName} até o fim da Temporada ${endSeason}, com ${Math.round(wageSharePct * 100)}% do salário coberto pelo destino.`,
+      relatedClubId: gameState.userClubId,
+      relatedPlayerId: playerId,
+    });
+    setGameState({
+      ...res.state,
+      newsFeed: prependNewsArticles(res.state.newsFeed, [article]),
+    });
+    showToast(res.message);
   };
 
   const handleToggleTransferList = (playerId: string) => {
@@ -489,7 +695,12 @@ export default function App() {
   };
 
   const handleSellPlayer = (playerId: string) => {
-    const pName = gameState.players[playerId]?.name;
+    const target = gameState.players[playerId];
+    if (target?.activeLoan) {
+      showToast('Atleta emprestado não pode ser vendido durante o empréstimo.');
+      return;
+    }
+    const pName = target?.name;
     setGameState((prev) => sellUserPlayer(prev, playerId));
     showToast(`${pName} vendido e valor creditado ao caixa.`);
   };
@@ -754,7 +965,13 @@ export default function App() {
   };
 
   const handleStartNextSeason = () => {
-    setGameState((prev) => startNextSeason(prev));
+    setGameState((prev) => {
+      const next = startNextSeason(prev);
+      latestGameStateRef.current = next;
+      savedCareerRef.current = next;
+      void persistSaveState(next);
+      return next;
+    });
     setActiveTab('overview');
     showToast(`Temporada ${gameState.season + 1} iniciada!`);
   };
@@ -764,7 +981,7 @@ export default function App() {
       <TitleScreen
         leagues={gameState.leagues}
         clubs={gameState.clubs}
-        hasSavedCareer={savedInitial !== null}
+        hasSavedCareer={hasSavedCareer}
         onStartCareer={handleStartNewCareer}
         onStartCustomHometown={handleStartCustomHometown}
         onContinueCareer={handleContinueCareer}
@@ -1162,6 +1379,7 @@ export default function App() {
                 userClub={userClub}
                 leagueName={userLeague?.name || 'Liga'}
                 squad={userSquad}
+                loanedOutPlayers={loanedOutPlayers}
                 nextFixture={nextFixture}
                 opponentClub={opponentClub}
                 lastMatch={gameState.lastMatchResult}
@@ -1273,7 +1491,9 @@ export default function App() {
                 players={gameState.players}
                 userClub={userClub}
                 onInspectPlayer={setInspectedPlayer}
-                onNegotiatePlayer={setNegotiatingPlayer}
+                onNegotiatePlayer={(p) =>
+                  setNegotiationTarget({ player: p, mode: 'transfer', direction: 'in' })
+                }
                 onToggleObservePlayer={handleToggleObservePlayer}
                 onRequestScoutReport={handleRequestScoutReport}
               />
@@ -1293,7 +1513,9 @@ export default function App() {
                 onToggleShortlist={handleToggleShortlist}
                 onToggleObservePlayer={handleToggleObservePlayer}
                 onInspectPlayer={setInspectedPlayer}
-                onNegotiatePlayer={setNegotiatingPlayer}
+                onNegotiatePlayer={(p) =>
+                  setNegotiationTarget({ player: p, mode: 'transfer', direction: 'in' })
+                }
               />
             )}
 
@@ -1301,6 +1523,7 @@ export default function App() {
               <FinancesView
                 club={userClub}
                 squad={userSquad}
+                players={gameState.players}
                 scouts={gameState.scouts}
                 records={gameState.finances}
                 ecosystem={gameState.ecosystem}
@@ -1342,7 +1565,12 @@ export default function App() {
             }
             isUserPlayer={currentPlayer.clubId === userClub.id}
             onClose={() => setInspectedPlayer(null)}
-            onOpenTransferModal={(p) => setNegotiatingPlayer(p)}
+            onOpenTransferModal={(p) =>
+              setNegotiationTarget({ player: p, mode: 'transfer', direction: 'in' })
+            }
+            onOpenLoanModal={(p, direction) =>
+              setNegotiationTarget({ player: p, mode: 'loan', direction })
+            }
             onToggleTransferList={handleToggleTransferList}
             onSellPlayer={handleSellPlayer}
             onTalkToPlayer={(p) => handleOpenConversation('players', p.id)}
@@ -1362,21 +1590,29 @@ export default function App() {
         );
       })()}
 
-      {negotiatingPlayer && (
-        <TransferNegotiationModal
-          player={negotiatingPlayer}
-          sellingClub={
-            negotiatingPlayer.clubId
-              ? gameState.clubs[negotiatingPlayer.clubId] || null
-              : null
-          }
-          buyingClub={userClub}
-          clubs={gameState.clubs}
-          ecosystemRules={gameState.ecosystem?.rules}
-          onClose={() => setNegotiatingPlayer(null)}
-          onCompleteTransfer={handleCompleteTransfer}
-        />
-      )}
+      {negotiationTarget && (() => {
+        const targetPlayer =
+          gameState.players[negotiationTarget.player.id] || negotiationTarget.player;
+        return (
+          <TransferNegotiationModal
+            state={gameState}
+            player={targetPlayer}
+            sellingClub={
+              targetPlayer.clubId
+                ? gameState.clubs[targetPlayer.clubId] || null
+                : null
+            }
+            buyingClub={userClub}
+            clubs={gameState.clubs}
+            ecosystemRules={gameState.ecosystem?.rules}
+            initialMode={negotiationTarget.mode}
+            loanDirection={negotiationTarget.direction}
+            onClose={() => setNegotiationTarget(null)}
+            onCompleteTransfer={handleCompleteTransfer}
+            onCompleteLoan={handleCompleteLoan}
+          />
+        );
+      })()}
 
       {isSeasonOver && seasonEndAward && activeTab !== 'match3d' && (
         <SeasonEndModal

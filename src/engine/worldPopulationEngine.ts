@@ -671,7 +671,9 @@ function evolveAndAgeSinglePlayer(
   let nextOverall = player.overall;
   let nextPotential = player.potential;
   const isGK = player.position === 'GOL';
-  const professionalism = player.personality?.professionalism ?? 65;
+  const rawProf = player.personality?.professionalism ?? 65;
+  const isProExemplar = Boolean(player.specialTraits?.includes('Profissional exemplar'));
+  const professionalism = rawProf;
   const consistency = player.personality?.consistency ?? 65;
   const hasGoodEnv = Boolean(club && club.reputation >= 74);
   const playedRegularly = matches >= 10;
@@ -684,7 +686,10 @@ function evolveAndAgeSinglePlayer(
     if (!club) bustChance += 0.16;
     else if (!playedSome) bustChance += 0.08;
     if (professionalism < 58 || player.specialTraits?.includes('Inconsistente')) bustChance += 0.10;
-    if (professionalism >= 80 || player.specialTraits?.includes('Profissional exemplar')) bustChance -= 0.06;
+    if (professionalism >= 80 || isProExemplar) bustChance -= 0.06;
+    if (isProExemplar && hasGoodEnv && matches >= 18 && headroom >= 5 && avgRating >= 6.3) {
+      bustChance = 0;
+    }
 
     // Late-bloomer / surprise overachiever chance
     let breakthroughChance = 0.025;
@@ -714,8 +719,10 @@ function evolveAndAgeSinglePlayer(
         (0.75 + professionalism / 200) *
         (hasGoodEnv ? 1.1 : 0.95);
       const maxStep = player.age <= 20 ? 4 : 3;
+      const minGain =
+        isProExemplar && hasGoodEnv && matches >= 18 && headroom >= 5 && avgRating >= 6.3 ? 1 : 0;
       const expectedGain = Math.min(headroom, Math.round(rng() * maxStep * devFactor));
-      const gain = clamp(expectedGain, 0, Math.min(headroom, maxStep));
+      const gain = clamp(expectedGain, minGain, Math.min(headroom, maxStep));
       nextOverall = clamp(nextOverall + gain, 42, 95);
       // Slight ceiling convergence as players enter mid-20s
       if (player.age >= 22 && gain === 0 && rng() < 0.45) {
@@ -967,6 +974,7 @@ export function runAnnualWorldPopulationCycle(
         careerStatus: 'retired',
         retiredSeason: finishedSeason,
         clubId: null,
+        activeLoan: null,
         squadLevel: 'senior',
         youthCategory: undefined,
         isTransferListed: false,
@@ -1010,12 +1018,14 @@ export function runAnnualWorldPopulationCycle(
     let remainingCount = squad.length;
     for (const candidate of sortedWeakest) {
       if (remainingCount <= 20) break;
+      if (candidate.activeLoan) continue;
       if (candidate.position === 'GOL' && currentGks <= 2) continue;
       if (candidate.contractYears <= 1 && candidate.age >= 24 && rng() < 0.45) {
         if (activeFreeAgents.length < 95) {
           const released: Player = {
             ...candidate,
             clubId: null,
+            activeLoan: null,
             isTransferListed: true,
             contractYears: 0,
           };
@@ -1029,6 +1039,7 @@ export function runAnnualWorldPopulationCycle(
             careerStatus: 'retired',
             retiredSeason: finishedSeason,
             clubId: null,
+            activeLoan: null,
             isTransferListed: false,
             contractYears: 0,
             wage: 0,
@@ -1194,11 +1205,20 @@ export function runAnnualWorldPopulationCycle(
   }
 
   const nextClubs: Record<string, Club> = {};
+  const squadsByClub = new Map<string, Player[]>();
+  for (const p of Object.values(nextPlayers)) {
+    if (p.clubId && isSeniorSquadPlayer(p)) {
+      let arr = squadsByClub.get(p.clubId);
+      if (!arr) {
+        arr = [];
+        squadsByClub.set(p.clubId, arr);
+      }
+      arr.push(p);
+    }
+  }
   for (const clubId of clubIdsSorted) {
     const club = clubs[clubId];
-    const activeSquad = Object.values(nextPlayers).filter(
-      (p) => p.clubId === clubId && isSeniorSquadPlayer(p),
-    );
+    const activeSquad = squadsByClub.get(clubId) ?? [];
     const activeIdsSet = new Set(activeSquad.map((p) => p.id));
 
     const validStarters = club.tactics.starterIds.filter((id) => activeIdsSet.has(id));

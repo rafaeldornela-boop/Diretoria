@@ -479,6 +479,7 @@ export function generateRoundProposals(state: GameState): ExecutiveProposal[] {
     .filter(
       (p) =>
         isSeniorSquadPlayer(p) &&
+        !p.activeLoan &&
         p.clubId !== club.id &&
         p.marketValue <= Math.max(club.transferBudget * 1.15, 1_500_000) &&
         p.overall >= Math.max(60, club.reputation - 12),
@@ -682,7 +683,7 @@ export function resolveExecutiveProposal(
 
   if (proposal.type === 'transfer_recommendation' && proposal.playerId) {
     const target = state.players[proposal.playerId];
-    if (target) {
+    if (target && !target.activeLoan) {
       if (updatedClub.transferBudget < proposal.cost) {
         return state;
       }

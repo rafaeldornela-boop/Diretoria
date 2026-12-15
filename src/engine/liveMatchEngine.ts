@@ -100,18 +100,22 @@ export class LiveMatchEngine {
   private awayPossTicks = 1;
   private momentumAcc = 0;
   private lastMomentumMinute = 0;
+  private rng: () => number;
+  private isBigMatch: boolean;
 
   constructor(
     homeClub: Club,
     awayClub: Club,
     players: Record<string, Player>,
     userClubId: string,
-    _options?: { rng?: () => number; isBigMatch?: boolean },
+    options?: { rng?: () => number; isBigMatch?: boolean },
   ) {
     this.homeClub = structuredClone(homeClub);
     this.awayClub = structuredClone(awayClub);
     this.players = players;
     this.userSide = homeClub.id === userClubId ? 'home' : 'away';
+    this.rng = options?.rng ?? Math.random;
+    this.isBigMatch = Boolean(options?.isBigMatch);
 
     const homeActors = this.buildActors('home', this.homeClub.tactics);
     const awayActors = this.buildActors('away', this.awayClub.tactics);
@@ -185,6 +189,53 @@ export class LiveMatchEngine {
         yellowCard: false,
       };
     });
+  }
+
+  private getFatiguePerformanceFactor(fatigue: number): number {
+    const f = Math.max(25, Math.min(100, fatigue));
+    return 0.72 + (f / 100) * 0.28;
+  }
+
+  private getMentalMatchBonus(player: Player | undefined): number {
+    if (!this.isBigMatch || !player?.specialTraits?.length) return 0;
+    let delta = 0;
+    for (const trait of player.specialTraits) {
+      if (
+        trait === 'Decisivo' ||
+        trait === 'Bom em jogos decisivos' ||
+        trait === 'Forte mentalmente'
+      ) {
+        delta += 0.035;
+      } else if (
+        trait === 'Treme em grandes jogos' ||
+        trait === 'Propenso a perder a concentração'
+      ) {
+        delta -= 0.035;
+      }
+    }
+    return Math.max(-0.08, Math.min(0.08, delta));
+  }
+
+  private drainActorFatigue(
+    actor: LiveActor,
+    tactics: TacticsConfig,
+    simDt: number,
+    effortMult: number,
+  ) {
+    if (actor.isGk) return;
+    const player = this.players[actor.playerId];
+    const stamina = player?.attributes.stamina ?? 70;
+    const staminaResist = Math.max(0.55, Math.min(1.45, 1.68 - (stamina / 100) * 1.15));
+    const pressingMult =
+      tactics.pressing === 'gegenpress'
+        ? 1.3
+        : tactics.pressing === 'contencao'
+          ? 0.84
+          : 1.0;
+    const tempoMult =
+      tactics.tempo === 'veloz' ? 1.12 : tactics.tempo === 'lento' ? 0.88 : 1.0;
+    const drain = 0.48 * staminaResist * pressingMult * tempoMult * effortMult * simDt;
+    actor.fatigue = Math.max(25, actor.fatigue - drain);
   }
 
   public updateUserTactics(newTactics: TacticsConfig) {
@@ -303,6 +354,13 @@ export class LiveMatchEngine {
     this.carrierIdx = 9;
     this.ballInFlight = false;
     this.state.ball = { x: 0, y: 0.22, z: 0, vx: 0, vy: 0, vz: 0 };
+    for (const actor of [...this.state.homeActors, ...this.state.awayActors]) {
+      const p = this.players[actor.playerId];
+      const stamina = p?.attributes.stamina ?? 70;
+      const maxFit = p?.fitness ?? 95;
+      const recovery = actor.isGk ? 4 : 3 + (stamina / 100) * 5;
+      actor.fatigue = Math.min(maxFit, actor.fatigue + recovery);
+    }
     this.state.lastEventBanner = 'Início do 2º Tempo';
     this.state.bannerTimer = 2.5;
   }
@@ -369,7 +427,7 @@ export class LiveMatchEngine {
           this.carrierIdx = this.passTargetIdx;
           this.passTargetIdx = null;
           this.state.ballCarrierId = target.playerId;
-          this.actionCooldown = 0.28 + Math.random() * 0.28;
+          this.actionCooldown = 0.28 + this.rng() * 0.28;
         }
       }
     } else {
@@ -380,7 +438,18 @@ export class LiveMatchEngine {
 
       // Carrier dribbles toward opponent goal
       const atkDir = this.possessionTeam === 'home' ? 1 : -1;
-      const dribbleSpeed = 6.2;
+      const carrierPlayer = this.players[carrier.playerId];
+      const carrierTechPace = carrierPlayer
+        ? (carrierPlayer.attributes.pace + carrierPlayer.attributes.dribbling) / 2
+        : 68;
+      const dribbleSpeed = Math.max(
+        4.2,
+        Math.min(
+          7.6,
+          (5.4 + ((carrierTechPace - 50) / 50) * 1.6) *
+            this.getFatiguePerformanceFactor(carrier.fatigue),
+        ),
+      );
       carrier.x += atkDir * dribbleSpeed * simDt;
       carrier.z += Math.sin(this.state.minute * 0.7 + this.carrierIdx) * 1.8 * simDt;
       carrier.x = Math.max(-49, Math.min(49, carrier.x));
@@ -429,12 +498,27 @@ export class LiveMatchEngine {
       }
     }
 
+    const carrierPlayer = this.players[carrier.playerId];
+    const carrierFatFactor = this.getFatiguePerformanceFactor(carrier.fatigue);
+    const oppPlayer = nearestOpp ? this.players[nearestOpp.playerId] : undefined;
+    const oppFatFactor = nearestOpp ? this.getFatiguePerformanceFactor(nearestOpp.fatigue) : 1;
+    const carrierControl = carrierPlayer
+      ? (carrierPlayer.attributes.dribbling + carrierPlayer.attributes.strength) / 2
+      : 68;
+    const oppDefense = oppPlayer
+      ? (oppPlayer.attributes.tackling + oppPlayer.attributes.marking + oppPlayer.attributes.strength) / 3
+      : 68;
+    const tackleMentalDelta = this.getMentalMatchBonus(oppPlayer) - this.getMentalMatchBonus(carrierPlayer);
+
     const tackleChance =
       nearestDist < 5.5
-        ? 0.18 + (oppMetrics.pressingIntensity - myMetrics.midfieldControl) * 0.003
+        ? 0.18 +
+          (oppMetrics.pressingIntensity - myMetrics.midfieldControl) * 0.003 +
+          (oppDefense * oppFatFactor - carrierControl * carrierFatFactor) * 0.0035 +
+          tackleMentalDelta
         : 0.05;
 
-    if (nearestOpp && Math.random() < Math.max(0.04, Math.min(0.42, tackleChance))) {
+    if (nearestOpp && this.rng() < Math.max(0.04, Math.min(0.45, tackleChance))) {
       nearestOpp.tackles++;
       nearestOpp.actionState = 'tackle';
       nearestOpp.actionTimer = 0.65;
@@ -451,14 +535,23 @@ export class LiveMatchEngine {
 
     // Shoot if in range!
     const shootThreshold = club.tactics.mentality === 'pressao_total' ? 30 : 25;
-    if (!carrier.isGk && distToGoal < shootThreshold && Math.random() < 0.56) {
+    if (!carrier.isGk && distToGoal < shootThreshold && this.rng() < 0.56) {
       this.executeShot(carrier, team);
       return;
     }
 
     // Otherwise pass to a teammate
-    const pObj = this.players[carrier.playerId];
-    const passSkill = pObj ? pObj.attributes.passing : 74;
+    const pObj = carrierPlayer;
+    const passSkill = pObj
+      ? pObj.attributes.passing * 0.72 + pObj.attributes.vision * 0.28
+      : 74;
+    const playmakerBonus =
+      pObj &&
+      (pObj.playingProfile === 'Armador' ||
+        pObj.playingProfile === 'Zagueiro Construtor' ||
+        pObj.playingProfile === 'Volante Construtor')
+        ? 0.025
+        : 0;
     const directBias = club.tactics.passingStyle === 'direto' ? 12 : 4;
 
     let bestTeammate = teamActors[(this.carrierIdx + 1) % 11];
@@ -472,7 +565,7 @@ export class LiveMatchEngine {
         forwardGain * (directBias * 0.18) -
         Math.abs(dist - 18) * 0.3 +
         (mate.isGk ? -25 : 0) +
-        (Math.random() - 0.5) * 18;
+        (this.rng() - 0.5) * 18;
       if (score > bestScore) {
         bestScore = score;
         bestTeammate = mate;
@@ -482,7 +575,17 @@ export class LiveMatchEngine {
     carrier.passesAttempted++;
     carrier.actionState = 'pass';
     carrier.actionTimer = 0.55;
-    const passSuccess = Math.random() < 0.78 + (passSkill - 65) * 0.004;
+    const passSuccessProb = Math.max(
+      0.52,
+      Math.min(
+        0.95,
+        0.78 +
+          (passSkill * carrierFatFactor - 65) * 0.004 +
+          playmakerBonus +
+          this.getMentalMatchBonus(pObj) * 0.5,
+      ),
+    );
+    const passSuccess = this.rng() < passSuccessProb;
 
     if (passSuccess) {
       carrier.passesCompleted++;
@@ -515,7 +618,7 @@ export class LiveMatchEngine {
     const atkDir = isHome ? 1 : -1;
     const goalX = atkDir * 52.5;
     const dist = Math.hypot(goalX - shooter.x, shooter.z);
-    const shotXg = Number(Math.max(0.04, Math.min(0.45, 0.42 - dist * 0.012 + Math.random() * 0.08)).toFixed(2));
+    const shotXg = Number(Math.max(0.04, Math.min(0.45, 0.42 - dist * 0.012 + this.rng() * 0.08)).toFixed(2));
 
     const shooterPlayer = this.players[shooter.playerId];
     const oppActors = isHome ? this.state.awayActors : this.state.homeActors;
@@ -523,7 +626,7 @@ export class LiveMatchEngine {
     const gkPlayer = this.players[oppGk.playerId];
 
     shooter.shots++;
-    shooter.actionState = dist < 13 && Math.random() < 0.28 ? 'header' : 'kick';
+    shooter.actionState = dist < 13 && this.rng() < 0.28 ? 'header' : 'kick';
     shooter.actionTimer = 0.65;
     shooter.xg = Number((shooter.xg + shotXg).toFixed(2));
     if (isHome) {
@@ -536,8 +639,19 @@ export class LiveMatchEngine {
 
     const fin = shooterPlayer ? shooterPlayer.attributes.finishing : 75;
     const gkAttr = gkPlayer ? gkPlayer.attributes.goalkeeping : 76;
-    const goalProb = Math.max(0.08, Math.min(0.46, shotXg * (0.95 + (fin - 72) * 0.012) - (gkAttr - 75) * 0.004));
-    const roll = Math.random();
+    const shooterFatFactor = this.getFatiguePerformanceFactor(shooter.fatigue);
+    const gkFatFactor = this.getFatiguePerformanceFactor(oppGk.fatigue);
+    const mentalDelta = this.getMentalMatchBonus(shooterPlayer) - this.getMentalMatchBonus(gkPlayer);
+    const goalProb = Math.max(
+      0.06,
+      Math.min(
+        0.48,
+        shotXg * (0.95 + (fin * shooterFatFactor - 72) * 0.012) -
+          (gkAttr * gkFatFactor - 75) * 0.004 +
+          mentalDelta,
+      ),
+    );
+    const roll = this.rng();
 
     const pitchX01 = Math.max(5, Math.min(98, ((shooter.x + 52.5) / 105) * 100));
     const pitchY01 = Math.max(8, Math.min(92, ((shooter.z + 34) / 68) * 100));
@@ -546,7 +660,7 @@ export class LiveMatchEngine {
     this.ballInFlight = true;
     this.isShotFlight = true;
     this.flightTeam = team;
-    const targetZ = (Math.random() - 0.5) * 6.5;
+    const targetZ = (this.rng() - 0.5) * 6.5;
     const dx = goalX - this.state.ball.x;
     const dz = targetZ - this.state.ball.z;
     const len = Math.max(1, Math.hypot(dx, dz));
@@ -685,17 +799,23 @@ export class LiveMatchEngine {
       actor.targetX = tx;
       actor.targetZ = tz;
 
-      // Skip overwriting carrier position
+      // Apply carrier fatigue too (dribbling costs higher effort than holding shape)
       if (!this.ballInFlight && hasBall && idx === this.carrierIdx) {
         actor.vx = atkDir * 5.5;
         actor.vz = 0;
+        this.drainActorFatigue(actor, tactics, simDt, 1.18);
         return;
       }
 
       const dx = tx - actor.x;
       const dz = tz - actor.z;
       const dist = Math.hypot(dx, dz);
-      const maxSpeed = actor.isGk ? 6.5 : 7.8;
+      const actorPlayer = this.players[actor.playerId];
+      const pace = actorPlayer?.attributes.pace ?? 70;
+      const fatigueFactor = actor.isGk ? 1 : this.getFatiguePerformanceFactor(actor.fatigue);
+      const maxSpeed = actor.isGk
+        ? 6.5
+        : Math.max(5.2, Math.min(9.2, (6.6 + ((pace - 50) / 50) * 1.8) * fatigueFactor));
 
       if (dist > 0.25) {
         const stepLen = Math.min(dist, maxSpeed * simDt);
@@ -708,11 +828,9 @@ export class LiveMatchEngine {
         actor.vz = 0;
       }
 
-      // Fatigue drain scaled by pressing intensity
-      if (!actor.isGk) {
-        const drainRate = tactics.pressing === 'gegenpress' ? 0.16 : 0.1;
-        actor.fatigue = Math.max(45, actor.fatigue - drainRate * simDt);
-      }
+      // Fatigue drain scaled by player stamina, tactical intensity, tempo, and movement effort
+      const effortMult = dist > 0.25 ? 0.85 + 0.35 * Math.min(1, dist / 8) : 0.45;
+      this.drainActorFatigue(actor, tactics, simDt, effortMult);
     });
   }
 

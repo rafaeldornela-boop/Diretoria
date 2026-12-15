@@ -347,6 +347,9 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                         {p.isTransferListed && c && (
                           <span className="ml-1.5 text-[11px] text-amber-400">· À venda</span>
                         )}
+                        {p.activeLoan && (
+                          <span className="ml-1.5 text-[11px] text-sky-400">· Emprestado</span>
+                        )}
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-300">
                         {p.age}
@@ -382,10 +385,15 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                           )}
                           <button
                             type="button"
+                            disabled={Boolean(p.activeLoan)}
                             onClick={() => onNegotiatePlayer(p)}
-                            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-[11px] cursor-pointer whitespace-nowrap"
+                            className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold whitespace-nowrap ${
+                              p.activeLoan
+                                ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                                : 'bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer'
+                            }`}
                           >
-                            Negociar
+                            {p.activeLoan ? 'Emprestado' : 'Negociar'}
                           </button>
                         </div>
                       </td>

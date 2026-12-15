@@ -2,9 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   applyPermanentTransferWithEcosystem,
+  computeClubEffectiveWeeklyWages,
   computeEcosystemMarketValue,
   DEFAULT_ECOSYSTEM_RULES,
+  evaluateManualLoanOffer,
   getClubFormationReputationBonus,
+  getEligibleLoanDestinations,
   getRegionCaptureQualityBonus,
   loanPlayerToClub,
   makeCityMemoryKey,
@@ -17,6 +20,7 @@ import {
 import {
   advanceRoundAndSimulateOthers,
   createNewGameState,
+  evaluateTransferOffer,
   executeTransfer,
   sellUserPlayer,
   startNextSeason,
@@ -30,6 +34,7 @@ import {
 import {
   promoteYouthPlayerToSenior,
   upgradeClubYouthInfrastructure,
+  YOUTH_CATEGORY_SPECS,
 } from './youthAcademyEngine';
 import { offerAcademySpotToProspect } from './regionalCaptureEngine';
 import { Club, Player } from '../types/game';
@@ -698,4 +703,287 @@ test('10. Simulações globais de longo prazo (10, 20 e 50 temporadas): equilíb
   // Preservar Club import usado em checagem de tipos
   const _clubCheck: Club | undefined = state.clubs['flamengo'];
   assert.ok(_clubCheck);
+});
+
+test('11. Empréstimos manuais completos: elegibilidade, rateio salarial, bloqueio de venda e retorno automático', () => {
+  let state = createNewGameState('flamengo', undefined, { worldSeed: 8801 });
+
+  // 1) Seleciona jogador sênior de linha do usuário com ao menos 2 anos de contrato
+  const outPlayer = Object.values(state.players).find(
+    (p) =>
+      p.clubId === 'flamengo' &&
+      isSeniorSquadPlayer(p) &&
+      p.position !== 'GOL' &&
+      !state.clubs['flamengo'].tactics.starterIds.includes(p.id),
+  )!;
+  assert.ok(outPlayer);
+  state.players[outPlayer.id] = { ...outPlayer, contractYears: Math.max(2, outPlayer.contractYears) };
+
+  const destinations = getEligibleLoanDestinations(state, outPlayer.id);
+  assert.ok(destinations.length >= 3, 'Deve sugerir múltiplos clubes elegíveis para empréstimo de saída');
+  const pickedDest = destinations[0];
+
+  // Rejeita se usuário pedir 100% acima do limite aceito pelo destino
+  if (pickedDest.maxWageSharePct < 1.0) {
+    const tooExpensive = evaluateManualLoanOffer({
+      state,
+      playerId: outPlayer.id,
+      targetClubId: pickedDest.club.id,
+      durationSeasons: 2,
+      wageSharePct: 1.0,
+      direction: 'out',
+    });
+    assert.equal(tooExpensive.accepted, false);
+    assert.ok(tooExpensive.suggestedWageSharePct !== undefined);
+  }
+
+  const outAccepted = evaluateManualLoanOffer({
+    state,
+    playerId: outPlayer.id,
+    targetClubId: pickedDest.club.id,
+    durationSeasons: 2,
+    wageSharePct: pickedDest.suggestedWageSharePct,
+    direction: 'out',
+  });
+  assert.equal(outAccepted.accepted, true, outAccepted.reason);
+
+  const wageBeforeOut = computeClubEffectiveWeeklyWages('flamengo', state.players);
+  const loanOutRes = loanPlayerToClub({
+    state,
+    playerId: outPlayer.id,
+    targetClubId: pickedDest.club.id,
+    endSeason: state.season + 1, // 2 temporadas (T1 e T2)
+    wageSharePct: pickedDest.suggestedWageSharePct,
+  });
+  assert.equal(loanOutRes.ok, true, loanOutRes.message);
+  state = loanOutRes.state;
+
+  const loanedOutP = state.players[outPlayer.id];
+  assert.equal(loanedOutP.id, outPlayer.id, 'Empréstimo preserva exatamente o mesmo Player ID');
+  assert.equal(loanedOutP.clubId, pickedDest.club.id);
+  assert.equal(loanedOutP.activeLoan?.originClubId, 'flamengo');
+  assert.equal(loanedOutP.activeLoan?.endSeason, 2);
+  assert.ok(loanedOutP.transferHistory?.some((t) => t.type === 'emprestimo'));
+
+  // Rateio salarial reduz custo semanal do clube de origem e cobra apenas a cota do destino
+  const wageAfterOut = computeClubEffectiveWeeklyWages('flamengo', state.players);
+  const expectedSaved = Math.round(outPlayer.wage * pickedDest.suggestedWageSharePct);
+  assert.equal(wageAfterOut.loanedOutCount, 1);
+  assert.equal(
+    wageAfterOut.totalWeeklyWages,
+    wageBeforeOut.totalWeeklyWages - expectedSaved,
+    'Folha efetiva do clube de origem desconta cota salarial paga pelo clube destino',
+  );
+
+  const destWages = computeClubEffectiveWeeklyWages(pickedDest.club.id, state.players);
+  assert.equal(destWages.loanedInCount, 1);
+  assert.equal(destWages.loanedInWages, expectedSaved);
+
+  // Avança 1 rodada e verifica lançamento financeiro coerente com rateio
+  state = advanceRoundAndSimulateOthers(state);
+  const wageRecord = state.finances.find((f) => f.category === 'Salários');
+  assert.ok(wageRecord?.description.includes('emp. ced.'), 'Extrato financeiro registra rateio de empréstimo');
+
+  // Venda e proposta permanente devem ser bloqueadas enquanto o jogador estiver emprestado
+  const blockedSell = sellUserPlayer(state, outPlayer.id);
+  assert.equal(blockedSell.players[outPlayer.id].clubId, pickedDest.club.id, 'Não permite vender atleta emprestado');
+  const blockedBuy = evaluateTransferOffer(
+    state.players[outPlayer.id],
+    state.clubs[pickedDest.club.id],
+    state.clubs['palmeiras'],
+    state.players[outPlayer.id].marketValue,
+    state.players[outPlayer.id].wage,
+  );
+  assert.equal(blockedBuy.accepted, false, 'Transferência definitiva bloqueada enquanto houver empréstimo ativo');
+
+  // 2) Empréstimo de entrada (usuário traz reforço emprestado por 1 temporada)
+  const inCandidate = Object.values(state.players).find((p) => {
+    if (!isSeniorSquadPlayer(p) || !p.clubId || p.clubId === 'flamengo' || p.activeLoan) return false;
+    const orig = state.clubs[p.clubId];
+    if (!orig) return false;
+    const sqLen = Object.values(state.players).filter((x) => x.clubId === orig.id && isSeniorSquadPlayer(x)).length;
+    const isCore = p.overall >= orig.reputation + 4 && !p.isTransferListed && p.age >= 24;
+    return sqLen >= 19 && p.position !== 'GOL' && !isCore && p.contractYears >= 2;
+  })!;
+  assert.ok(inCandidate, 'Deve existir atleta elegível para empréstimo de entrada');
+  const inOriginClubId = inCandidate.clubId!;
+
+  // Cota muito baixa recusa com contraproposta; aceita na cota sugerida
+  const lowInEval = evaluateManualLoanOffer({
+    state,
+    playerId: inCandidate.id,
+    targetClubId: 'flamengo',
+    durationSeasons: 1,
+    wageSharePct: 0.3,
+    direction: 'in',
+  });
+  const acceptedShareIn = lowInEval.accepted ? 0.65 : lowInEval.suggestedWageSharePct ?? 0.75;
+  const inEval = evaluateManualLoanOffer({
+    state,
+    playerId: inCandidate.id,
+    targetClubId: 'flamengo',
+    durationSeasons: 1,
+    wageSharePct: acceptedShareIn,
+    direction: 'in',
+  });
+  assert.equal(inEval.accepted, true, inEval.reason);
+
+  const loanInRes = loanPlayerToClub({
+    state,
+    playerId: inCandidate.id,
+    targetClubId: 'flamengo',
+    endSeason: state.season, // 1 temporada
+    wageSharePct: acceptedShareIn,
+  });
+  assert.equal(loanInRes.ok, true);
+  state = loanInRes.state;
+  assert.equal(state.players[inCandidate.id].clubId, 'flamengo');
+  assert.equal(state.players[inCandidate.id].activeLoan?.originClubId, inOriginClubId);
+
+  // Contrato com 1 ano não pode ser emprestado por 2 temporadas
+  state.players[inCandidate.id] = { ...state.players[inCandidate.id], contractYears: 1 };
+  const dummyActive = Object.values(state.players).find(
+    (p) => p.clubId === 'palmeiras' && isSeniorSquadPlayer(p) && !p.activeLoan && p.position !== 'GOL',
+  )!;
+  const oneYearCheck = evaluateManualLoanOffer({
+    state: {
+      ...state,
+      players: { ...state.players, [dummyActive.id]: { ...dummyActive, contractYears: 1 } },
+    },
+    playerId: dummyActive.id,
+    targetClubId: 'flamengo',
+    durationSeasons: 2,
+    wageSharePct: 0.8,
+    direction: 'in',
+  });
+  assert.equal(oneYearCheck.accepted, false, 'Contrato de 1 ano bloqueia empréstimo de 2 temporadas');
+
+  // 3) Virada T1 -> T2: empréstimo de entrada (1 ano) retorna ao clube original; de saída (2 anos) permanece
+  state = startNextSeason(state);
+  assert.equal(state.season, 2);
+  const inAfterT1 = state.players[inCandidate.id];
+  if (!isPlayerRetired(inAfterT1)) {
+    assert.equal(inAfterT1.clubId, inOriginClubId, 'Empréstimo de 1 temporada retorna automaticamente após T1');
+    assert.equal(inAfterT1.activeLoan, null);
+    assert.ok(inAfterT1.transferHistory?.some((t) => t.type === 'retorno_emprestimo'));
+  }
+
+  const outAfterT1 = state.players[outPlayer.id];
+  assert.equal(outAfterT1.clubId, pickedDest.club.id, 'Empréstimo de 2 temporadas continua ativo em T2');
+  assert.equal(outAfterT1.activeLoan?.endSeason, 2);
+
+  // 4) Virada T2 -> T3: empréstimo de saída (2 anos) retorna automaticamente ao Flamengo com mesmo ID
+  state = startNextSeason(state);
+  assert.equal(state.season, 3);
+  const outAfterT2 = state.players[outPlayer.id];
+  if (!isPlayerRetired(outAfterT2)) {
+    assert.equal(outAfterT2.clubId, 'flamengo', 'Empréstimo de 2 temporadas retorna ao Flamengo após T2');
+    assert.equal(outAfterT2.activeLoan, null);
+    assert.ok(outAfterT2.transferHistory?.some((t) => t.type === 'retorno_emprestimo'));
+  }
+});
+
+test('12. Auditoria de integridade global: elencos, idades da base, aposentados, finanças e save JSON', () => {
+  let state = createNewGameState('flamengo', undefined, { worldSeed: 9102 });
+
+  // Promove um jovem e realiza um empréstimo na T1 para exercitar todos os subsistemas juntos
+  const ownYouth = Object.values(state.players).find(
+    (p) => p.clubId === 'flamengo' && isYouthAcademyPlayer(p) && p.age >= 15,
+  )!;
+  const promoRes = promoteYouthPlayerToSenior(state, ownYouth.id);
+  if (promoRes.ok) state = promoRes.state;
+
+  const outReserve = Object.values(state.players).find(
+    (p) =>
+      p.clubId === 'flamengo' &&
+      isSeniorSquadPlayer(p) &&
+      p.position !== 'GOL' &&
+      p.id !== ownYouth.id,
+  )!;
+  const dests = getEligibleLoanDestinations(state, outReserve.id);
+  if (dests.length > 0) {
+    const lRes = loanPlayerToClub({
+      state,
+      playerId: outReserve.id,
+      targetClubId: dests[0].club.id,
+      endSeason: state.season,
+      wageSharePct: dests[0].suggestedWageSharePct,
+    });
+    if (lRes.ok) state = lRes.state;
+  }
+
+  for (let s = 1; s <= 15; s++) {
+    state = startNextSeason(state);
+    if (s === 5 || s === 10 || s === 15) {
+      const seenIds = new Set<string>();
+      for (const p of Object.values(state.players)) {
+        assert.equal(seenIds.has(p.id), false, `T${s}: zero ID duplicado (${p.id})`);
+        seenIds.add(p.id);
+
+        if (isPlayerRetired(p)) {
+          assert.equal(p.clubId, null, `T${s}: aposentado ${p.id} sem clube ativo`);
+          assert.equal(p.activeLoan ?? null, null, `T${s}: aposentado ${p.id} sem empréstimo ativo`);
+          assert.equal(p.wage, 0, `T${s}: aposentado ${p.id} com salário zerado`);
+          assert.equal(p.marketValue, 0, `T${s}: aposentado ${p.id} com valor de mercado zerado`);
+          assert.ok(p.formationRecord, `T${s}: aposentado ${p.id} preserva formação`);
+          assert.ok(Array.isArray(p.careerMilestones), `T${s}: aposentado ${p.id} preserva marcos`);
+        }
+
+        if (isYouthAcademyPlayer(p) && p.clubId !== state.userClubId && p.youthCategory) {
+          const maxAge = YOUTH_CATEGORY_SPECS[p.youthCategory].maxAge;
+          assert.ok(
+            p.age <= maxAge,
+            `T${s}: jovem de IA ${p.id} (${p.youthCategory} @ ${p.age}a) não ultrapassa limite ${maxAge}`,
+          );
+        }
+
+        if (p.activeLoan) {
+          assert.ok(state.clubs[p.activeLoan.originClubId], `T${s}: clube de origem do empréstimo válido`);
+          assert.ok(state.clubs[p.activeLoan.loanClubId], `T${s}: clube de destino do empréstimo válido`);
+          assert.notEqual(
+            p.activeLoan.originClubId,
+            p.activeLoan.loanClubId,
+            `T${s}: empréstimo com origem e destino distintos`,
+          );
+        }
+      }
+
+      for (const c of Object.values(state.clubs)) {
+        const lineups = [...c.tactics.starterIds, ...c.tactics.benchIds];
+        assert.equal(c.tactics.starterIds.length, 11, `T${s}: ${c.id} mantém 11 titulares`);
+        for (const pid of lineups) {
+          const lp = state.players[pid];
+          assert.ok(
+            lp && isSeniorSquadPlayer(lp) && lp.clubId === c.id,
+            `T${s}: escalação de ${c.id} contém apenas sêniores ativos pertencentes ao clube (${pid})`,
+          );
+        }
+      }
+
+      const compKeys = new Set<string>();
+      for (const comp of state.ecosystem!.compensationLedger) {
+        const key = `${comp.season}_${comp.round}_${comp.mechanism}_${comp.playerId}_${comp.toClubId}_${comp.recipientClubId}`;
+        assert.equal(compKeys.has(key), false, `T${s}: zero duplicidade de compensação (${key})`);
+        compKeys.add(key);
+      }
+    }
+  }
+
+  // Round-trip de persistência JSON preserva ecossistema, memória e históricos integralmente
+  const serialized = JSON.stringify(state);
+  const rehydrated = migrateFootballEcosystemState(JSON.parse(serialized));
+  assert.equal(rehydrated.season, state.season);
+  assert.equal(
+    rehydrated.ecosystem!.history.hallOfFame.length,
+    state.ecosystem!.history.hallOfFame.length,
+  );
+  assert.equal(
+    rehydrated.ecosystem!.compensationLedger.length,
+    state.ecosystem!.compensationLedger.length,
+  );
+  assert.equal(
+    Object.keys(rehydrated.ecosystem!.regionalMemory).length,
+    Object.keys(state.ecosystem!.regionalMemory).length,
+  );
+  assert.deepEqual(rehydrated.players[ownYouth.id].formationRecord, state.players[ownYouth.id].formationRecord);
 });

@@ -58,6 +58,7 @@ import {
 import { advanceYouthDevelopmentRound } from './youthDevelopmentEngine';
 import {
   applyPermanentTransferWithEcosystem,
+  computeClubEffectiveWeeklyWages,
   initializeFootballEcosystem,
   runAnnualFootballEcosystemCycle,
 } from './footballEcosystemEngine';
@@ -1224,7 +1225,8 @@ export function advanceRoundAndSimulateOthers(
   const squad = Object.values(working.players).filter(
     (p) => p.clubId === userClub.id && isSeniorSquadPlayer(p),
   );
-  const weeklyWages = squad.reduce((sum, p) => sum + p.wage, 0);
+  const wageBreakdown = computeClubEffectiveWeeklyWages(userClub.id, working.players);
+  const weeklyWages = wageBreakdown.totalWeeklyWages;
   const youthCost = computeClubYouthWeeklyCost(userClub, working.players);
   const scoutWages = working.scouts
     .filter((s) => s.hired)
@@ -1255,6 +1257,10 @@ export function advanceRoundAndSimulateOthers(
       amount: ticketIncome,
     });
   }
+  const loanWageNote =
+    wageBreakdown.loanedInCount > 0 || wageBreakdown.loanedOutCount > 0
+      ? ` (${wageBreakdown.loanedInCount} emp. receb., ${wageBreakdown.loanedOutCount} emp. ced.)`
+      : '';
   newFinances.unshift(
     {
       id: `fin_tv_s${working.season}_r${working.currentRound}`,
@@ -1277,7 +1283,7 @@ export function advanceRoundAndSimulateOthers(
       round: working.currentRound,
       season: working.season,
       category: 'Salários',
-      description: `Folha do elenco (${squad.length}) + comissão técnica`,
+      description: `Folha do elenco (${squad.length})${loanWageNote} + comissão técnica`,
       amount: -(weeklyWages + staffWages),
     },
   );
@@ -1548,7 +1554,7 @@ export function computeSeasonAwards(state: GameState, leagueId: string): SeasonA
   );
 
   const leaguePlayers = Object.values(state.players).filter(
-    (p) => p.clubId && leagueClubIds.has(p.clubId) && p.seasonStats.matches > 0,
+    (p) => isSeniorSquadPlayer(p) && p.clubId && leagueClubIds.has(p.clubId) && p.seasonStats.matches > 0,
   );
 
   const topScorerP = [...leaguePlayers].sort(
@@ -1858,6 +1864,12 @@ export function evaluateTransferOffer(
       reason: `${player.name} já encerrou a carreira e não pode ser contratado.`,
     };
   }
+  if (player.activeLoan) {
+    return {
+      accepted: false,
+      reason: `${player.name} está atualmente emprestado (${player.activeLoan.originClubName} → ${player.activeLoan.loanClubName}) até o fim da Temporada ${player.activeLoan.endSeason}.`,
+    };
+  }
   if (offerFee > buyingClub.transferBudget) {
     return {
       accepted: false,
@@ -1904,7 +1916,7 @@ export function executeTransfer(
   contractYears: number,
 ): GameState {
   const player = state.players[playerId];
-  if (!player || !isPlayerActive(player)) return state;
+  if (!player || !isPlayerActive(player) || player.activeLoan) return state;
   const buyingClub = state.clubs[state.userClubId];
   const sellingClub = player.clubId ? state.clubs[player.clubId] || null : null;
 
@@ -1946,7 +1958,9 @@ export function executeTransfer(
 export function sellUserPlayer(state: GameState, playerId: string): GameState {
   const player = state.players[playerId];
   const userClub = state.clubs[state.userClubId];
-  if (!player || !isPlayerActive(player) || player.clubId !== userClub.id) return state;
+  if (!player || !isPlayerActive(player) || player.activeLoan || player.clubId !== userClub.id) {
+    return state;
+  }
 
   const userSquad = Object.values(state.players).filter(
     (p) => p.clubId === userClub.id && isSeniorSquadPlayer(p),

@@ -7,6 +7,7 @@ import {
   Player,
   Scout,
 } from '../types/game';
+import { computeClubEffectiveWeeklyWages } from '../engine/footballEcosystemEngine';
 import { getYouthFacilityUpgradeCost } from '../engine/youthAcademyEngine';
 import { formatMoney } from '../utils/format';
 import { Building2, GraduationCap, TrendingDown, TrendingUp, Wallet } from 'lucide-react';
@@ -14,6 +15,7 @@ import { Building2, GraduationCap, TrendingDown, TrendingUp, Wallet } from 'luci
 interface FinancesViewProps {
   club: Club;
   squad: Player[];
+  players?: Record<string, Player>;
   scouts: Scout[];
   records: FinancialRecord[];
   ecosystem?: FootballEcosystemState;
@@ -25,6 +27,7 @@ interface FinancesViewProps {
 export const FinancesView: React.FC<FinancesViewProps> = ({
   club,
   squad,
+  players,
   scouts,
   records,
   ecosystem,
@@ -32,7 +35,10 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
   onReallocateBudget,
   onUpgradeFacility,
 }) => {
-  const weeklyWages = squad.reduce((sum, p) => sum + p.wage, 0);
+  const wageBreakdown = players ? computeClubEffectiveWeeklyWages(club.id, players) : null;
+  const weeklyWages = wageBreakdown
+    ? wageBreakdown.totalWeeklyWages
+    : squad.reduce((sum, p) => sum + p.wage, 0);
   const weeklyScouts = scouts
     .filter((s) => s.hired)
     .reduce((sum, s) => sum + s.weeklyWage, 0);
@@ -122,6 +128,11 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
               / {formatMoney(club.wageBudget)}
             </span>
           </div>
+          {wageBreakdown && (wageBreakdown.loanedInCount > 0 || wageBreakdown.loanedOutCount > 0) && (
+            <div className="text-[11px] font-sans text-sky-300 mt-0.5">
+              Rateio empréstimos: {wageBreakdown.loanedInCount} receb. · {wageBreakdown.loanedOutCount} ced.
+            </div>
+          )}
         </div>
 
         <div className="bg-[#121A22] border border-white/10 rounded-xl p-4">
