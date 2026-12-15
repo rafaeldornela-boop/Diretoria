@@ -493,6 +493,104 @@ export interface ClubCaptureNetwork {
   seasonLostToRivalsCount: number;
 }
 
+export type FormativeOriginTier =
+  | 'projeto_local'
+  | 'clube_pequeno'
+  | 'clube_medio'
+  | 'clube_grande';
+
+export interface FormativeClubStint {
+  clubId: string;
+  clubName: string;
+  categories: YouthCategoryId[];
+  startSeason: number;
+  endSeason: number;
+  startAge: number;
+  endAge: number;
+  seasonsCount: number;
+  ovrGain: number;
+  trainingQuality: number; // 1-100
+  contributionWeight: number; // normalized 0..1 across all stints
+}
+
+export type PlayerTransferEventType =
+  | 'promocao'
+  | 'transferencia'
+  | 'emprestimo'
+  | 'retorno_emprestimo'
+  | 'livre';
+
+export interface PlayerTransferEvent {
+  id: string;
+  season: number;
+  round: number;
+  type: PlayerTransferEventType;
+  fromClubId: string | null;
+  fromClubName: string;
+  toClubId: string | null;
+  toClubName: string;
+  fee: number;
+  isInternational: boolean;
+  solidarityDistributed: number;
+}
+
+export interface PlayerLoanState {
+  originClubId: string;
+  originClubName: string;
+  loanClubId: string;
+  loanClubName: string;
+  startSeason: number;
+  endSeason: number;
+  wageSharePct: number; // 0.3..1.0
+}
+
+export type CareerMilestoneKind =
+  | 'captacao'
+  | 'promocao'
+  | 'estreia_pro'
+  | 'revelacao'
+  | 'titulo'
+  | 'premio'
+  | 'grande_transferencia'
+  | 'emprestimo'
+  | 'mudanca_funcao'
+  | 'oscilacao'
+  | 'recuperacao'
+  | 'idolo'
+  | 'aposentadoria';
+
+export interface PlayerCareerMilestone {
+  id: string;
+  season: number;
+  round?: number;
+  kind: CareerMilestoneKind;
+  title: string;
+  detail: string;
+  clubId?: string;
+  clubName?: string;
+}
+
+export type CareerTrajectoryState =
+  | 'base'
+  | 'ascensao'
+  | 'consolidado'
+  | 'auge'
+  | 'oscilacao'
+  | 'recuperacao'
+  | 'declinio'
+  | 'aposentado';
+
+export interface PlayerFormationRecord {
+  originCity: string;
+  originRegion: ScoutingRegion;
+  originProjectOrClub: string;
+  originSource: YouthOriginSource | PlayerOriginType;
+  originTier: FormativeOriginTier;
+  formativeStints: FormativeClubStint[];
+  promotedFromClubId?: string;
+  promotedFromClubName?: string;
+}
+
 export interface Player {
   id: string;
   name: string;
@@ -535,6 +633,18 @@ export interface Player {
   youthDevelopment?: YouthIndividualDevelopment;
   promotedSeason?: number;
   ageLimitWarning?: boolean;
+  formationRecord?: PlayerFormationRecord;
+  transferHistory?: PlayerTransferEvent[];
+  activeLoan?: PlayerLoanState | null;
+  careerMilestones?: PlayerCareerMilestone[];
+  proDebutSeason?: number;
+  proDebutClubId?: string;
+  proDebutClubName?: string;
+  peakOverall?: number;
+  peakSeason?: number;
+  titlesWon?: number;
+  careerTrajectoryState?: CareerTrajectoryState;
+  marketInterestClubIds?: string[];
   seasonStats: PlayerSeasonStats;
   careerHistory: SeasonHistoryEntry[];
 }
@@ -767,6 +877,7 @@ export interface FinancialRecord {
     | 'Olheiros'
     | 'Infraestrutura'
     | 'Base & Formação'
+    | 'Compensação de Formação'
     | 'Cidade & Obras'
     | 'Premiação'
     | 'Aporte do Dono';
@@ -1030,6 +1141,158 @@ export type WorkspaceTab =
   | 'finances'
   | 'stats';
 
+export interface EcosystemCompensationRules {
+  solidarityPoolPct: number; // default 0.05 (5%)
+  domesticSolidarityMultiplier: number; // default 0.85
+  internationalSolidarityMultiplier: number; // default 1.15
+  maxSolidarityPct: number; // default 0.065
+  minFeeForSolidarity: number; // default 250_000
+  trainingCompEnabled: boolean;
+  trainingCompMaxAge: number; // default 23
+}
+
+export interface FormationCompensationRecord {
+  id: string;
+  season: number;
+  round: number;
+  mechanism: 'solidariedade' | 'formacao';
+  playerId: string;
+  playerName: string;
+  fromClubId: string | null;
+  fromClubName: string;
+  toClubId: string;
+  toClubName: string;
+  recipientClubId: string;
+  recipientClubName: string;
+  transferFee: number;
+  contributionWeight: number;
+  amount: number;
+  isInternational: boolean;
+}
+
+export interface ClubFormationStats {
+  clubId: string;
+  formativeReputation: number; // 0-100
+  reputationHistory: Array<{ season: number; reputation: number }>;
+  totalSolidarityEarned: number;
+  totalTrainingCompEarned: number;
+  totalAcademySalesRevenue: number;
+  totalTransferSalesRevenue: number;
+  graduatesPromoted: number;
+  graduatesSold: number;
+  topRevealedPlayerIds: string[];
+  recentSales: Array<{
+    season: number;
+    playerId: string;
+    playerName: string;
+    toClubName: string;
+    fee: number;
+    isHomegrown: boolean;
+  }>;
+}
+
+export interface HistoricalPlayerEntry {
+  playerId: string;
+  playerName: string;
+  position: Position;
+  nationality: string;
+  originCity: string;
+  originProjectOrClub: string;
+  originTier: FormativeOriginTier;
+  primaryClubId: string;
+  primaryClubName: string;
+  formativeClubNames: string[];
+  category: 'lenda' | 'idolo' | 'origem_modesta';
+  peakOverall: number;
+  totalMatches: number;
+  totalGoals: number;
+  totalAssists: number;
+  titlesWon: number;
+  retiredSeason?: number;
+  summary: string;
+}
+
+export interface HistoricalTransferRecord {
+  id: string;
+  season: number;
+  round: number;
+  playerId: string;
+  playerName: string;
+  playerAge: number;
+  position: Position;
+  fromClubId: string | null;
+  fromClubName: string;
+  toClubId: string;
+  toClubName: string;
+  fee: number;
+  isInternational: boolean;
+  isAcademyGraduate: boolean;
+  solidarityTotal: number;
+  formativeClubNames: string[];
+}
+
+export interface HistoricalHighlightEntry {
+  id: string;
+  season: number;
+  kind: 'grande_revelacao' | 'origem_pequena' | 'grande_fracasso' | 'clube_formador';
+  playerId?: string;
+  playerName?: string;
+  clubId?: string;
+  clubName?: string;
+  originCity?: string;
+  headline: string;
+  detail: string;
+}
+
+export interface RegionalTalentMemory {
+  key: string; // normalized city|country key
+  cityName: string;
+  country: string;
+  region: ScoutingRegion;
+  reputationScore: number; // 15-100
+  revealedProCount: number;
+  topTierProCount: number;
+  totalSolidarityGenerated: number;
+  projectsReputation: Record<string, number>;
+  notablePlayers: Array<{
+    playerId: string;
+    playerName: string;
+    clubName: string;
+    peakOverall: number;
+    season: number;
+  }>;
+}
+
+export interface SeasonEcosystemChronicle {
+  season: number;
+  transfersCount: number;
+  loansCount: number;
+  totalTransferVolume: number;
+  totalSolidarityPaid: number;
+  retirementsCount: number;
+  avgSeniorMarketValue: number;
+  topTransferHeadline?: string;
+  topRevelationHeadline?: string;
+}
+
+export interface WorldFootballHistory {
+  hallOfFame: HistoricalPlayerEntry[];
+  transferRecords: HistoricalTransferRecord[];
+  topAcademySales: HistoricalTransferRecord[];
+  notableHighlights: HistoricalHighlightEntry[];
+  seasonChronicles: SeasonEcosystemChronicle[];
+}
+
+export interface FootballEcosystemState {
+  version: number;
+  rules: EcosystemCompensationRules;
+  compensationLedger: FormationCompensationRecord[];
+  clubFormationStats: Record<string, ClubFormationStats>;
+  regionalMemory: Record<string, RegionalTalentMemory>;
+  history: WorldFootballHistory;
+  sequence: number;
+}
+
 export interface GameState {
   season: number;
   currentRound: number;
@@ -1059,4 +1322,5 @@ export interface GameState {
   lastBoardStatementSeason?: number;
   worldSeed?: number;
   populationSequence?: number;
+  ecosystem?: FootballEcosystemState;
 }

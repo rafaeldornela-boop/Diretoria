@@ -43,6 +43,13 @@ import {
   createTransferNewsArticle,
   prependNewsArticles,
 } from './newsEngine';
+import {
+  appendCareerMilestone,
+  appendTransferEvent,
+  applyPermanentTransferWithEcosystem,
+  classifyClubOriginTier,
+  recomputeFormativeWeights,
+} from './footballEcosystemEngine';
 
 export const TOWN_TIER_LABELS: Record<TownState['tier'], string> = {
   1: 'Vila Local',
@@ -679,40 +686,39 @@ export function resolveExecutiveProposal(
       if (updatedClub.transferBudget < proposal.cost) {
         return state;
       }
-      updatedClub = {
-        ...updatedClub,
-        transferBudget: Math.max(0, updatedClub.transferBudget - proposal.cost),
-        tactics: {
-          ...updatedClub.tactics,
-          benchIds:
-            updatedClub.tactics.benchIds.length < 7
-              ? [...updatedClub.tactics.benchIds, target.id]
-              : updatedClub.tactics.benchIds,
+      const sellerBefore = target.clubId ? state.clubs[target.clubId] || null : null;
+      const ecoRes = applyPermanentTransferWithEcosystem({
+        state: {
+          ...state,
+          town: nextTown,
+          proposals: remaining,
         },
-      };
-      nextPlayers[target.id] = {
-        ...target,
-        clubId: club.id,
-        isTransferListed: false,
-        morale: 90,
-      };
-      nextFinances.unshift({
-        id: `fin_prop_tr_${Date.now()}`,
-        round: state.currentRound,
-        season: state.season,
-        category: 'Transferência',
-        description: `Aprovação Executiva: Contratação de ${target.name}`,
-        amount: -proposal.cost,
+        playerId: target.id,
+        buyingClubId: club.id,
+        fee: proposal.cost,
+        addToBuyerBenchIfRoom: true,
+        rebuildSellerLineup: Boolean(sellerBefore),
+        financesDescriptionPrefix: 'Aprovação Executiva: Contratação de',
       });
-      nextNewsFeed = prependNewsArticles(nextNewsFeed, [
-        createTransferNewsArticle(
-          state,
-          'buy',
-          nextPlayers[target.id],
-          target.clubId ? state.clubs[target.clubId] || null : null,
-          proposal.cost,
-        ),
-      ]);
+      const movedPlayer = ecoRes.state.players[target.id];
+      return {
+        ...ecoRes.state,
+        players: {
+          ...ecoRes.state.players,
+          [target.id]: { ...movedPlayer, morale: 90 },
+        },
+        town: nextTown,
+        proposals: remaining,
+        newsFeed: prependNewsArticles(ecoRes.state.newsFeed, [
+          createTransferNewsArticle(
+            state,
+            'buy',
+            movedPlayer,
+            sellerBefore,
+            proposal.cost,
+          ),
+        ]),
+      };
     }
   } else if (proposal.type === 'youth_promotion' && proposal.playerId) {
     const promoRes = promoteYouthPlayerToSenior(state, proposal.playerId);
@@ -787,7 +793,63 @@ export function resolveExecutiveProposal(
       isHomegrown: true,
       careerStatus: 'active',
       originType: 'club_youth_intake',
+      originCity: state.town.cityName,
+      originClubOrProject: `Base do ${club.name}`,
       generatedSeason: state.season,
+      promotedSeason: state.season,
+      formationRecord: {
+        originCity: state.town.cityName,
+        originRegion: 'América do Sul',
+        originProjectOrClub: `Base do ${club.name}`,
+        originSource: 'club_academy',
+        originTier: classifyClubOriginTier(club, 'club_academy'),
+        promotedFromClubId: club.id,
+        promotedFromClubName: club.name,
+        formativeStints: recomputeFormativeWeights([
+          {
+            clubId: club.id,
+            clubName: club.name,
+            categories: ['sub18'],
+            startSeason: state.season,
+            endSeason: state.season,
+            startAge: yc.age,
+            endAge: yc.age,
+            seasonsCount: 2,
+            ovrGain: 3,
+            trainingQuality: 58 + club.facilities.youth * 6,
+            contributionWeight: 1,
+          },
+        ]),
+      },
+      transferHistory: appendTransferEvent(undefined, {
+        id: `tr_promo_prop_${state.season}_${newId}`,
+        season: state.season,
+        round: state.currentRound,
+        type: 'promocao',
+        fromClubId: club.id,
+        fromClubName: `${club.name} (Base)`,
+        toClubId: club.id,
+        toClubName: club.name,
+        fee: 0,
+        isInternational: false,
+        solidarityDistributed: 0,
+      }),
+      careerMilestones: appendCareerMilestone(undefined, {
+        id: `ms_promo_prop_${state.season}_${newId}`,
+        season: state.season,
+        round: state.currentRound,
+        kind: 'promocao',
+        title: `Promovido no ${club.shortName}`,
+        detail: `Revelado em ${state.town.cityName}, assinou vínculo profissional pela diretoria.`,
+        clubId: club.id,
+        clubName: club.name,
+      }),
+      proDebutSeason: state.season,
+      proDebutClubId: club.id,
+      proDebutClubName: club.name,
+      peakOverall: yc.overall,
+      peakSeason: state.season,
+      careerTrajectoryState: 'ascensao',
       seasonStats: emptySeasonStats(),
       careerHistory: [],
     };
@@ -1017,6 +1079,62 @@ export function promoteHeirToSquad(state: GameState, heirId: string): GameState 
     squadLevel: 'senior',
     isTransferListed: false,
     isHomegrown: true,
+    originCity: state.town.cityName,
+    originClubOrProject: `Base do ${club.name}`,
+    promotedSeason: state.season,
+    formationRecord: {
+      originCity: state.town.cityName,
+      originRegion: 'América do Sul',
+      originProjectOrClub: `Base do ${club.name}`,
+      originSource: 'club_academy',
+      originTier: classifyClubOriginTier(club, 'club_academy'),
+      promotedFromClubId: club.id,
+      promotedFromClubName: club.name,
+      formativeStints: recomputeFormativeWeights([
+        {
+          clubId: club.id,
+          clubName: club.name,
+          categories: ['sub18'],
+          startSeason: Math.max(1, state.season - 2),
+          endSeason: state.season,
+          startAge: Math.max(15, heir.age - 2),
+          endAge: heir.age,
+          seasonsCount: 2,
+          ovrGain: 4,
+          trainingQuality: 62 + club.facilities.youth * 6,
+          contributionWeight: 1,
+        },
+      ]),
+    },
+    transferHistory: appendTransferEvent(undefined, {
+      id: `tr_heir_${state.season}_${newId}`,
+      season: state.season,
+      round: state.currentRound,
+      type: 'promocao',
+      fromClubId: club.id,
+      fromClubName: `${club.name} (Base)`,
+      toClubId: club.id,
+      toClubName: club.name,
+      fee: 0,
+      isInternational: false,
+      solidarityDistributed: 0,
+    }),
+    careerMilestones: appendCareerMilestone(undefined, {
+      id: `ms_heir_${state.season}_${newId}`,
+      season: state.season,
+      round: state.currentRound,
+      kind: 'promocao',
+      title: `Promessa da família sobe ao profissional`,
+      detail: `${heir.name} estreou no profissional do ${club.name} formado em ${state.town.cityName}.`,
+      clubId: club.id,
+      clubName: club.name,
+    }),
+    proDebutSeason: state.season,
+    proDebutClubId: club.id,
+    proDebutClubName: club.name,
+    peakOverall: ovr,
+    peakSeason: state.season,
+    careerTrajectoryState: 'ascensao',
     seasonStats: emptySeasonStats(),
     careerHistory: [],
   };

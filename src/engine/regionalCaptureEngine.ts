@@ -54,6 +54,12 @@ import {
   YOUTH_CATEGORY_SPECS,
 } from './youthAcademyEngine';
 import { createInitialYouthDevelopment } from './youthDevelopmentEngine';
+import {
+  appendCareerMilestone,
+  getClubFormationReputationBonus,
+  getRegionCaptureQualityBonus,
+  recordFormativeSeasonForPlayer,
+} from './footballEcosystemEngine';
 
 export const CAPTURE_SCOPE_ORDER: CaptureScopeLevel[] = [
   'local',
@@ -929,6 +935,7 @@ function createRegionalYouthProspect(params: {
   sourceName: string;
   ageRange: [number, number];
   partnerQuality?: number;
+  regionRepBonus?: number;
   rng: () => number;
 }): Player {
   const {
@@ -942,6 +949,7 @@ function createRegionalYouthProspect(params: {
     sourceName,
     ageRange,
     partnerQuality = 55,
+    regionRepBonus = 0,
     rng,
   } = params;
 
@@ -950,11 +958,12 @@ function createRegionalYouthProspect(params: {
   const age = minAge + Math.floor(rng() * (maxAge - minAge + 1));
   const position = POSITIONS_POOL[Math.floor(rng() * POSITIONS_POOL.length)];
 
-  // Population density + football tradition + partner quality influence talent discovery subtly,
+  // Population density + football tradition + partner quality + regional memory influence discovery subtly,
   // preserving realistic scarcity (no automatic superstars!)
   const popBonus = location.population >= 1_200_000 ? 0.25 : location.population >= 450_000 ? 0.1 : 0;
+  const memoryShift = Math.min(0.08, Math.max(0, regionRepBonus * 0.015));
   const qualityTierShift =
-    partnerQuality >= 78 && location.footballTradition >= 84 && rng() < 0.28 + popBonus * 0.2
+    partnerQuality >= 78 && location.footballTradition >= 84 && rng() < 0.28 + popBonus * 0.2 + memoryShift
       ? -1
       : 0;
   const effectiveTier = clamp(leagueTier + qualityTierShift, 1, 4);
@@ -2009,15 +2018,16 @@ export function offerAcademySpotToProspect(
   const hasLocalPartner = Boolean(
     report && net.partnerships.some((p) => p.active && p.locationId === report.locationId),
   );
-  const userScore = scoreClubAppealForProspect({
-    club,
-    prospect,
-    originCity,
-    offerTier,
-    hadTrialAtClub: report?.trialStatus === 'concluida' || report?.trialStatus === 'em_avaliacao',
-    hasLocalPartner,
-    rng,
-  });
+  const userScore =
+    scoreClubAppealForProspect({
+      club,
+      prospect,
+      originCity,
+      offerTier,
+      hadTrialAtClub: report?.trialStatus === 'concluida' || report?.trialStatus === 'em_avaliacao',
+      hasLocalPartner,
+      rng,
+    }) + getClubFormationReputationBonus(state, club.id);
 
   // Evaluate rival AI clubs interested in this prospect
   const rivalIds = report?.interestedClubIds || [];
@@ -2044,15 +2054,16 @@ export function offerAcademySpotToProspect(
           ? 'bolsa_reforcada'
           : 'bolsa_padrao';
 
-    const rivalScore = scoreClubAppealForProspect({
-      club: rival,
-      prospect,
-      originCity,
-      offerTier: rivalOffer,
-      hadTrialAtClub: false,
-      hasLocalPartner: rivalHasPartner,
-      rng,
-    });
+    const rivalScore =
+      scoreClubAppealForProspect({
+        club: rival,
+        prospect,
+        originCity,
+        offerTier: rivalOffer,
+        hadTrialAtClub: false,
+        hasLocalPartner: rivalHasPartner,
+        rng,
+      }) + getClubFormationReputationBonus(state, rival.id);
     if (!bestRival || rivalScore > bestRival.score) {
       bestRival = { club: rival, score: rivalScore, cat: rivalCat };
     }
@@ -2062,7 +2073,7 @@ export function offerAcademySpotToProspect(
   if (bestRival && bestRival.score > userScore + 6) {
     const rivalContract: YouthContractType =
       prospect.age >= 16 && bestRival.club.reputation >= 80 ? 'profissional' : 'formacao';
-    const signedByRival: Player = {
+    const rivalDraft: Player = {
       ...prospect,
       clubId: bestRival.club.id,
       squadLevel: 'youth',
@@ -2070,6 +2081,8 @@ export function offerAcademySpotToProspect(
       youthContractType: rivalContract,
       contractYears: rivalContract === 'profissional' ? 4 : 3,
       isHomegrown: true,
+      originCity,
+      originClubOrProject: prospect.originClubOrProject || report?.sourceName || 'Captação Regional',
       youthDevelopment:
         prospect.youthDevelopment ??
         createInitialYouthDevelopment(prospect, state.season, state.currentRound),
@@ -2086,6 +2099,27 @@ export function offerAcademySpotToProspect(
           knowledge: report?.knowledge ?? 60,
         },
       ],
+    };
+    const signedByRival: Player = {
+      ...rivalDraft,
+      formationRecord: recordFormativeSeasonForPlayer(
+        rivalDraft,
+        bestRival.club,
+        bestRival.cat,
+        state.season,
+        0,
+        state.clubs,
+      ),
+      careerMilestones: appendCareerMilestone(prospect.careerMilestones, {
+        id: `ms_cap_${state.season}_${prospect.id}_${bestRival.club.id}`,
+        season: state.season,
+        round: state.currentRound,
+        kind: 'captacao',
+        title: `Captado pelo ${bestRival.club.shortName}`,
+        detail: `Descoberto em ${originCity} e integrado ao ${YOUTH_CATEGORY_SPECS[bestRival.cat].label}.`,
+        clubId: bestRival.club.id,
+        clubName: bestRival.club.name,
+      }),
     };
 
     const nextUserReports = net.reports.map((r) =>
@@ -2172,7 +2206,7 @@ export function offerAcademySpotToProspect(
         ? Math.max(2_500, Math.round(prospect.wage * 1.35))
         : Math.max(1_500, prospect.wage);
 
-  const enrolledPlayer: Player = {
+  const enrolledDraft: Player = {
     ...prospect,
     clubId: club.id,
     squadLevel: 'youth',
@@ -2181,6 +2215,8 @@ export function offerAcademySpotToProspect(
     contractYears: contractType === 'profissional' ? 4 : 3,
     wage: nextWage,
     isHomegrown: true,
+    originCity,
+    originClubOrProject: prospect.originClubOrProject || report?.sourceName || 'Captação Regional',
     morale: 84,
     youthDevelopment:
       prospect.youthDevelopment ??
@@ -2199,6 +2235,27 @@ export function offerAcademySpotToProspect(
         knowledge: Math.max(report?.knowledge ?? 65, 70),
       },
     ],
+  };
+  const enrolledPlayer: Player = {
+    ...enrolledDraft,
+    formationRecord: recordFormativeSeasonForPlayer(
+      enrolledDraft,
+      club,
+      targetCategory,
+      state.season,
+      0,
+      state.clubs,
+    ),
+    careerMilestones: appendCareerMilestone(prospect.careerMilestones, {
+      id: `ms_cap_${state.season}_${prospect.id}_${club.id}`,
+      season: state.season,
+      round: state.currentRound,
+      kind: 'captacao',
+      title: `Captado pelo ${club.shortName}`,
+      detail: `Originário de ${originCity}, ingressou no ${YOUTH_CATEGORY_SPECS[targetCategory].label}.`,
+      clubId: club.id,
+      clubName: club.name,
+    }),
   };
 
   const nextReports = net.reports.map((r) =>
@@ -2499,6 +2556,7 @@ export function advanceRegionalCaptureRound(state: GameState): GameState {
           sourceName: partner.name,
           ageRange: partner.ageRange,
           partnerQuality: partner.structureQuality,
+          regionRepBonus: getRegionCaptureQualityBonus(state, loc.name, userClub.country),
           rng,
         });
         nextPlayers[prospect.id] = prospect;
@@ -2659,6 +2717,7 @@ export function advanceRegionalCaptureRound(state: GameState): GameState {
           sourceName: chosenSourceName,
           ageRange: [catSpec.minAge, Math.min(19, catSpec.maxAge)],
           partnerQuality: partner?.structureQuality ?? 54,
+          regionRepBonus: getRegionCaptureQualityBonus(state, loc.name, aiClub.country),
           rng,
         });
       }
@@ -2666,7 +2725,7 @@ export function advanceRegionalCaptureRound(state: GameState): GameState {
       if (chosenProspect) {
         const contractType: YouthContractType =
           chosenProspect.age >= 16 && aiClub.reputation >= 78 ? 'profissional' : 'formacao';
-        const enrolled: Player = {
+        const enrolledDraft: Player = {
           ...chosenProspect,
           clubId: aiClub.id,
           squadLevel: 'youth',
@@ -2675,6 +2734,8 @@ export function advanceRegionalCaptureRound(state: GameState): GameState {
           contractYears: contractType === 'profissional' ? 4 : 3,
           isHomegrown: true,
           youthOriginSource: chosenSource,
+          originCity: chosenProspect.originCity || aiClub.city,
+          originClubOrProject: chosenProspect.originClubOrProject || chosenSourceName,
           youthDevelopment:
             chosenProspect.youthDevelopment ??
             createInitialYouthDevelopment(chosenProspect, state.season, state.currentRound),
@@ -2691,6 +2752,27 @@ export function advanceRegionalCaptureRound(state: GameState): GameState {
               knowledge: 70,
             },
           ],
+        };
+        const enrolled: Player = {
+          ...enrolledDraft,
+          formationRecord: recordFormativeSeasonForPlayer(
+            enrolledDraft,
+            aiClub,
+            openCat,
+            state.season,
+            0,
+            nextClubs,
+          ),
+          careerMilestones: appendCareerMilestone(chosenProspect.careerMilestones, {
+            id: `ms_cap_${state.season}_${chosenProspect.id}_${aiClub.id}`,
+            season: state.season,
+            round: state.currentRound,
+            kind: 'captacao',
+            title: `Captado pelo ${aiClub.shortName}`,
+            detail: `Integrado ao ${catSpec.label} via ${chosenSourceName}.`,
+            clubId: aiClub.id,
+            clubName: aiClub.name,
+          }),
         };
         nextPlayers[enrolled.id] = enrolled;
         counts[openCat]++;

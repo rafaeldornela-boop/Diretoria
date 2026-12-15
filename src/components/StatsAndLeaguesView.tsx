@@ -1,10 +1,19 @@
 import React, { useMemo, useState } from 'react';
-import { Club, CupTournament, Fixture, League, LeagueStanding, Player } from '../types/game';
+import {
+  Club,
+  CupTournament,
+  Fixture,
+  FootballEcosystemState,
+  League,
+  LeagueStanding,
+  Player,
+} from '../types/game';
+import { ORIGIN_TIER_LABELS } from '../engine/footballEcosystemEngine';
 import { sortLeagueStandings } from '../engine/seasonEngine';
 import { isSeniorSquadPlayer } from '../engine/worldPopulationEngine';
 import { ClubCrest } from './ClubCrest';
 import { formatMoney } from '../utils/format';
-import { Award, BarChart3, Trophy } from 'lucide-react';
+import { Award, BarChart3, BookOpen, Globe2, GraduationCap, Trophy } from 'lucide-react';
 
 interface StatsAndLeaguesViewProps {
   season: number;
@@ -15,10 +24,12 @@ interface StatsAndLeaguesViewProps {
   players: Record<string, Player>;
   standings: Record<string, Record<string, LeagueStanding>>;
   userClubId: string;
+  ecosystem?: FootballEcosystemState;
   onInspectPlayer: (player: Player) => void;
 }
 
 type SortKey = 'goals' | 'assists' | 'xg' | 'rating' | 'passes' | 'tackles' | 'minutes';
+type MemorySubTab = 'hof' | 'transfers' | 'formers' | 'highlights' | 'regions';
 
 export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
   season,
@@ -29,10 +40,12 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
   players,
   standings,
   userClubId,
+  ecosystem,
   onInspectPlayer,
 }) => {
   const userClub = clubs[userClubId];
-  const [section, setSection] = useState<'leagues' | 'cups'>('leagues');
+  const [section, setSection] = useState<'leagues' | 'cups' | 'memory'>('leagues');
+  const [memorySubTab, setMemorySubTab] = useState<MemorySubTab>('hof');
   const [selectedLeagueId, setSelectedLeagueId] = useState<string>(userClub.leagueId);
   const [selectedCupId, setSelectedCupId] = useState<string>(
     cups.find((c) => c.id === 'copa_brasil')?.id || cups[0]?.id || '',
@@ -93,14 +106,14 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl font-bold text-white">
-            Ligas, Copas do Brasil & Estatísticas (Temporada {season})
+            Ligas, Copas & Memória Histórica (Temporada {season})
           </h1>
           <p className="text-xs text-slate-400 mt-0.5">
-            Pirâmide brasileira completa (Série A, B, C e D com acesso e rebaixamento), Estaduais, Copa do Brasil, Libertadores e Ligas Europeias.
+            Pirâmide brasileira completa, competições internacionais, estatísticas individuais e memória histórica dos clubes e regiões.
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => setSection('leagues')}
@@ -123,6 +136,18 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
           >
             <Trophy className="w-3.5 h-3.5" />
             Copas & Mata-Mata ({cups.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setSection('memory')}
+            className={`px-4 py-2 rounded-lg text-xs font-bold border cursor-pointer transition-colors flex items-center gap-1.5 ${
+              section === 'memory'
+                ? 'bg-sky-600 border-sky-500 text-white'
+                : 'bg-[#121A22] border-white/10 text-slate-300 hover:bg-[#19232E]'
+            }`}
+          >
+            <BookOpen className="w-3.5 h-3.5" />
+            Memória & História
           </button>
         </div>
       </div>
@@ -280,7 +305,7 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
             </div>
           </div>
         </>
-      ) : (
+      ) : section === 'cups' ? (
         /* CUPS & KNOCKOUT BRACKETS */
         <div className="space-y-4">
           <div className="flex flex-wrap gap-1.5">
@@ -410,6 +435,343 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
                     </div>
                   );
                 })}
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+        /* WORLD FOOTBALL HISTORICAL MEMORY */
+        <div className="space-y-4">
+          <div className="flex flex-wrap gap-1.5">
+            {(
+              [
+                { id: 'hof', label: 'Hall da Fama' },
+                { id: 'transfers', label: 'Transferências & Base' },
+                { id: 'formers', label: 'Clubes Formadores' },
+                { id: 'highlights', label: 'Revelações & Marcos' },
+                { id: 'regions', label: 'Geografia do Futebol' },
+              ] as const
+            ).map((sub) => (
+              <button
+                key={sub.id}
+                type="button"
+                onClick={() => setMemorySubTab(sub.id)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer whitespace-nowrap ${
+                  memorySubTab === sub.id
+                    ? 'bg-sky-600 border-sky-500 text-white'
+                    : 'bg-[#121A22] border-white/10 text-slate-300 hover:bg-[#19232E]'
+                }`}
+              >
+                {sub.label}
+              </button>
+            ))}
+          </div>
+
+          {!ecosystem ? (
+            <div className="bg-[#121A22] border border-white/10 rounded-xl p-5 text-xs text-slate-400">
+              Os registros históricos serão acumulados automaticamente conforme as temporadas avançarem.
+            </div>
+          ) : memorySubTab === 'hof' ? (
+            <div className="bg-[#121A22] border border-white/10 rounded-xl overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-white/10 flex flex-wrap items-center justify-between gap-2">
+                <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
+                  <Award className="w-4 h-4 text-amber-400" />
+                  Jogadores Históricos & Ídolos Aposentados ({ecosystem.history.hallOfFame.length})
+                </h2>
+                <span className="text-[11px] text-slate-400">
+                  Lendas, ídolos e estrelas saídas de projetos pequenos
+                </span>
+              </div>
+              {ecosystem.history.hallOfFame.length === 0 ? (
+                <div className="p-5 text-xs text-slate-400">
+                  Ainda não há veteranos históricos aposentados nesta linha do tempo. Avance as temporadas para eternizar lendas e ídolos do mundo todo.
+                </div>
+              ) : (
+                <div className="divide-y divide-white/8">
+                  {ecosystem.history.hallOfFame.slice(0, 30).map((entry) => {
+                    const pObj = players[entry.playerId];
+                    return (
+                      <div
+                        key={entry.playerId}
+                        className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-white/[0.02]"
+                      >
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-xs text-emerald-400 font-bold">
+                              {entry.position}
+                            </span>
+                            {pObj ? (
+                              <button
+                                type="button"
+                                onClick={() => onInspectPlayer(pObj)}
+                                className="text-sm font-bold text-white hover:text-emerald-400 cursor-pointer text-left"
+                              >
+                                {entry.playerName}
+                              </button>
+                            ) : (
+                              <span className="text-sm font-bold text-white">{entry.playerName}</span>
+                            )}
+                            <span
+                              className={`text-[10px] px-2 py-0.5 rounded font-semibold ${
+                                entry.category === 'lenda'
+                                  ? 'bg-amber-500/20 text-amber-300'
+                                  : entry.category === 'origem_modesta'
+                                    ? 'bg-emerald-500/20 text-emerald-300'
+                                    : 'bg-sky-500/20 text-sky-300'
+                              }`}
+                            >
+                              {entry.category === 'lenda'
+                                ? 'Lenda Mundial'
+                                : entry.category === 'origem_modesta'
+                                  ? 'Origem Modesta'
+                                  : 'Ídolo de Clube'}
+                            </span>
+                            {entry.retiredSeason && (
+                              <span className="text-[11px] font-mono text-slate-400">
+                                Aposentado T{entry.retiredSeason}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-slate-300">{entry.summary}</p>
+                          <div className="text-[11px] text-slate-400">
+                            Origem: {entry.originCity} ({ORIGIN_TIER_LABELS[entry.originTier]}) · Formadores:{' '}
+                            {entry.formativeClubNames.join(', ') || entry.primaryClubName}
+                          </div>
+                        </div>
+                        <div className="flex sm:flex-col items-center sm:items-end gap-3 sm:gap-1 font-mono tabular-nums text-xs shrink-0">
+                          <span className="text-white font-bold">
+                            {entry.totalMatches}J · {entry.totalGoals}G · {entry.totalAssists}A
+                          </span>
+                          <span className="text-amber-300">
+                            {entry.titlesWon} título(s)
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : memorySubTab === 'transfers' ? (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div className="bg-[#121A22] border border-white/10 rounded-xl overflow-hidden">
+                <div className="px-4 py-3 border-b border-white/10 text-xs font-bold text-white">
+                  Recordes Globais de Transferências
+                </div>
+                {ecosystem.history.transferRecords.length === 0 ? (
+                  <div className="p-4 text-xs text-slate-400">Nenhuma grande transferência registrada ainda.</div>
+                ) : (
+                  <div className="divide-y divide-white/8">
+                    {ecosystem.history.transferRecords.slice(0, 15).map((tr, idx) => (
+                      <div key={tr.id} className="px-4 py-2.5 flex items-center justify-between gap-2 text-xs">
+                        <div>
+                          <div className="font-semibold text-white">
+                            #{idx + 1} {tr.playerName}{' '}
+                            <span className="text-slate-400 font-normal">({tr.position} · {tr.playerAge}a · T{tr.season})</span>
+                          </div>
+                          <div className="text-[11px] text-slate-400">
+                            {tr.fromClubName} → {tr.toClubName}
+                            {tr.solidarityTotal > 0 && (
+                              <span className="text-emerald-400 ml-1">
+                                · {formatMoney(tr.solidarityTotal)} form.
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <span className="font-mono font-bold text-amber-300 tabular-nums shrink-0">
+                          {formatMoney(tr.fee)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="bg-[#121A22] border border-white/10 rounded-xl overflow-hidden">
+                <div className="px-4 py-3 border-b border-white/10 text-xs font-bold text-white">
+                  Maiores Vendas de Jogadores Formados
+                </div>
+                {ecosystem.history.topAcademySales.length === 0 ? (
+                  <div className="p-4 text-xs text-slate-400">Nenhuma venda de atleta formado registrada ainda.</div>
+                ) : (
+                  <div className="divide-y divide-white/8">
+                    {ecosystem.history.topAcademySales.slice(0, 15).map((tr, idx) => (
+                      <div key={tr.id} className="px-4 py-2.5 flex items-center justify-between gap-2 text-xs">
+                        <div>
+                          <div className="font-semibold text-white">
+                            #{idx + 1} {tr.playerName}{' '}
+                            <span className="text-slate-400 font-normal">(T{tr.season})</span>
+                          </div>
+                          <div className="text-[11px] text-slate-400">
+                            {tr.fromClubName} → {tr.toClubName}
+                            {tr.formativeClubNames.length > 0 && ` · Base: ${tr.formativeClubNames[0]}`}
+                          </div>
+                        </div>
+                        <span className="font-mono font-bold text-emerald-400 tabular-nums shrink-0">
+                          {formatMoney(tr.fee)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : memorySubTab === 'formers' ? (
+            <div className="bg-[#121A22] border border-white/10 rounded-xl overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-white/10 flex items-center justify-between">
+                <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
+                  <GraduationCap className="w-4 h-4 text-emerald-400" />
+                  Ranking de Clubes Formadores
+                </h2>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-left font-mono tabular-nums">
+                  <thead className="bg-[#0B1117] text-slate-400 border-b border-white/10 font-sans">
+                    <tr>
+                      <th className="py-2.5 px-4">#</th>
+                      <th className="py-2.5 px-3">Clube</th>
+                      <th className="py-2.5 px-3 text-right">Rep. Formadora</th>
+                      <th className="py-2.5 px-3 text-right">Promovidos</th>
+                      <th className="py-2.5 px-3 text-right">Vendidos</th>
+                      <th className="py-2.5 px-4 text-right">Receita Base + Sol.</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/6">
+                    {Object.values(ecosystem.clubFormationStats)
+                      .sort(
+                        (a, b) =>
+                          b.formativeReputation - a.formativeReputation ||
+                          b.totalAcademySalesRevenue +
+                            b.totalSolidarityEarned -
+                            (a.totalAcademySalesRevenue + a.totalSolidarityEarned),
+                      )
+                      .slice(0, 25)
+                      .map((st, idx) => {
+                        const c = clubs[st.clubId];
+                        if (!c) return null;
+                        const totalEarned =
+                          st.totalAcademySalesRevenue +
+                          st.totalSolidarityEarned +
+                          st.totalTrainingCompEarned;
+                        return (
+                          <tr key={st.clubId} className={c.id === userClubId ? 'bg-emerald-950/30' : 'hover:bg-white/[0.02]'}>
+                            <td className="py-2 px-4 text-slate-400">{idx + 1}</td>
+                            <td className="py-2 px-3 font-sans font-semibold text-white">
+                              {c.name}
+                            </td>
+                            <td className="py-2 px-3 text-right font-bold text-emerald-400">
+                              {st.formativeReputation}/100
+                            </td>
+                            <td className="py-2 px-3 text-right">{st.graduatesPromoted}</td>
+                            <td className="py-2 px-3 text-right">{st.graduatesSold}</td>
+                            <td className="py-2 px-4 text-right font-bold text-amber-300">
+                              {formatMoney(totalEarned)}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : memorySubTab === 'highlights' ? (
+            <div className="bg-[#121A22] border border-white/10 rounded-xl p-4 space-y-2.5">
+              {ecosystem.history.notableHighlights.length === 0 ? (
+                <div className="text-xs text-slate-400">
+                  Marcos marcantes (grandes revelações, origens pequenas e promessas estagnadas) surgem ao longo das temporadas.
+                </div>
+              ) : (
+                ecosystem.history.notableHighlights.slice(0, 30).map((hl) => {
+                  const pObj = hl.playerId ? players[hl.playerId] : undefined;
+                  return (
+                    <div
+                      key={hl.id}
+                      className="bg-[#0B1117] border border-white/8 rounded-lg p-3 flex flex-wrap items-start justify-between gap-2 text-xs"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={`text-[10px] px-2 py-0.5 rounded font-semibold ${
+                              hl.kind === 'grande_fracasso'
+                                ? 'bg-rose-500/20 text-rose-300'
+                                : hl.kind === 'origem_pequena'
+                                  ? 'bg-emerald-500/20 text-emerald-300'
+                                  : 'bg-sky-500/20 text-sky-300'
+                            }`}
+                          >
+                            {hl.kind === 'grande_fracasso'
+                              ? 'Promessa Frustrada'
+                              : hl.kind === 'origem_pequena'
+                                ? 'Raiz Pequena'
+                                : 'Grande Revelação'}
+                          </span>
+                          <span className="font-mono text-slate-400">T{hl.season}</span>
+                          {pObj ? (
+                            <button
+                              type="button"
+                              onClick={() => onInspectPlayer(pObj)}
+                              className="font-bold text-white hover:text-emerald-400 cursor-pointer text-left"
+                            >
+                              {hl.headline}
+                            </button>
+                          ) : (
+                            <span className="font-bold text-white">{hl.headline}</span>
+                          )}
+                        </div>
+                        <p className="text-slate-300">{hl.detail}</p>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          ) : (
+            <div className="bg-[#121A22] border border-white/10 rounded-xl overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-white/10 flex items-center justify-between">
+                <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
+                  <Globe2 className="w-4 h-4 text-sky-400" />
+                  Cidades & Polos Formadores em Destaque
+                </h2>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-left font-mono tabular-nums">
+                  <thead className="bg-[#0B1117] text-slate-400 border-b border-white/10 font-sans">
+                    <tr>
+                      <th className="py-2.5 px-4">Cidade / País</th>
+                      <th className="py-2.5 px-3">Região</th>
+                      <th className="py-2.5 px-3 text-right">Prestígio</th>
+                      <th className="py-2.5 px-3 text-right">Pros Revelados</th>
+                      <th className="py-2.5 px-3 text-right">Nível Elite</th>
+                      <th className="py-2.5 px-4 text-right">Solidariedade Gerada</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/6">
+                    {Object.values(ecosystem.regionalMemory)
+                      .sort(
+                        (a, b) =>
+                          b.reputationScore - a.reputationScore ||
+                          b.revealedProCount - a.revealedProCount,
+                      )
+                      .slice(0, 30)
+                      .map((reg) => (
+                        <tr key={reg.key} className="hover:bg-white/[0.02]">
+                          <td className="py-2 px-4 font-sans font-semibold text-white">
+                            {reg.cityName}{' '}
+                            <span className="text-[10px] font-normal text-slate-400">({reg.country})</span>
+                          </td>
+                          <td className="py-2 px-3 font-sans text-slate-300">{reg.region}</td>
+                          <td className="py-2 px-3 text-right font-bold text-emerald-400">
+                            {reg.reputationScore}/100
+                          </td>
+                          <td className="py-2 px-3 text-right">{reg.revealedProCount}</td>
+                          <td className="py-2 px-3 text-right text-sky-300">{reg.topTierProCount}</td>
+                          <td className="py-2 px-4 text-right font-bold text-amber-300">
+                            {formatMoney(reg.totalSolidarityGenerated)}
+                          </td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
               </div>
             </div>
           )}

@@ -53,6 +53,11 @@ import {
   createInitialYouthDevelopment,
   developYouthPlayerIndividualSeason,
 } from './youthDevelopmentEngine';
+import {
+  appendCareerMilestone,
+  appendTransferEvent,
+  recordFormativeSeasonForPlayer,
+} from './footballEcosystemEngine';
 
 export const YOUTH_CATEGORY_ORDER: YouthCategoryId[] = [
   'sub15',
@@ -639,10 +644,48 @@ export function enrollYouthPlayerInAcademy(params: {
       ? Math.max(rawPlayer.overall + 3, rawPlayer.potential - (3 + Math.floor(rng() * 4)))
       : rawPlayer.potential;
 
+  const originTier =
+    club.reputation < 66
+      ? ('clube_pequeno' as const)
+      : club.reputation < 78
+        ? ('clube_medio' as const)
+        : ('clube_grande' as const);
+  const trainingQuality = clamp(
+    45 + club.facilities.youth * 9 + club.reputation * 0.15,
+    38,
+    96,
+  );
+  const originProject = `Base do ${club.name}`;
+
   const enrolled: Player = {
     ...rawPlayer,
     potential: clamp(calibratedPot, rawPlayer.overall, 95),
     ageLimitWarning: age >= catSpec.alertAge,
+    originCity: club.city,
+    originClubOrProject: originProject,
+    careerTrajectoryState: 'base',
+    formationRecord: {
+      originCity: club.city,
+      originRegion: intakeRegion,
+      originProjectOrClub: originProject,
+      originSource,
+      originTier,
+      formativeStints: [
+        {
+          clubId: club.id,
+          clubName: club.name,
+          categories: [categoryId],
+          startSeason: season,
+          endSeason: season,
+          startAge: age,
+          endAge: age,
+          seasonsCount: 1,
+          ovrGain: 0,
+          trainingQuality,
+          contributionWeight: 1,
+        },
+      ],
+    },
   };
 
   return {
@@ -1057,6 +1100,33 @@ export function promoteYouthPlayerToSenior(
   const seniorMarketValue = calculateMarketValue(player.overall, player.potential, player.age);
   const promotedSeason = options?.promotedSeasonOverride ?? state.season;
 
+  const baseFormation = recordFormativeSeasonForPlayer(
+    player,
+    club,
+    prevCategory || 'sub20',
+    promotedSeason,
+    0,
+    state.clubs,
+  );
+  const nextFormation = {
+    ...baseFormation,
+    promotedFromClubId: baseFormation.promotedFromClubId ?? club.id,
+    promotedFromClubName: baseFormation.promotedFromClubName ?? club.name,
+  };
+  const promoTransferEvent = {
+    id: `tr_promo_${promotedSeason}_${playerId}`,
+    season: promotedSeason,
+    round: state.currentRound,
+    type: 'promocao' as const,
+    fromClubId: club.id,
+    fromClubName: `${club.name} (Base)`,
+    toClubId: club.id,
+    toClubName: club.name,
+    fee: 0,
+    isInternational: false,
+    solidarityDistributed: 0,
+  };
+
   const promotedPlayer: Player = {
     ...player,
     squadLevel: 'senior',
@@ -1070,6 +1140,24 @@ export function promoteYouthPlayerToSenior(
     contractYears: Math.max(3, player.contractYears),
     morale: clamp(player.morale + 10, 60, 99),
     isTransferListed: false,
+    formationRecord: nextFormation,
+    transferHistory: appendTransferEvent(player.transferHistory, promoTransferEvent),
+    careerMilestones: appendCareerMilestone(player.careerMilestones, {
+      id: `ms_promo_${promotedSeason}_${playerId}`,
+      season: promotedSeason,
+      round: state.currentRound,
+      kind: 'promocao',
+      title: `Promovido no ${club.shortName}`,
+      detail: `Subiu da base para o profissional do ${club.name} (${nextFormation.originCity}).`,
+      clubId: club.id,
+      clubName: club.name,
+    }),
+    proDebutSeason: player.proDebutSeason ?? promotedSeason,
+    proDebutClubId: player.proDebutClubId ?? club.id,
+    proDebutClubName: player.proDebutClubName ?? club.name,
+    peakOverall: Math.max(player.peakOverall ?? player.overall, player.overall),
+    peakSeason: player.peakSeason ?? promotedSeason,
+    careerTrajectoryState: 'ascensao',
     youthDevelopment: player.youthDevelopment
       ? {
           ...player.youthDevelopment,
@@ -1118,11 +1206,30 @@ export function promoteYouthPlayerToSenior(
     },
   };
 
+  let nextEcosystem = state.ecosystem;
+  if (nextEcosystem?.clubFormationStats[club.id]) {
+    const prevStats = nextEcosystem.clubFormationStats[club.id];
+    nextEcosystem = {
+      ...nextEcosystem,
+      clubFormationStats: {
+        ...nextEcosystem.clubFormationStats,
+        [club.id]: {
+          ...prevStats,
+          graduatesPromoted: prevStats.graduatesPromoted + 1,
+          topRevealedPlayerIds: prevStats.topRevealedPlayerIds.includes(playerId)
+            ? prevStats.topRevealedPlayerIds
+            : [playerId, ...prevStats.topRevealedPlayerIds].slice(0, 8),
+        },
+      },
+    };
+  }
+
   return {
     state: {
       ...state,
       clubs: { ...state.clubs, [club.id]: updatedClub },
       players: { ...state.players, [playerId]: promotedPlayer },
+      ecosystem: nextEcosystem,
     },
     ok: true,
     message: `${player.name} promovido ao elenco principal do ${club.shortName}!`,
@@ -1488,8 +1595,19 @@ export function runAnnualYouthDevelopmentAndAI(params: {
           finishedSeason,
           rng,
         });
-        nextPlayers[yp.id] = evolved;
-        evolvedRoster.push(evolved);
+        const withFormRecord: Player = {
+          ...evolved,
+          formationRecord: recordFormativeSeasonForPlayer(
+            evolved,
+            club,
+            catId,
+            finishedSeason,
+            evolved.overall - yp.overall,
+            nextClubs,
+          ),
+        };
+        nextPlayers[yp.id] = withFormRecord;
+        evolvedRoster.push(withFormRecord);
         if (entry.trend === 'surpresa') {
           breakthroughCount++;
           clubSeasonStats[clubId].breakthroughs++;
@@ -1628,6 +1746,14 @@ export function runAnnualYouthDevelopmentAndAI(params: {
 
         if (fillsNeed || standout) {
           const prevCat = cand.youthCategory!;
+          const promotedFormation = recordFormativeSeasonForPlayer(
+            cand,
+            activeClub,
+            prevCat,
+            nextSeason,
+            0,
+            nextClubs,
+          );
           nextPlayers[cand.id] = {
             ...cand,
             squadLevel: 'senior',
@@ -1640,6 +1766,39 @@ export function runAnnualYouthDevelopmentAndAI(params: {
             wage: Math.max(cand.wage, calculateWeeklyWage(cand.overall)),
             marketValue: calculateMarketValue(cand.overall, cand.potential, cand.age),
             isTransferListed: seniorCount + promotedHere >= 19 && rng() < 0.25,
+            formationRecord: {
+              ...promotedFormation,
+              promotedFromClubId: promotedFormation.promotedFromClubId ?? activeClub.id,
+              promotedFromClubName: promotedFormation.promotedFromClubName ?? activeClub.name,
+            },
+            transferHistory: appendTransferEvent(cand.transferHistory, {
+              id: `tr_promo_${nextSeason}_${cand.id}`,
+              season: nextSeason,
+              round: 1,
+              type: 'promocao',
+              fromClubId: activeClub.id,
+              fromClubName: `${activeClub.name} (Base)`,
+              toClubId: activeClub.id,
+              toClubName: activeClub.name,
+              fee: 0,
+              isInternational: false,
+              solidarityDistributed: 0,
+            }),
+            careerMilestones: appendCareerMilestone(cand.careerMilestones, {
+              id: `ms_promo_${nextSeason}_${cand.id}`,
+              season: nextSeason,
+              kind: 'promocao',
+              title: `Promovido no ${activeClub.shortName}`,
+              detail: `Subiu para o profissional após se destacar no ${YOUTH_CATEGORY_SPECS[prevCat].label}.`,
+              clubId: activeClub.id,
+              clubName: activeClub.name,
+            }),
+            proDebutSeason: cand.proDebutSeason ?? nextSeason,
+            proDebutClubId: cand.proDebutClubId ?? activeClub.id,
+            proDebutClubName: cand.proDebutClubName ?? activeClub.name,
+            peakOverall: Math.max(cand.peakOverall ?? cand.overall, cand.overall),
+            peakSeason: cand.peakSeason ?? nextSeason,
+            careerTrajectoryState: 'ascensao',
           };
           promotedToSeniorIds.push(cand.id);
           promotedIdSet.add(cand.id);

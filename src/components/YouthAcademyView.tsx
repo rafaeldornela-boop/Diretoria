@@ -448,6 +448,56 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
         </div>
       </div>
 
+      {/* Club Formative Legacy & Top Revealed Talents */}
+      {state.ecosystem?.clubFormationStats[club.id] && (() => {
+        const fStats = state.ecosystem!.clubFormationStats[club.id];
+        const revealedPlayers = fStats.topRevealedPlayerIds
+          .map((pid) => state.players[pid])
+          .filter(Boolean);
+        return (
+          <div className="bg-[#121A22] border border-white/10 rounded-xl p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-bold text-white flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-emerald-400" />
+                Legado Formador & Revelações do {club.shortName}
+              </div>
+              <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono tabular-nums text-slate-300">
+                <span>
+                  Reputação Formadora: <strong className="text-emerald-400">{fStats.formativeReputation}/100</strong>
+                </span>
+                <span>
+                  Promovidos: <strong className="text-white">{fStats.graduatesPromoted}</strong>
+                </span>
+                <span>
+                  Receita Base+Sol.:{' '}
+                  <strong className="text-amber-300">
+                    {formatMoney(fStats.totalAcademySalesRevenue + fStats.totalSolidarityEarned + fStats.totalTrainingCompEarned)}
+                  </strong>
+                </span>
+              </div>
+            </div>
+            {revealedPlayers.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {revealedPlayers.slice(0, 6).map((rp) => (
+                  <button
+                    key={rp.id}
+                    type="button"
+                    onClick={() => onInspectPlayer(rp)}
+                    className="px-2.5 py-1.5 rounded-lg bg-[#0B1117] hover:bg-[#19232E] border border-white/10 text-[11px] text-slate-200 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <span className="font-mono text-emerald-400 font-bold">{rp.position}</span>
+                    <span className="font-semibold text-white">{rp.name}</span>
+                    {rp.careerStatus === 'retired' && (
+                      <span className="text-[10px] text-slate-400">(Aposentado)</span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
       {/* Category Selector Bar */}
       <div
         className="grid grid-cols-2 lg:grid-cols-4 gap-2.5"

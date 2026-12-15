@@ -105,6 +105,7 @@ import {
   migrateYouthDevelopmentState,
   startYouthSpecialProgram,
 } from './engine/youthDevelopmentEngine';
+import { migrateFootballEcosystemState } from './engine/footballEcosystemEngine';
 import { formatMoney } from './utils/format';
 import { TitleScreen } from './components/TitleScreen';
 import { ClubCrest } from './components/ClubCrest';
@@ -156,9 +157,11 @@ function loadSavedState(): GameState | null {
       if (!Array.isArray(parsed.newsFeed) || parsed.newsFeed.length === 0) {
         parsed.newsFeed = createInitialNewsFeed(parsed);
       }
-      return migrateYouthDevelopmentState(
-        migrateCaptureNetworkState(
-          migrateYouthAcademyState(migrateGameStateIdentity(parsed)),
+      return migrateFootballEcosystemState(
+        migrateYouthDevelopmentState(
+          migrateCaptureNetworkState(
+            migrateYouthAcademyState(migrateGameStateIdentity(parsed)),
+          ),
         ),
       );
     }
@@ -1300,6 +1303,7 @@ export default function App() {
                 squad={userSquad}
                 scouts={gameState.scouts}
                 records={gameState.finances}
+                ecosystem={gameState.ecosystem}
                 youthWeeklyCost={youthWeeklyCost}
                 onReallocateBudget={handleReallocateBudget}
                 onUpgradeFacility={handleUpgradeFacility}
@@ -1316,6 +1320,7 @@ export default function App() {
                 players={gameState.players}
                 standings={gameState.standings}
                 userClubId={userClub.id}
+                ecosystem={gameState.ecosystem}
                 onInspectPlayer={setInspectedPlayer}
               />
             )}
@@ -1366,6 +1371,8 @@ export default function App() {
               : null
           }
           buyingClub={userClub}
+          clubs={gameState.clubs}
+          ecosystemRules={gameState.ecosystem?.rules}
           onClose={() => setNegotiatingPlayer(null)}
           onCompleteTransfer={handleCompleteTransfer}
         />

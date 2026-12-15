@@ -1,14 +1,22 @@
 import React, { useState } from 'react';
-import { Club, ClubFacilities, FinancialRecord, Player, Scout } from '../types/game';
+import {
+  Club,
+  ClubFacilities,
+  FinancialRecord,
+  FootballEcosystemState,
+  Player,
+  Scout,
+} from '../types/game';
 import { getYouthFacilityUpgradeCost } from '../engine/youthAcademyEngine';
 import { formatMoney } from '../utils/format';
-import { Building2, TrendingDown, TrendingUp, Wallet } from 'lucide-react';
+import { Building2, GraduationCap, TrendingDown, TrendingUp, Wallet } from 'lucide-react';
 
 interface FinancesViewProps {
   club: Club;
   squad: Player[];
   scouts: Scout[];
   records: FinancialRecord[];
+  ecosystem?: FootballEcosystemState;
   youthWeeklyCost?: number;
   onReallocateBudget: (newTransferBudget: number, newWageBudget: number) => void;
   onUpgradeFacility: (key: keyof ClubFacilities, cost: number) => void;
@@ -19,6 +27,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
   squad,
   scouts,
   records,
+  ecosystem,
   youthWeeklyCost = 0,
   onReallocateBudget,
   onUpgradeFacility,
@@ -241,6 +250,86 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
         </div>
       </div>
 
+      {/* Formation Revenue & Solidarity Compensations */}
+      {ecosystem?.clubFormationStats[club.id] && (() => {
+        const clubStats = ecosystem.clubFormationStats[club.id];
+        const clubCompEntries = ecosystem.compensationLedger
+          .filter((rec) => rec.recipientClubId === club.id)
+          .slice(0, 8);
+        return (
+          <div className="bg-[#121A22] border border-white/10 rounded-xl p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
+                <GraduationCap className="w-4 h-4 text-emerald-400" />
+                Receitas de Formação & Compensações (Clube Formador)
+              </h2>
+              <span className="text-xs font-mono text-emerald-400">
+                Reputação Formadora: {clubStats.formativeReputation}/100
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 font-mono tabular-nums text-xs">
+              <div className="bg-[#0B1117] border border-white/8 rounded-lg p-3">
+                <div className="text-slate-400 font-sans">Solidariedade Recebida</div>
+                <div className="text-base font-bold text-emerald-400 mt-0.5">
+                  {formatMoney(clubStats.totalSolidarityEarned)}
+                </div>
+              </div>
+              <div className="bg-[#0B1117] border border-white/8 rounded-lg p-3">
+                <div className="text-slate-400 font-sans">Comp. Formação (Livre)</div>
+                <div className="text-base font-bold text-sky-400 mt-0.5">
+                  {formatMoney(clubStats.totalTrainingCompEarned)}
+                </div>
+              </div>
+              <div className="bg-[#0B1117] border border-white/8 rounded-lg p-3">
+                <div className="text-slate-400 font-sans">Vendas da Base</div>
+                <div className="text-base font-bold text-amber-300 mt-0.5">
+                  {formatMoney(clubStats.totalAcademySalesRevenue)}
+                </div>
+              </div>
+              <div className="bg-[#0B1117] border border-white/8 rounded-lg p-3">
+                <div className="text-slate-400 font-sans">Graduados Promovidos / Vendidos</div>
+                <div className="text-base font-bold text-white mt-0.5">
+                  {clubStats.graduatesPromoted} / {clubStats.graduatesSold}
+                </div>
+              </div>
+            </div>
+
+            {clubCompEntries.length > 0 ? (
+              <div className="space-y-1.5">
+                <div className="text-xs font-semibold text-slate-300">
+                  Últimas Compensações Recebidas por Transferências de Terceiros
+                </div>
+                <div className="divide-y divide-white/8 border border-white/8 rounded-lg bg-[#0B1117]">
+                  {clubCompEntries.map((comp) => (
+                    <div
+                      key={comp.id}
+                      className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                    >
+                      <div>
+                        <span className="font-semibold text-white">{comp.playerName}</span>{' '}
+                        <span className="text-slate-400">
+                          ({comp.fromClubName} → {comp.toClubName} ·{' '}
+                          {Math.round(comp.contributionWeight * 100)}% formador
+                          {comp.isInternational ? ' · Internacional' : ''})
+                        </span>
+                      </div>
+                      <span className="font-mono font-bold text-emerald-400 tabular-nums">
+                        +{formatMoney(comp.amount)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <p className="text-xs text-slate-400">
+                Nenhuma compensação externa recebida ainda. Quando atletas formados aqui forem negociados entre outros clubes, os valores aparecem automaticamente neste histórico.
+              </p>
+            )}
+          </div>
+        );
+      })()}
+
       {/* Ledger Table */}
       <div className="bg-[#121A22] border border-white/10 rounded-xl overflow-hidden">
         <div className="px-5 py-3.5 border-b border-white/10">
@@ -264,7 +353,15 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                   <td className="py-2 px-4 font-mono tabular-nums text-slate-400">
                     T{r.season} · R{r.round}
                   </td>
-                  <td className="py-2 px-3 text-slate-300 font-medium">{r.category}</td>
+                  <td
+                    className={`py-2 px-3 font-medium ${
+                      r.category === 'Compensação de Formação'
+                        ? 'text-emerald-300'
+                        : 'text-slate-300'
+                    }`}
+                  >
+                    {r.category}
+                  </td>
                   <td className="py-2 px-3 text-slate-200">{r.description}</td>
                   <td
                     className={`py-2 px-4 text-right font-mono font-bold tabular-nums ${

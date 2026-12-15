@@ -48,6 +48,10 @@ import {
   YOUTH_TRAINING_PLAN_ORDER,
   YOUTH_TRAINING_PLANS,
 } from '../engine/youthDevelopmentEngine';
+import {
+  CAREER_TRAJECTORY_LABELS,
+  ORIGIN_TIER_LABELS,
+} from '../engine/footballEcosystemEngine';
 
 interface PlayerDetailModalProps {
   state?: GameState;
@@ -799,6 +803,175 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
               </div>
             </div>
           )}
+
+          {/* Etapa 5: Trajectory, Origin & Formative Clubs */}
+          {(player.formationRecord ||
+            (player.transferHistory && player.transferHistory.length > 0) ||
+            (player.careerMilestones && player.careerMilestones.length > 0) ||
+            player.activeLoan ||
+            player.careerStatus === 'retired') && (
+            <div className="bg-[#0B1117] border border-white/10 rounded-xl p-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-white">
+                  Trajetória, Origem & Clubes Formadores
+                </h3>
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  {player.careerTrajectoryState && (
+                    <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-semibold">
+                      {CAREER_TRAJECTORY_LABELS[player.careerTrajectoryState]}
+                    </span>
+                  )}
+                  {player.activeLoan && (
+                    <span className="px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-sky-300 font-semibold">
+                      Emprestado ({player.activeLoan.originClubName} → {player.activeLoan.loanClubName})
+                    </span>
+                  )}
+                  {player.careerStatus === 'retired' && (
+                    <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300 font-semibold">
+                      Aposentado {player.retiredSeason ? `em T${player.retiredSeason}` : ''}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {player.formationRecord && (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                    <div className="bg-[#121A22] border border-white/8 rounded-lg p-2.5">
+                      <div className="text-[10px] text-slate-400">Cidade & Região</div>
+                      <div className="font-semibold text-white mt-0.5">
+                        {player.formationRecord.originCity} · {player.formationRecord.originRegion}
+                      </div>
+                    </div>
+                    <div className="bg-[#121A22] border border-white/8 rounded-lg p-2.5">
+                      <div className="text-[10px] text-slate-400">Origem Formativa</div>
+                      <div className="font-semibold text-white mt-0.5 truncate">
+                        {player.formationRecord.originProjectOrClub}
+                      </div>
+                      <div className="text-[10px] text-emerald-400">
+                        {ORIGIN_TIER_LABELS[player.formationRecord.originTier]}
+                      </div>
+                    </div>
+                    <div className="bg-[#121A22] border border-white/8 rounded-lg p-2.5">
+                      <div className="text-[10px] text-slate-400">Estreia & Títulos</div>
+                      <div className="font-semibold text-white mt-0.5">
+                        {player.proDebutSeason
+                          ? `T${player.proDebutSeason}${player.proDebutClubName ? ` · ${player.proDebutClubName}` : ''}`
+                          : 'Ainda na base'}
+                      </div>
+                      <div className="text-[10px] text-amber-300">
+                        {player.titlesWon ?? 0} título(s) conquistado(s)
+                      </div>
+                    </div>
+                  </div>
+
+                  {player.formationRecord.formativeStints.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="text-xs font-semibold text-slate-300">
+                        Reconhecimento Proporcional dos Clubes Formadores
+                      </div>
+                      <div className="space-y-1.5">
+                        {player.formationRecord.formativeStints.map((stint) => {
+                          const pct = Math.round(stint.contributionWeight * 100);
+                          return (
+                            <div
+                              key={`${stint.clubId}_${stint.startSeason}`}
+                              className="bg-[#121A22] border border-white/8 rounded-lg px-3 py-2 text-xs space-y-1"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-semibold text-white">
+                                  {stint.clubName}{' '}
+                                  <span className="text-[11px] font-normal text-slate-400">
+                                    ({stint.categories.map((c) => YOUTH_CATEGORY_SPECS[c]?.label || c).join(', ')} · T{stint.startSeason}–T{stint.endSeason})
+                                  </span>
+                                </span>
+                                <span className="font-mono font-bold text-emerald-400 tabular-nums">
+                                  {pct}%
+                                </span>
+                              </div>
+                              <div className="h-1.5 bg-[#0B1117] rounded-full overflow-hidden">
+                                <div
+                                  className="h-full bg-emerald-500"
+                                  style={{ width: `${Math.min(100, Math.max(4, pct))}%` }}
+                                />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {player.transferHistory && player.transferHistory.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-xs font-semibold text-slate-300">
+                    Movimentações, Empréstimos & Compensações
+                  </div>
+                  <div className="divide-y divide-white/8 border border-white/8 rounded-lg bg-[#121A22]">
+                    {player.transferHistory
+                      .slice(-6)
+                      .reverse()
+                      .map((tr) => (
+                        <div
+                          key={tr.id}
+                          className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                        >
+                          <div>
+                            <span className="font-mono text-slate-400">T{tr.season}</span> ·{' '}
+                            <span className="font-semibold text-white">
+                              {tr.fromClubName} → {tr.toClubName}
+                            </span>
+                            {tr.type === 'emprestimo' && (
+                              <span className="ml-1.5 text-sky-300">(Empréstimo)</span>
+                            )}
+                            {tr.type === 'retorno_emprestimo' && (
+                              <span className="ml-1.5 text-slate-400">(Retorno)</span>
+                            )}
+                            {tr.type === 'promocao' && (
+                              <span className="ml-1.5 text-emerald-300">(Promoção)</span>
+                            )}
+                          </div>
+                          <div className="font-mono tabular-nums text-slate-200">
+                            {tr.fee > 0 ? formatMoney(tr.fee) : 'Sem taxa'}
+                            {tr.solidarityDistributed > 0 && (
+                              <span className="text-emerald-400 ml-1.5">
+                                (+{formatMoney(tr.solidarityDistributed)} form.)
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              )}
+
+              {player.careerMilestones && player.careerMilestones.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-xs font-semibold text-slate-300">
+                    Marcos da Carreira
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {player.careerMilestones
+                      .slice(-6)
+                      .reverse()
+                      .map((ms) => (
+                        <div
+                          key={ms.id}
+                          className="bg-[#121A22] border border-white/8 rounded-lg p-2.5 text-[11px]"
+                        >
+                          <div className="font-semibold text-white">
+                            T{ms.season} · {ms.title}
+                          </div>
+                          <div className="text-slate-400 mt-0.5 leading-snug">{ms.detail}</div>
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Footer Actions */}
@@ -924,6 +1097,10 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                 </button>
               )}
             </>
+          ) : player.careerStatus === 'retired' ? (
+            <span className="text-xs text-amber-300/90">
+              Carreira encerrada {player.retiredSeason ? `na Temporada ${player.retiredSeason}` : ''} — registro preservado na memória histórica do futebol.
+            </span>
           ) : isCaptureProspect ? (
             <span className="text-xs text-slate-400">
               Use os controles da Rede de Captação para acompanhar, avaliar no CT ou oferecer vaga na base.

@@ -28,6 +28,12 @@ import { NewsArticle } from '../types/game';
 import { createConversationNewsArticle, prependNewsArticles } from './newsEngine';
 import { isSeniorSquadPlayer } from './worldPopulationEngine';
 import { formatMoney } from '../utils/format';
+import {
+  appendCareerMilestone,
+  appendTransferEvent,
+  classifyClubOriginTier,
+  recomputeFormativeWeights,
+} from './footballEcosystemEngine';
 
 export const COACH_CONTACT_ID = 'head_coach';
 
@@ -888,7 +894,63 @@ export function executePresidentConversation(
         isHomegrown: true,
         careerStatus: 'active',
         originType: 'scout_discovery',
+        originCity: state.town.cityName,
+        originClubOrProject: `Peneira Oficial · ${state.town.cityName}`,
         generatedSeason: state.season,
+        promotedSeason: state.season,
+        formationRecord: {
+          originCity: state.town.cityName,
+          originRegion: 'América do Sul',
+          originProjectOrClub: `Peneira Oficial · ${state.town.cityName}`,
+          originSource: 'open_trial',
+          originTier: classifyClubOriginTier(club, 'open_trial'),
+          promotedFromClubId: club.id,
+          promotedFromClubName: club.name,
+          formativeStints: recomputeFormativeWeights([
+            {
+              clubId: club.id,
+              clubName: club.name,
+              categories: ['sub18'],
+              startSeason: state.season,
+              endSeason: state.season,
+              startAge: 17,
+              endAge: 17,
+              seasonsCount: 1,
+              ovrGain: 3,
+              trainingQuality: 60 + club.facilities.youth * 6,
+              contributionWeight: 1,
+            },
+          ]),
+        },
+        transferHistory: appendTransferEvent(undefined, {
+          id: `tr_tryout_${state.season}_${state.currentRound}_${newId}`,
+          season: state.season,
+          round: state.currentRound,
+          type: 'promocao',
+          fromClubId: club.id,
+          fromClubName: `Peneira de ${state.town.cityName}`,
+          toClubId: club.id,
+          toClubName: club.name,
+          fee: 0,
+          isInternational: false,
+          solidarityDistributed: 0,
+        }),
+        careerMilestones: appendCareerMilestone(undefined, {
+          id: `ms_tryout_${state.season}_${newId}`,
+          season: state.season,
+          round: state.currentRound,
+          kind: 'promocao',
+          title: `Revelado em peneira em ${state.town.cityName}`,
+          detail: `Observado por ${emp.name}, integrou o elenco principal do ${club.shortName} aos 17 anos.`,
+          clubId: club.id,
+          clubName: club.name,
+        }),
+        proDebutSeason: state.season,
+        proDebutClubId: club.id,
+        proDebutClubName: club.name,
+        peakOverall: baseOvr,
+        peakSeason: state.season,
+        careerTrajectoryState: 'ascensao',
         seasonStats: emptySeasonStats(),
         careerHistory: [],
       };

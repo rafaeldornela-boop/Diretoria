@@ -24,6 +24,7 @@ import {
 import { COACH_CONTACT_ID } from '../engine/presidentConversationEngine';
 import { potentialToBand } from '../engine/playerIdentityEngine';
 import { formatMoney } from '../utils/format';
+import { makeCityMemoryKey } from '../engine/footballEcosystemEngine';
 import { CharacterPortrait } from './CharacterPortrait';
 
 interface Props {
@@ -407,6 +408,69 @@ export const HometownView: React.FC<Props> = ({
               })}
             </div>
           </section>
+
+          {/* Regional Football Memory for User's City */}
+          {(() => {
+            const mem =
+              state.ecosystem?.regionalMemory[
+                makeCityMemoryKey(town.cityName, club.country || 'Brasil')
+              ];
+            if (!mem) return null;
+            return (
+              <section className="bg-[#111B2E] border border-slate-800 rounded-xl p-4 sm:p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm sm:text-base font-bold text-white flex items-center gap-2">
+                      <Sparkles className="w-4 h-4 text-emerald-400" />
+                      Identidade Formadora de {town.cityName}
+                    </h3>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Presença da cidade e de seus projetos no ecossistema profissional.
+                    </p>
+                  </div>
+                  <span className="text-xs font-mono font-bold text-emerald-400 tabular-nums">
+                    Reputação Territorial: {mem.reputationScore}/100
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono tabular-nums">
+                  <div className="bg-[#0B1220] border border-slate-800 rounded-lg p-3">
+                    <div className="text-slate-400 font-sans">Revelados no Pro</div>
+                    <div className="text-lg font-bold text-white mt-0.5">{mem.revealedProCount}</div>
+                  </div>
+                  <div className="bg-[#0B1220] border border-slate-800 rounded-lg p-3">
+                    <div className="text-slate-400 font-sans">Nível Elite / Série A</div>
+                    <div className="text-lg font-bold text-emerald-400 mt-0.5">{mem.topTierProCount}</div>
+                  </div>
+                  <div className="bg-[#0B1220] border border-slate-800 rounded-lg p-3">
+                    <div className="text-slate-400 font-sans">Solidariedade Gerada</div>
+                    <div className="text-base font-bold text-amber-300 mt-0.5">
+                      {formatMoney(mem.totalSolidarityGenerated)}
+                    </div>
+                  </div>
+                  <div className="bg-[#0B1220] border border-slate-800 rounded-lg p-3">
+                    <div className="text-slate-400 font-sans">Projetos Ativos</div>
+                    <div className="text-lg font-bold text-sky-400 mt-0.5">
+                      {Object.keys(mem.projectsReputation).length}
+                    </div>
+                  </div>
+                </div>
+
+                {mem.notablePlayers.length > 0 && (
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {mem.notablePlayers.slice(0, 5).map((np) => (
+                      <div
+                        key={np.playerId}
+                        className="px-2.5 py-1.5 rounded-lg bg-[#0B1220] border border-slate-800 text-[11px] text-slate-200"
+                      >
+                        <strong className="text-white">{np.playerName}</strong> · {np.clubName} (T{np.season})
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            );
+          })()}
 
           {/* Living Town NPCs */}
           <section className="space-y-3">

@@ -1,13 +1,16 @@
 import React, { useState } from 'react';
-import { Club, Player } from '../types/game';
+import { Club, EcosystemCompensationRules, Player } from '../types/game';
+import { previewSolidarityDistribution } from '../engine/footballEcosystemEngine';
 import { evaluateTransferOffer } from '../engine/seasonEngine';
 import { formatMoney } from '../utils/format';
-import { X, CheckCircle2, AlertTriangle } from 'lucide-react';
+import { X, CheckCircle2, AlertTriangle, Landmark } from 'lucide-react';
 
 interface TransferNegotiationModalProps {
   player: Player;
   sellingClub: Club | null;
   buyingClub: Club;
+  clubs?: Record<string, Club>;
+  ecosystemRules?: EcosystemCompensationRules;
   onClose: () => void;
   onCompleteTransfer: (
     playerId: string,
@@ -21,6 +24,8 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
   player,
   sellingClub,
   buyingClub,
+  clubs,
+  ecosystemRules,
   onClose,
   onCompleteTransfer,
 }) => {
@@ -32,6 +37,15 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
     message: string;
     counterFee?: number;
   } | null>(null);
+
+  const solidarityPreview = previewSolidarityDistribution(
+    player,
+    sellingClub,
+    buyingClub,
+    offerFee,
+    ecosystemRules,
+    clubs || {},
+  );
 
   const handleSubmitOffer = (e: React.FormEvent) => {
     e.preventDefault();
@@ -59,7 +73,7 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
       aria-modal="true"
       aria-label={`Negociação por ${player.name}`}
     >
-      <div className="w-full max-w-lg bg-[#121A22] border border-white/15 rounded-xl shadow-2xl overflow-hidden">
+      <div className="w-full max-w-lg bg-[#121A22] border border-white/15 rounded-xl shadow-2xl overflow-hidden max-h-[92vh] overflow-y-auto">
         <div className="flex items-center justify-between px-6 py-4 border-b border-white/10 bg-[#0F161E]">
           <div>
             <div className="text-xs text-slate-400">
@@ -92,8 +106,34 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
               <div className="text-base font-bold text-white">
                 {formatMoney(player.marketValue)}
               </div>
+              <div className="text-[10px] font-sans text-slate-400 mt-0.5">
+                Contrato: {player.contractYears}a
+                {player.marketInterestClubIds && player.marketInterestClubIds.length > 0
+                  ? ` · ${player.marketInterestClubIds.length} interessado(s)`
+                  : ''}
+              </div>
             </div>
           </div>
+
+          {solidarityPreview.totalCompensation > 0 && solidarityPreview.shares.length > 0 && (
+            <div className="bg-emerald-950/25 border border-emerald-500/25 rounded-lg p-3 text-[11px] space-y-1">
+              <div className="flex items-center justify-between text-emerald-300 font-semibold">
+                <span className="flex items-center gap-1.5">
+                  <Landmark className="w-3.5 h-3.5" />
+                  Mecanismo de Solidariedade ({solidarityPreview.isInternational ? 'Internacional' : 'Nacional'})
+                </span>
+                <span className="font-mono tabular-nums">
+                  {formatMoney(solidarityPreview.totalCompensation)}
+                </span>
+              </div>
+              <div className="text-slate-300">
+                Valor já incluso na taxa proposta (sem custo extra). Formadores:{' '}
+                {solidarityPreview.shares
+                  .map((s) => `${s.clubName} (${Math.round(s.weight * 100)}%)`)
+                  .join(' · ')}
+              </div>
+            </div>
+          )}
 
           <div>
             <div className="flex justify-between text-xs mb-1.5">

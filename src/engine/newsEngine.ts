@@ -548,6 +548,34 @@ export function createConversationNewsArticle(
   };
 }
 
+export function createEcosystemNewsArticle(params: {
+  id: string;
+  season: number;
+  round: number;
+  headline: string;
+  summary: string;
+  category: NewsArticle['category'];
+  outlet?: NewsArticle['outlet'];
+  relatedClubId?: string;
+  relatedPlayerId?: string;
+  isBreaking?: boolean;
+}): NewsArticle {
+  return {
+    id: params.id,
+    season: params.season,
+    round: params.round,
+    dayLabel: makeDayLabel(params.season, params.round, 1),
+    category: params.category,
+    outlet: params.outlet || 'Portal Mercado FC',
+    read: false,
+    relatedClubId: params.relatedClubId,
+    relatedPlayerId: params.relatedPlayerId,
+    isBreaking: params.isBreaking ?? false,
+    headline: params.headline,
+    summary: params.summary,
+  };
+}
+
 export const BOARD_STATEMENTS_META: Array<{
   type: BoardStatementType;
   label: string;

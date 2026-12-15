@@ -56,6 +56,11 @@ import {
   runAnnualCaptureMaintenance,
 } from './regionalCaptureEngine';
 import { advanceYouthDevelopmentRound } from './youthDevelopmentEngine';
+import {
+  applyPermanentTransferWithEcosystem,
+  initializeFootballEcosystem,
+  runAnnualFootballEcosystemCycle,
+} from './footballEcosystemEngine';
 import { formatMoney } from '../utils/format';
 
 export const TOTAL_SEASON_ROUNDS = 32;
@@ -514,7 +519,7 @@ export function createNewGameState(
   baseState.proposals = generateRoundProposals(baseState);
   baseState.conversations = createInitialConversations(baseState);
   baseState.newsFeed = createInitialNewsFeed(baseState);
-  return baseState;
+  return initializeFootballEcosystem(baseState);
 }
 
 export function simulateMatchInstant(
@@ -1611,6 +1616,15 @@ export function computeSeasonAwards(state: GameState, leagueId: string): SeasonA
 export function startNextSeason(state: GameState): GameState {
   const userClub = state.clubs[state.userClubId];
   const userLeagueAward = computeSeasonAwards(state, userClub.leagueId);
+  const championClubIds = new Set<string>();
+  for (const lg of state.leagues) {
+    const table = sortLeagueStandings(state.standings[lg.id] || {});
+    if (table[0]?.clubId) championClubIds.add(table[0].clubId);
+  }
+  for (const cup of state.cups) {
+    if (cup.championClubId) championClubIds.add(cup.championClubId);
+  }
+
   const leagueRank =
     sortLeagueStandings(state.standings[userClub.leagueId] || {}).findIndex(
       (s) => s.clubId === userClub.id,
@@ -1821,7 +1835,14 @@ export function startNextSeason(state: GameState): GameState {
     summary: `Após encerrar a Temporada ${state.season} em ${leagueRank}º lugar e receber ${formatMoney(prizeMoney)} em premiação, o presidente ${nextOwner.name} inicia novo ciclo no ${userClub.stadiumName}.`,
   };
   nextState.newsFeed = prependNewsArticles(nextState.newsFeed, [seasonTransitionArticle]);
-  return runAnnualCaptureMaintenance(nextState);
+  const maintained = runAnnualCaptureMaintenance(nextState);
+  return runAnnualFootballEcosystemCycle({
+    state: maintained,
+    finishedSeason: state.season,
+    nextSeason: nextSeasonNum,
+    championClubIds,
+    finishedAwards: [userLeagueAward],
+  });
 }
 
 export function evaluateTransferOffer(
@@ -1885,59 +1906,24 @@ export function executeTransfer(
   const player = state.players[playerId];
   if (!player || !isPlayerActive(player)) return state;
   const buyingClub = state.clubs[state.userClubId];
-  const sellingClub = player.clubId ? state.clubs[player.clubId] : null;
+  const sellingClub = player.clubId ? state.clubs[player.clubId] || null : null;
 
-  const updatedPlayer: Player = {
-    ...player,
-    clubId: buyingClub.id,
-    squadLevel: 'senior',
-    youthCategory: undefined,
-    youthContractType: 'profissional',
-    ageLimitWarning: false,
-    wage: newWage,
+  const ecoRes = applyPermanentTransferWithEcosystem({
+    state,
+    playerId,
+    buyingClubId: buyingClub.id,
+    fee,
+    newWage,
     contractYears,
-    isTransferListed: false,
+    rebuildSellerLineup: Boolean(sellingClub),
+    addToBuyerBenchIfRoom: true,
+  });
+
+  const movedPlayer = ecoRes.state.players[playerId];
+  const updatedPlayer: Player = {
+    ...movedPlayer,
     morale: 88,
   };
-
-  const nextPlayers = {
-    ...state.players,
-    [playerId]: updatedPlayer,
-  };
-
-  const nextClubs = { ...state.clubs };
-  nextClubs[buyingClub.id] = {
-    ...buyingClub,
-    transferBudget: buyingClub.transferBudget - fee,
-    balance: buyingClub.balance - fee,
-    tactics: {
-      ...buyingClub.tactics,
-      benchIds:
-        buyingClub.tactics.benchIds.length < 7
-          ? [...buyingClub.tactics.benchIds, playerId]
-          : buyingClub.tactics.benchIds,
-    },
-  };
-
-  if (sellingClub) {
-    const sellerSquad = Object.values(nextPlayers).filter(
-      (p) => p.clubId === sellingClub.id && isSeniorSquadPlayer(p),
-    );
-    const { starterIds, benchIds } = autoPickBestLineup(
-      sellerSquad,
-      sellingClub.tactics.formation,
-    );
-    nextClubs[sellingClub.id] = {
-      ...sellingClub,
-      transferBudget: sellingClub.transferBudget + fee,
-      balance: sellingClub.balance + fee,
-      tactics: {
-        ...sellingClub.tactics,
-        starterIds,
-        benchIds,
-      },
-    };
-  }
 
   const transferArticle = createTransferNewsArticle(
     state,
@@ -1948,21 +1934,12 @@ export function executeTransfer(
   );
 
   return {
-    ...state,
-    clubs: nextClubs,
-    players: nextPlayers,
-    newsFeed: prependNewsArticles(state.newsFeed, [transferArticle]),
-    finances: [
-      {
-        id: `fin_buy_${playerId}_${Date.now()}`,
-        round: state.currentRound,
-        season: state.season,
-        category: 'Transferência',
-        description: `Contratação de ${player.name} (${sellingClub?.shortName || 'Agente Livre'})`,
-        amount: -fee,
-      },
-      ...state.finances,
-    ],
+    ...ecoRes.state,
+    players: {
+      ...ecoRes.state.players,
+      [playerId]: updatedPlayer,
+    },
+    newsFeed: prependNewsArticles(ecoRes.state.newsFeed, [transferArticle]),
   };
 }
 
@@ -1978,63 +1955,37 @@ export function sellUserPlayer(state: GameState, playerId: string): GameState {
 
   const saleFee = Math.round(player.marketValue * 0.95);
   const otherClubs = Object.values(state.clubs).filter((c) => c.id !== userClub.id);
-  const buyer = otherClubs[Math.floor(Math.random() * otherClubs.length)];
+  const affordableBuyers = otherClubs
+    .filter((c) => c.transferBudget >= saleFee && c.balance >= saleFee)
+    .sort((a, b) => b.reputation - a.reputation);
+  const candidatePool =
+    affordableBuyers.length > 0
+      ? affordableBuyers
+      : [...otherClubs].sort((a, b) => b.transferBudget - a.transferBudget);
+  const buyer =
+    candidatePool[Math.floor(Math.random() * Math.min(8, candidatePool.length))] || otherClubs[0];
 
-  const nextPlayers: Record<string, Player> = {
-    ...state.players,
-    [playerId]: {
-      ...player,
-      clubId: buyer.id,
-      isTransferListed: false,
-    },
-  };
-
-  const remainingUserSquad = Object.values(nextPlayers).filter(
-    (p) => p.clubId === userClub.id && isSeniorSquadPlayer(p),
-  );
-  const { starterIds, benchIds } = autoPickBestLineup(
-    remainingUserSquad,
-    userClub.tactics.formation,
-  );
-
-  const nextClubs = {
-    ...state.clubs,
-    [userClub.id]: {
-      ...userClub,
-      transferBudget: userClub.transferBudget + saleFee,
-      balance: userClub.balance + saleFee,
-      tactics: {
-        ...userClub.tactics,
-        starterIds,
-        benchIds,
-      },
-    },
-  };
+  const ecoRes = applyPermanentTransferWithEcosystem({
+    state,
+    playerId,
+    buyingClubId: buyer.id,
+    fee: saleFee,
+    rebuildSellerLineup: true,
+    fullUserSellerBudget: true,
+  });
+  const movedPlayer = ecoRes.state.players[playerId];
 
   const saleArticle = createTransferNewsArticle(
     state,
     'sell',
-    player,
+    movedPlayer,
     buyer,
     saleFee,
   );
 
   return {
-    ...state,
-    clubs: nextClubs,
-    players: nextPlayers,
-    newsFeed: prependNewsArticles(state.newsFeed, [saleArticle]),
-    finances: [
-      {
-        id: `fin_sell_${playerId}_${Date.now()}`,
-        round: state.currentRound,
-        season: state.season,
-        category: 'Transferência',
-        description: `Venda de ${player.name} para ${buyer.shortName}`,
-        amount: saleFee,
-      },
-      ...state.finances,
-    ],
+    ...ecoRes.state,
+    newsFeed: prependNewsArticles(ecoRes.state.newsFeed, [saleArticle]),
   };
 }
 
