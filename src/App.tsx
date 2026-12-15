@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import {
   BoardStatementType,
+  CaptureOfferTier,
   ClubFacilities,
   ClubStaffCoach,
   ConversationCategory,
@@ -26,6 +27,8 @@ import {
   GameScreen,
   GameState,
   Player,
+  PlayingProfile,
+  Position,
   Scout,
   ScoutingRegion,
   TacticsConfig,
@@ -33,7 +36,10 @@ import {
   WorkspaceTab,
   YouthCategoryId,
   YouthContractType,
+  YouthSpecialProgramType,
   YouthStaffTier,
+  YouthTrainingIntensity,
+  YouthTrainingPlanId,
 } from './types/game';
 import {
   advanceRoundAndSimulateOthers,
@@ -81,6 +87,24 @@ import {
   upgradeClubYouthInfrastructure,
   YOUTH_CATEGORY_SPECS,
 } from './engine/youthAcademyEngine';
+import {
+  assignCaptureScout,
+  computeClubCaptureWeeklyCost,
+  investInGrassrootsPartnership,
+  inviteProspectToTrial,
+  migrateCaptureNetworkState,
+  offerAcademySpotToProspect,
+  organizeOpenTrial,
+  syncClubCaptureNetwork,
+  toggleGrassrootsPartnership,
+  toggleHireCaptureScout,
+  toggleTrackCaptureProspect,
+} from './engine/regionalCaptureEngine';
+import {
+  assignYouthTrainingPlan,
+  migrateYouthDevelopmentState,
+  startYouthSpecialProgram,
+} from './engine/youthDevelopmentEngine';
 import { formatMoney } from './utils/format';
 import { TitleScreen } from './components/TitleScreen';
 import { ClubCrest } from './components/ClubCrest';
@@ -132,7 +156,11 @@ function loadSavedState(): GameState | null {
       if (!Array.isArray(parsed.newsFeed) || parsed.newsFeed.length === 0) {
         parsed.newsFeed = createInitialNewsFeed(parsed);
       }
-      return migrateYouthAcademyState(migrateGameStateIdentity(parsed));
+      return migrateYouthDevelopmentState(
+        migrateCaptureNetworkState(
+          migrateYouthAcademyState(migrateGameStateIdentity(parsed)),
+        ),
+      );
     }
   } catch {
     return null;
@@ -153,6 +181,10 @@ export default function App() {
     isAutostart ? 'playing' : 'title',
   );
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('overview');
+  const [youthInitialSection, setYouthInitialSection] = useState<
+    'academy' | 'development' | 'capture'
+  >('academy');
+  const [youthDevTargetPlayerId, setYouthDevTargetPlayerId] = useState<string | null>(null);
   const [conversationTarget, setConversationTarget] = useState<ConversationTarget | null>(null);
   const [inspectedPlayer, setInspectedPlayer] = useState<Player | null>(null);
   const [negotiatingPlayer, setNegotiatingPlayer] = useState<Player | null>(null);
@@ -204,7 +236,9 @@ export default function App() {
   );
 
   const youthWeeklyCost = useMemo(
-    () => computeClubYouthWeeklyCost(userClub, gameState.players).totalWeeklyCost,
+    () =>
+      computeClubYouthWeeklyCost(userClub, gameState.players).totalWeeklyCost +
+      computeClubCaptureWeeklyCost(userClub).totalWeeklyCost,
     [userClub, gameState.players],
   );
 
@@ -576,7 +610,14 @@ export default function App() {
 
   const handleUpgradeYouthInfrastructure = () => {
     const res = upgradeClubYouthInfrastructure(gameState);
-    if (res.ok) setGameState(res.state);
+    if (res.ok) {
+      const upgradedUser = res.state.clubs[res.state.userClubId];
+      const syncedUser = syncClubCaptureNetwork(upgradedUser, res.state.town, res.state.season);
+      setGameState({
+        ...res.state,
+        clubs: { ...res.state.clubs, [syncedUser.id]: syncedUser },
+      });
+    }
     showToast(res.message);
   };
 
@@ -585,6 +626,89 @@ export default function App() {
     tier: YouthStaffTier,
   ) => {
     const res = updateYouthCategoryStaffTier(gameState, categoryId, tier);
+    if (res.ok) setGameState(res.state);
+    showToast(res.message);
+  };
+
+  // Etapa 3: Regional Capture Network Handlers
+  const handleTogglePartnership = (partnerId: string) => {
+    const res = toggleGrassrootsPartnership(gameState, partnerId);
+    if (res.ok) setGameState(res.state);
+    showToast(res.message);
+  };
+
+  const handleInvestPartnership = (partnerId: string) => {
+    const res = investInGrassrootsPartnership(gameState, partnerId);
+    if (res.ok) setGameState(res.state);
+    showToast(res.message);
+  };
+
+  const handleToggleHireCaptureScout = (scoutId: string) => {
+    const res = toggleHireCaptureScout(gameState, scoutId);
+    if (res.ok) setGameState(res.state);
+    showToast(res.message);
+  };
+
+  const handleAssignCaptureScout = (scoutId: string, locationId: string | null) => {
+    const res = assignCaptureScout(gameState, scoutId, locationId);
+    if (res.ok) setGameState(res.state);
+    showToast(res.message);
+  };
+
+  const handleOrganizeOpenTrial = (locationId: string, targetCategory: YouthCategoryId) => {
+    const res = organizeOpenTrial(gameState, locationId, targetCategory);
+    if (res.ok) setGameState(res.state);
+    showToast(res.message);
+  };
+
+  const handleToggleTrackProspect = (prospectId: string) => {
+    const res = toggleTrackCaptureProspect(gameState, prospectId);
+    if (res.ok) setGameState(res.state);
+    showToast(res.message);
+  };
+
+  const handleInviteProspectToTrial = (prospectId: string) => {
+    const res = inviteProspectToTrial(gameState, prospectId);
+    if (res.ok) setGameState(res.state);
+    showToast(res.message);
+  };
+
+  const handleOfferAcademySpot = (
+    prospectId: string,
+    targetCategory: YouthCategoryId,
+    offerTier: CaptureOfferTier,
+  ) => {
+    const res = offerAcademySpotToProspect(gameState, prospectId, targetCategory, offerTier);
+    if (res.outcome !== 'invalida') {
+      setGameState(res.state);
+    }
+    showToast(res.message);
+  };
+
+  const handleAssignYouthTrainingPlan = (
+    playerId: string,
+    planId: YouthTrainingPlanId,
+    intensity: YouthTrainingIntensity,
+    targetProfile?: PlayingProfile,
+    targetPosition?: Position,
+  ) => {
+    const res = assignYouthTrainingPlan(
+      gameState,
+      playerId,
+      planId,
+      intensity,
+      targetProfile,
+      targetPosition,
+    );
+    if (res.ok) setGameState(res.state);
+    showToast(res.message);
+  };
+
+  const handleStartYouthSpecialProgram = (
+    playerId: string,
+    type: YouthSpecialProgramType,
+  ) => {
+    const res = startYouthSpecialProgram(gameState, playerId, type);
     if (res.ok) setGameState(res.state);
     showToast(res.message);
   };
@@ -1061,6 +1185,8 @@ export default function App() {
               <YouthAcademyView
                 state={gameState}
                 club={userClub}
+                initialSection={youthInitialSection}
+                initialDevPlayerId={youthDevTargetPlayerId}
                 onInspectPlayer={setInspectedPlayer}
                 onMoveCategory={handleMoveYouthCategory}
                 onPromotePlayer={handlePromoteYouth}
@@ -1068,6 +1194,16 @@ export default function App() {
                 onOfferContract={handleOfferYouthContract}
                 onUpgradeInfrastructure={handleUpgradeYouthInfrastructure}
                 onUpdateStaffTier={handleUpdateYouthStaffTier}
+                onAssignTrainingPlan={handleAssignYouthTrainingPlan}
+                onStartSpecialProgram={handleStartYouthSpecialProgram}
+                onTogglePartnership={handleTogglePartnership}
+                onInvestPartnership={handleInvestPartnership}
+                onToggleHireCaptureScout={handleToggleHireCaptureScout}
+                onAssignCaptureScout={handleAssignCaptureScout}
+                onOrganizeOpenTrial={handleOrganizeOpenTrial}
+                onToggleTrackProspect={handleToggleTrackProspect}
+                onInviteProspectToTrial={handleInviteProspectToTrial}
+                onOfferAcademySpot={handleOfferAcademySpot}
               />
             )}
 
@@ -1105,6 +1241,10 @@ export default function App() {
                 onPromoteHeir={handlePromoteHeir}
                 onPassTorch={handlePassTorch}
                 onOpenConversation={handleOpenConversation}
+                onOpenCaptureNetwork={() => {
+                  setYouthInitialSection('capture');
+                  setActiveTab('youth');
+                }}
               />
             )}
 
@@ -1207,6 +1347,12 @@ export default function App() {
             onMoveYouthCategory={handleMoveYouthCategory}
             onReleaseYouth={handleReleaseYouth}
             onOfferYouthContract={handleOfferYouthContract}
+            onAssignYouthTrainingPlan={handleAssignYouthTrainingPlan}
+            onManageYouthDevelopment={(playerId) => {
+              setYouthDevTargetPlayerId(playerId);
+              setYouthInitialSection('development');
+              setActiveTab('youth');
+            }}
           />
         );
       })()}

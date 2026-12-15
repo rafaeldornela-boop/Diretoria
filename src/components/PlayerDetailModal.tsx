@@ -3,9 +3,13 @@ import {
   Club,
   GameState,
   Player,
+  PlayingProfile,
+  Position,
   YouthCategoryId,
   YouthContractType,
   YouthDevelopmentTrend,
+  YouthTrainingIntensity,
+  YouthTrainingPlanId,
 } from '../types/game';
 import { formatMoney } from '../utils/format';
 import {
@@ -22,7 +26,8 @@ import {
 } from 'lucide-react';
 import { CharacterPortrait, CountryFlag } from './CharacterPortrait';
 import { ClubCrest } from './ClubCrest';
-import { isYouthAcademyPlayer } from '../engine/worldPopulationEngine';
+import { isUnattachedYouth, isYouthAcademyPlayer } from '../engine/worldPopulationEngine';
+import { ORIGIN_SOURCE_LABELS } from '../engine/regionalCaptureEngine';
 import {
   canAssignYouthToCategory,
   getYouthObservableAssessment,
@@ -36,6 +41,13 @@ import {
   formatTenScale,
   potentialToBand,
 } from '../engine/playerIdentityEngine';
+import {
+  getYouthDevelopmentDiagnostic,
+  INTENSITY_LABELS,
+  YOUTH_SPECIAL_PROGRAMS,
+  YOUTH_TRAINING_PLAN_ORDER,
+  YOUTH_TRAINING_PLANS,
+} from '../engine/youthDevelopmentEngine';
 
 interface PlayerDetailModalProps {
   state?: GameState;
@@ -57,6 +69,14 @@ interface PlayerDetailModalProps {
     contractType: YouthContractType,
     years?: number,
   ) => void;
+  onAssignYouthTrainingPlan?: (
+    playerId: string,
+    planId: YouthTrainingPlanId,
+    intensity: YouthTrainingIntensity,
+    targetProfile?: PlayingProfile,
+    targetPosition?: Position,
+  ) => void;
+  onManageYouthDevelopment?: (playerId: string) => void;
 }
 
 const ATTR_KEYS: AttributeKey[] = [
@@ -101,15 +121,34 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
   onMoveYouthCategory,
   onReleaseYouth,
   onOfferYouthContract,
+  onAssignYouthTrainingPlan,
+  onManageYouthDevelopment,
 }) => {
   const [confirmRelease, setConfirmRelease] = useState(false);
 
   const isYouth = isYouthAcademyPlayer(player);
+  const isCaptureProspect = isUnattachedYouth(player);
+  const userCaptureReport =
+    isCaptureProspect && state
+      ? state.clubs[state.userClubId]?.captureNetwork?.reports.find(
+          (r) => r.prospectId === player.id,
+        ) ?? null
+      : null;
+
   const youthObs = isYouth
     ? getYouthObservableAssessment(player, club, state?.season ?? 1)
     : null;
+  const youthDevDiag =
+    isYouth || Boolean(player.youthDevelopment)
+      ? getYouthDevelopmentDiagnostic(
+          player,
+          club,
+          state?.season ?? 1,
+          state?.currentRound ?? 1,
+        )
+      : null;
   const externalVis =
-    !isYouth && state && !isUserPlayer
+    !isYouth && !isCaptureProspect && state && !isUserPlayer
       ? getPlayerVisibilityAssessment(state, player)
       : null;
 
@@ -133,19 +172,25 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
   const isObserved = Boolean(state?.observedPlayerIds?.includes(player.id));
 
   // Header right-side qualitative reading (never leaks raw numeric potential!)
-  const headerProjectionLabel = isYouth
-    ? youthObs?.estimatedPotentialBand || 'Em análise'
-    : isUserPlayer
-      ? potentialToBand(player.potential, player.age)
-      : externalVis?.potentialBand || 'Sem relatório';
+  const headerProjectionLabel = isCaptureProspect
+    ? userCaptureReport?.estimatedPotentialBand || 'Em observação'
+    : isYouth
+      ? youthObs?.estimatedPotentialBand || 'Em análise'
+      : isUserPlayer
+        ? potentialToBand(player.potential, player.age)
+        : externalVis?.potentialBand || 'Sem relatório';
 
-  const headerSubNote = isYouth
-    ? `${player.youthCategory ? YOUTH_CATEGORY_SPECS[player.youthCategory].label : 'Base'} · Margem ±${youthObs?.uncertaintyTenScale.toFixed(1).replace('.', ',')}`
-    : isUserPlayer
-      ? `${player.playingProfile}`
-      : externalVis?.hasAnyIntel
-        ? `Leitura ${externalVis.knowledgeLevel}%`
-        : 'Acione olheiro/observador';
+  const headerSubNote = isCaptureProspect
+    ? userCaptureReport
+      ? `Leitura ${userCaptureReport.knowledge}% · ±${userCaptureReport.uncertaintyTenScale.toFixed(1).replace('.', ',')}`
+      : 'Jovem em captação regional'
+    : isYouth
+      ? `${player.youthCategory ? YOUTH_CATEGORY_SPECS[player.youthCategory].label : 'Base'} · Margem ±${youthObs?.uncertaintyTenScale.toFixed(1).replace('.', ',')}`
+      : isUserPlayer
+        ? `${player.playingProfile}`
+        : externalVis?.hasAnyIntel
+          ? `Leitura ${externalVis.knowledgeLevel}%`
+          : 'Acione olheiro/observador';
 
   return (
     <div
@@ -193,15 +238,25 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                     size={18}
                   />
                 )}
-                <span className="truncate">{club ? club.name : 'Agente / Mercado Livre'}</span>
+                <span className="truncate">
+                  {club
+                    ? club.name
+                    : isCaptureProspect
+                      ? `Captação · ${player.originCity || 'Base Regional'}`
+                      : 'Agente / Mercado Livre'}
+                </span>
               </div>
               <h2 className="font-display text-xl sm:text-2xl font-bold text-white truncate">
                 {player.name}
               </h2>
               <div className="text-xs text-emerald-400 mt-1">
-                {isUserPlayer || isYouth || externalVis?.observedProfile
+                {isUserPlayer || isYouth
                   ? `Perfil: ${player.playingProfile} · ${player.personality.archetype}`
-                  : 'Perfil de jogo aguardando relatório de observação'}
+                  : userCaptureReport
+                    ? `Perfil observado: ${userCaptureReport.observedProfile}`
+                    : externalVis?.observedProfile
+                      ? `Perfil: ${player.playingProfile} · ${externalVis.knownPersonality || 'Em observação'}`
+                      : 'Perfil de jogo aguardando relatório de observação'}
               </div>
             </div>
           </div>
@@ -209,7 +264,7 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
           <div className="flex items-center gap-3 shrink-0">
             <div className="text-right">
               <div className="text-[10px] uppercase tracking-wider text-slate-400">
-                {isYouth ? 'Projeção Estimada' : 'Projeção'}
+                {isYouth || isCaptureProspect ? 'Projeção Estimada' : 'Projeção'}
               </div>
               <div className="text-sm font-bold text-emerald-300 whitespace-nowrap">
                 {headerProjectionLabel}
@@ -283,8 +338,31 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
             </div>
           </div>
 
+          {/* Formation Origin Metadata (Etapa 3) */}
+          {(player.youthOriginSource || player.originCity || player.originClubOrProject) && (
+            <div className="bg-[#0B1117] border border-white/8 rounded-lg px-4 py-3 text-xs flex flex-wrap items-center justify-between gap-2">
+              <div className="text-slate-300">
+                <span className="text-slate-400">Origem na Formação: </span>
+                <strong className="text-white">
+                  {player.youthOriginSource
+                    ? ORIGIN_SOURCE_LABELS[player.youthOriginSource]
+                    : 'Formação de Base'}
+                </strong>
+                {player.originCity && <span> · {player.originCity}</span>}
+                {player.originClubOrProject && (
+                  <span className="text-emerald-300"> · {player.originClubOrProject}</span>
+                )}
+              </div>
+              {player.isHomegrown && (
+                <span className="text-[11px] text-emerald-400 font-semibold">
+                  Formado na Base
+                </span>
+              )}
+            </div>
+          )}
+
           {/* Personality, Traits & Ambition */}
-          {(isUserPlayer || isYouth || externalVis?.hasAnyIntel) && (
+          {(isUserPlayer || isYouth || userCaptureReport || externalVis?.hasAnyIntel) && (
             <div className="bg-[#0B1117] border border-white/8 rounded-lg p-4 space-y-2 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-slate-400">
@@ -292,7 +370,11 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                   <strong className="text-white">
                     {isUserPlayer || isYouth
                       ? player.personality.archetype
-                      : externalVis?.knownPersonality || 'Em apuração'}
+                      : userCaptureReport
+                        ? userCaptureReport.knowledge >= 65
+                          ? player.personality.archetype
+                          : 'Em observação'
+                        : externalVis?.knownPersonality || 'Em apuração'}
                   </strong>
                 </span>
                 <span className="text-slate-400">
@@ -300,7 +382,11 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                   <strong className="text-slate-200">
                     {isUserPlayer || isYouth
                       ? player.ambition
-                      : externalVis?.knownAmbition || 'Em apuração'}
+                      : userCaptureReport
+                        ? userCaptureReport.knowledge >= 70
+                          ? player.ambition
+                          : 'Em observação'
+                        : externalVis?.knownAmbition || 'Em apuração'}
                   </strong>
                 </span>
               </div>
@@ -308,27 +394,38 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                 <span className="text-slate-400">Características: </span>
                 {(isUserPlayer || isYouth
                   ? player.specialTraits
-                  : externalVis?.knownTraits || []
+                  : userCaptureReport
+                    ? userCaptureReport.discoveredTraits
+                    : externalVis?.knownTraits || []
                 ).length > 0
                   ? (isUserPlayer || isYouth
                       ? player.specialTraits
-                      : externalVis?.knownTraits || []
+                      : userCaptureReport
+                        ? userCaptureReport.discoveredTraits
+                        : externalVis?.knownTraits || []
                     ).join(' · ')
                   : 'Nenhuma característica especial confirmada'}
               </div>
             </div>
           )}
 
-          {/* Attributes Grid (Scale 0-10; ranges for youth & scouted externals) */}
+          {/* Attributes Grid (Scale 0-10; ranges for youth, capture prospects & scouted externals) */}
           <div>
             <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
               <h3 className="text-sm font-semibold text-white">
-                {isYouth
-                  ? 'Qualidades Observadas pela Comissão da Base (Escala 0–10)'
-                  : isUserPlayer
-                    ? 'Qualidades Técnicas & Físicas (Escala 0–10)'
-                    : 'Leitura de Qualidades (Escala 0–10)'}
+                {isCaptureProspect
+                  ? 'Leitura Estimada da Captação (Escala 0–10)'
+                  : isYouth
+                    ? 'Qualidades Observadas pela Comissão da Base (Escala 0–10)'
+                    : isUserPlayer
+                      ? 'Qualidades Técnicas & Físicas (Escala 0–10)'
+                      : 'Leitura de Qualidades (Escala 0–10)'}
               </h3>
+              {isCaptureProspect && userCaptureReport && (
+                <span className="text-[11px] text-slate-400">
+                  Leitura {userCaptureReport.knowledge}% · margem ±{userCaptureReport.uncertaintyTenScale.toFixed(1).replace('.', ',')} (sujeita a erro)
+                </span>
+              )}
               {isYouth && youthObs && (
                 <span className="text-[11px] text-slate-400">
                   Leitura estimada ({youthObs.staffReliability}% confiança · sujeita a erro)
@@ -342,7 +439,14 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                 let displayVal = '?';
                 let barPct = 0;
 
-                if (isYouth && youthObs) {
+                if (isCaptureProspect && userCaptureReport) {
+                  const est = userCaptureReport.estimatedAttributes[key];
+                  displayVal =
+                    est.min === est.max
+                      ? formatTenScale(est.min)
+                      : `${formatTenScale(est.min)}–${formatTenScale(est.max)}`;
+                  barPct = Math.round((est.min + est.max) / 2);
+                } else if (isYouth && youthObs) {
                   const est = youthObs.attributeRanges[key];
                   displayVal =
                     est.min === est.max
@@ -387,6 +491,195 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
               })}
             </div>
           </div>
+
+          {/* Capture & Observation History */}
+          {player.captureObservationHistory && player.captureObservationHistory.length > 0 && (
+            <div>
+              <h3 className="text-sm font-semibold text-white mb-2">
+                Histórico de Captação & Observação
+              </h3>
+              <div className="border border-white/10 rounded-lg overflow-hidden divide-y divide-white/8">
+                {player.captureObservationHistory
+                  .slice()
+                  .reverse()
+                  .slice(0, 6)
+                  .map((obs, idx) => (
+                    <div key={`${obs.season}_${obs.round}_${idx}`} className="p-3 bg-[#0B1117] text-xs space-y-0.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-mono font-semibold text-white">
+                          T{obs.season} R{obs.round} · {obs.sourceName}
+                        </span>
+                        <span className="text-[11px] text-slate-400 font-mono tabular-nums">
+                          Leitura {obs.knowledge}%
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-300">{obs.summary}</p>
+                    </div>
+                  ))}
+              </div>
+            </div>
+          )}
+
+          {/* Individual Development Summary (Etapa 4 — active youth & preserved homegrown graduates) */}
+          {youthDevDiag && (isYouth || youthDevDiag.dev.completedSpecialPrograms.length > 0 || youthDevDiag.dev.recentEvents.length > 0) && (
+            <div className="bg-[#0B1117] border border-white/10 rounded-lg p-4 space-y-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-white">
+                  {isYouth
+                    ? 'Desenvolvimento Individual na Base'
+                    : 'Histórico Formativo Preservado'}
+                </h3>
+                {isYouth && isUserPlayer && onManageYouthDevelopment && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onManageYouthDevelopment(player.id);
+                    }}
+                    className="px-2.5 py-1 rounded-md bg-[#19232E] hover:bg-[#233140] border border-white/10 text-emerald-300 text-[11px] font-semibold cursor-pointer"
+                  >
+                    Abrir Painel de Desenvolvimento
+                  </button>
+                )}
+              </div>
+
+              {isYouth ? (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div className="bg-[#121A22] border border-white/8 rounded-md p-2.5">
+                      <div className="text-[10px] text-slate-400">Plano & Intensidade</div>
+                      <div className="font-semibold text-white mt-0.5">
+                        {youthDevDiag.planLabel}
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        Carga {youthDevDiag.intensityLabel} · {youthDevDiag.dev.continuityRounds} sem.
+                      </div>
+                    </div>
+
+                    <div className="bg-[#121A22] border border-white/8 rounded-md p-2.5">
+                      <div className="text-[10px] text-slate-400">Condição & Evolução</div>
+                      <div className="font-semibold text-white mt-0.5">
+                        {youthDevDiag.conditionLabel} · {youthDevDiag.recentEvolutionLabel}
+                      </div>
+                      <div className="text-[11px] text-slate-400 font-mono tabular-nums">
+                        {youthDevDiag.dev.injuryRoundsRemaining > 0
+                          ? `${youthDevDiag.dev.injuryDescription || 'Lesão'} (${youthDevDiag.dev.injuryRoundsRemaining}s)`
+                          : `Carga ${youthDevDiag.dev.trainingLoad}% · Fadiga ${youthDevDiag.dev.fatigue}%`}
+                      </div>
+                    </div>
+
+                    <div className="bg-[#121A22] border border-white/8 rounded-md p-2.5">
+                      <div className="text-[10px] text-slate-400">Ritmo Competitivo</div>
+                      <div className="text-[11px] text-slate-200 mt-0.5 leading-snug">
+                        {youthDevDiag.competitiveSummary}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Quick inline plan & intensity control for user's youth */}
+                  {isUserPlayer && onAssignYouthTrainingPlan && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <label htmlFor="modal-youth-plan" className="text-[11px] text-slate-400">
+                        Ajuste rápido:
+                      </label>
+                      <select
+                        id="modal-youth-plan"
+                        aria-label={`Plano individual de ${player.name}`}
+                        value={youthDevDiag.dev.currentPlan}
+                        onChange={(e) =>
+                          onAssignYouthTrainingPlan(
+                            player.id,
+                            e.target.value as YouthTrainingPlanId,
+                            youthDevDiag.dev.intensity,
+                            youthDevDiag.dev.targetProfile,
+                            youthDevDiag.dev.targetPosition,
+                          )
+                        }
+                        className="bg-[#121A22] border border-white/12 rounded-md px-2.5 py-1 text-[11px] text-white cursor-pointer"
+                      >
+                        {YOUTH_TRAINING_PLAN_ORDER.map((pid) => (
+                          <option key={pid} value={pid}>
+                            {YOUTH_TRAINING_PLANS[pid].label}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        aria-label={`Intensidade de treino de ${player.name}`}
+                        value={youthDevDiag.dev.intensity}
+                        onChange={(e) =>
+                          onAssignYouthTrainingPlan(
+                            player.id,
+                            youthDevDiag.dev.currentPlan,
+                            e.target.value as YouthTrainingIntensity,
+                            youthDevDiag.dev.targetProfile,
+                            youthDevDiag.dev.targetPosition,
+                          )
+                        }
+                        className="bg-[#121A22] border border-white/12 rounded-md px-2.5 py-1 text-[11px] text-white cursor-pointer"
+                      >
+                        {(['leve', 'padrao', 'intensa'] as YouthTrainingIntensity[]).map((ik) => (
+                          <option key={ik} value={ik}>
+                            Intensidade: {INTENSITY_LABELS[ik].label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {youthDevDiag.dev.activeSpecialProgram && (
+                    <div className="text-[11px] text-emerald-300 bg-emerald-950/25 border border-emerald-500/30 rounded-md px-3 py-2">
+                      Programa ativo: <strong>{youthDevDiag.dev.activeSpecialProgram.focusLabel}</strong>{' '}
+                      ({youthDevDiag.dev.activeSpecialProgram.roundsRemaining} sem. restantes ·{' '}
+                      {formatMoney(youthDevDiag.dev.activeSpecialProgram.cost)})
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[11px] text-slate-300 pt-0.5">
+                    <div>
+                      <span className="text-emerald-400 font-semibold">Forças: </span>
+                      {youthDevDiag.observedStrengths.join(' · ')}
+                    </div>
+                    <div>
+                      <span className="text-amber-400 font-semibold">Atenção: </span>
+                      {youthDevDiag.observedDifficulties.join(' · ')}
+                    </div>
+                  </div>
+
+                  {youthDevDiag.staffRecommendations[0] && (
+                    <div className="text-[11px] text-sky-200 border-t border-white/8 pt-2">
+                      <span className="text-slate-400">Comissão técnica: </span>
+                      {youthDevDiag.staffRecommendations[0]}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="space-y-1.5 text-[11px] text-slate-300">
+                  <div>
+                    Último plano na base:{' '}
+                    <strong className="text-white">{youthDevDiag.planLabel}</strong>
+                    {youthDevDiag.totalInvested > 0 && (
+                      <span>
+                        {' '}
+                        · Investimento formativo:{' '}
+                        <strong className="text-amber-300">
+                          {formatMoney(youthDevDiag.totalInvested)}
+                        </strong>
+                      </span>
+                    )}
+                  </div>
+                  {youthDevDiag.dev.completedSpecialPrograms.length > 0 && (
+                    <div>
+                      Programas concluídos:{' '}
+                      {youthDevDiag.dev.completedSpecialPrograms
+                        .slice(-3)
+                        .map((r) => YOUTH_SPECIAL_PROGRAMS[r.type].shortLabel)
+                        .join(' · ')}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Youth Development History by Season */}
           {player.youthDevelopmentHistory && player.youthDevelopmentHistory.length > 0 && (
@@ -438,7 +731,7 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
           )}
 
           {/* Current Season Statistics (for senior players or anyone with senior matches) */}
-          {(!isYouth || s.matches > 0) && (
+          {((!isYouth && !isCaptureProspect) || s.matches > 0) && (
             <div>
               <h3 className="text-sm font-semibold text-white mb-3">
                 Estatísticas na Temporada Atual
@@ -631,6 +924,10 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                 </button>
               )}
             </>
+          ) : isCaptureProspect ? (
+            <span className="text-xs text-slate-400">
+              Use os controles da Rede de Captação para acompanhar, avaliar no CT ou oferecer vaga na base.
+            </span>
           ) : (
             <>
               {onToggleObservePlayer && (

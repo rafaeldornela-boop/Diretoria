@@ -49,6 +49,13 @@ import {
   replenishAnnualYouthIntakes,
   runAnnualYouthDevelopmentAndAI,
 } from './youthAcademyEngine';
+import {
+  advanceRegionalCaptureRound,
+  computeClubCaptureWeeklyCost,
+  initializeWorldCaptureNetworks,
+  runAnnualCaptureMaintenance,
+} from './regionalCaptureEngine';
+import { advanceYouthDevelopmentRound } from './youthDevelopmentEngine';
 import { formatMoney } from '../utils/format';
 
 export const TOTAL_SEASON_ROUNDS = 32;
@@ -464,14 +471,25 @@ export function createNewGameState(
 
   const { town, owner } = createInitialTownAndOwner(userClub, customClub?.ownerName);
 
+  const captureInit = initializeWorldCaptureNetworks({
+    clubs,
+    players,
+    leagues,
+    town,
+    userClubId: userClub.id,
+    season: 1,
+    worldSeed,
+    populationSequence: initialPopSeq,
+  });
+
   const baseState: GameState = {
     season: 1,
     currentRound: 1,
     totalRounds: TOTAL_SEASON_ROUNDS,
     userClubId: userClub.id,
     leagues,
-    clubs,
-    players,
+    clubs: captureInit.clubs,
+    players: captureInit.players,
     standings,
     fixtures,
     cups,
@@ -490,7 +508,7 @@ export function createNewGameState(
     playerTrust: {},
     newsFeed: [],
     worldSeed,
-    populationSequence: initialPopSeq,
+    populationSequence: captureInit.populationSequence,
   };
 
   baseState.proposals = generateRoundProposals(baseState);
@@ -1258,6 +1276,7 @@ export function advanceRoundAndSimulateOthers(
       amount: -(weeklyWages + staffWages),
     },
   );
+  const captureCost = computeClubCaptureWeeklyCost(userClub);
   if (youthCost.totalWeeklyCost > 0) {
     newFinances.unshift({
       id: `fin_youth_s${working.season}_r${working.currentRound}`,
@@ -1266,6 +1285,16 @@ export function advanceRoundAndSimulateOthers(
       category: 'Base & Formação',
       description: `Categorias de Base (${youthCost.activeCategoryCount} cat. · ${youthCost.totalYouthPlayers} atletas · Nível ${userClub.facilities.youth}/5)`,
       amount: -youthCost.totalWeeklyCost,
+    });
+  }
+  if (captureCost.totalWeeklyCost > 0) {
+    newFinances.unshift({
+      id: `fin_capture_s${working.season}_r${working.currentRound}`,
+      round: working.currentRound,
+      season: working.season,
+      category: 'Base & Formação',
+      description: `Rede de Captação (${captureCost.activePartnershipsCount} parceiros · ${captureCost.hiredScoutsCount} captadores)`,
+      amount: -captureCost.totalWeeklyCost,
     });
   }
   if (scoutWages > 0) {
@@ -1286,6 +1315,7 @@ export function advanceRoundAndSimulateOthers(
     weeklyWages -
     staffWages -
     youthCost.totalWeeklyCost -
+    captureCost.totalWeeklyCost -
     scoutWages;
   const updatedClub: Club = {
     ...userClub,
@@ -1426,19 +1456,22 @@ export function advanceRoundAndSimulateOthers(
     finances: newFinances.slice(0, 90),
   };
 
+  // Continuous Etapa 3 Regional Capture + Etapa 4 Individual Youth Development cycle (user & AI clubs)
+  const afterCapture = advanceYouthDevelopmentRound(advanceRegionalCaptureRound(afterTick));
+
   // Refresh President's Desk executive proposals if low
-  if (afterTick.proposals.length < 2 && nextRound <= afterTick.totalRounds) {
-    const fresh = generateRoundProposals(afterTick);
-    const existingTypes = new Set(afterTick.proposals.map((p) => p.type));
-    const toAdd = fresh.filter((p) => !existingTypes.has(p.type)).slice(0, 2 - afterTick.proposals.length);
-    afterTick.proposals = [...afterTick.proposals, ...toAdd];
+  if (afterCapture.proposals.length < 2 && nextRound <= afterCapture.totalRounds) {
+    const fresh = generateRoundProposals(afterCapture);
+    const existingTypes = new Set(afterCapture.proposals.map((p) => p.type));
+    const toAdd = fresh.filter((p) => !existingTypes.has(p.type)).slice(0, 2 - afterCapture.proposals.length);
+    afterCapture.proposals = [...afterCapture.proposals, ...toAdd];
   }
 
   // Daily Sports Press: generate round match report, transfer buzz, and board pulse
-  const roundNews = generateRoundNewsArticles(afterTick, working.currentRound);
-  afterTick.newsFeed = prependNewsArticles(afterTick.newsFeed, roundNews);
+  const roundNews = generateRoundNewsArticles(afterCapture, working.currentRound);
+  afterCapture.newsFeed = prependNewsArticles(afterCapture.newsFeed, roundNews);
 
-  return afterTick;
+  return afterCapture;
 }
 
 export function sortLeagueStandings(
@@ -1788,7 +1821,7 @@ export function startNextSeason(state: GameState): GameState {
     summary: `Após encerrar a Temporada ${state.season} em ${leagueRank}º lugar e receber ${formatMoney(prizeMoney)} em premiação, o presidente ${nextOwner.name} inicia novo ciclo no ${userClub.stadiumName}.`,
   };
   nextState.newsFeed = prependNewsArticles(nextState.newsFeed, [seasonTransitionArticle]);
-  return nextState;
+  return runAnnualCaptureMaintenance(nextState);
 }
 
 export function evaluateTransferOffer(

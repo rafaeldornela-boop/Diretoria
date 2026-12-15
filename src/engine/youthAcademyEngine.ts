@@ -49,6 +49,10 @@ import {
   isUnattachedYouth,
   isYouthAcademyPlayer,
 } from './worldPopulationEngine';
+import {
+  createInitialYouthDevelopment,
+  developYouthPlayerIndividualSeason,
+} from './youthDevelopmentEngine';
 
 export const YOUTH_CATEGORY_ORDER: YouthCategoryId[] = [
   'sub15',
@@ -635,10 +639,15 @@ export function enrollYouthPlayerInAcademy(params: {
       ? Math.max(rawPlayer.overall + 3, rawPlayer.potential - (3 + Math.floor(rng() * 4)))
       : rawPlayer.potential;
 
-  return {
+  const enrolled: Player = {
     ...rawPlayer,
     potential: clamp(calibratedPot, rawPlayer.overall, 95),
     ageLimitWarning: age >= catSpec.alertAge,
+  };
+
+  return {
+    ...enrolled,
+    youthDevelopment: createInitialYouthDevelopment(enrolled, season, 1),
   };
 }
 
@@ -768,124 +777,6 @@ export function migrateYouthAcademyState(state: GameState): GameState {
   };
 }
 
-function tryYouthPositionShift(
-  player: Player,
-  attrs: PlayerAttributes,
-  rng: () => number,
-): {
-  position: Position;
-  secondaryPositions: Position[];
-  positionFamiliarity: Partial<Record<Position, number>>;
-  positionChange?: { from: Position; to: Position };
-} {
-  // Goalkeepers never shift outfield
-  if (player.position === 'GOL') {
-    return {
-      position: player.position,
-      secondaryPositions: player.secondaryPositions,
-      positionFamiliarity: player.positionFamiliarity,
-    };
-  }
-
-  // Only youngsters 14-19 with a compatible secondary position can organically shift (~8.5% per season)
-  if (player.age >= 14 && player.age <= 19 && player.secondaryPositions.length > 0 && rng() < 0.085) {
-    const candidate = player.secondaryPositions[0];
-    if (candidate !== 'GOL' && candidate !== player.position) {
-      const currentOvr = computeHiddenOverallFromAttributes(player.position, attrs);
-      const candidateOvr = computeHiddenOverallFromAttributes(candidate, attrs);
-      if (candidateOvr >= currentOvr - 6) {
-        const derived = derivePositionalIdentity(candidate, attrs, rng);
-        const mergedSecondaries = Array.from(
-          new Set([player.position, ...derived.secondaryPositions]),
-        )
-          .filter((p) => p !== candidate)
-          .slice(0, 2);
-        const familiarity: Partial<Record<Position, number>> = {
-          ...derived.positionFamiliarity,
-          [candidate]: 100,
-          [player.position]: Math.max(82, player.positionFamiliarity?.[player.position] ?? 85),
-        };
-        return {
-          position: candidate,
-          secondaryPositions: mergedSecondaries,
-          positionFamiliarity: familiarity,
-          positionChange: { from: player.position, to: candidate },
-        };
-      }
-    }
-  }
-
-  return {
-    position: player.position,
-    secondaryPositions: player.secondaryPositions,
-    positionFamiliarity: player.positionFamiliarity,
-  };
-}
-
-function tryDevelopYouthTrait(
-  player: Player,
-  trend: YouthDevelopmentTrend,
-  rng: () => number,
-): {
-  specialTraits: PlayerSpecialTrait[];
-  traitDeveloped?: PlayerSpecialTrait;
-} {
-  const existing = [...(player.specialTraits || [])];
-  if (existing.length >= 3) return { specialTraits: existing };
-
-  const chance = trend === 'surpresa' || trend === 'acelerada' ? 0.18 : trend === 'estagnada' ? 0.14 : 0.08;
-  if (rng() >= chance) return { specialTraits: existing };
-
-  const pers = player.personality;
-  const candidates: PlayerSpecialTrait[] = [];
-
-  if (trend === 'surpresa' || trend === 'acelerada') {
-    if (pers.professionalism >= 72 && !existing.includes('Temperamental')) {
-      candidates.push('Profissional exemplar');
-    }
-    if (pers.composure >= 70 && !existing.includes('Treme em grandes jogos')) {
-      candidates.push('Forte mentalmente', 'Decisivo');
-    }
-    if (pers.ambition >= 74 && !existing.includes('Leal ao clube')) {
-      candidates.push('Ambicioso');
-    }
-    if (pers.loyalty >= 72 && !existing.includes('Ambicioso')) {
-      candidates.push('Leal ao clube');
-    }
-    if (pers.composure >= 74 && pers.professionalism >= 72 && player.age >= 17) {
-      candidates.push('Líder nato');
-    }
-  } else if (trend === 'estagnada') {
-    if (pers.consistency < 58 && !existing.includes('Profissional exemplar')) {
-      candidates.push('Inconsistente');
-    }
-    if (pers.temperament < 54 && !existing.includes('Forte mentalmente')) {
-      candidates.push('Temperamental');
-    }
-    if (pers.composure < 54 && !existing.includes('Decisivo')) {
-      candidates.push('Propenso a perder a concentração');
-    }
-  } else {
-    if (pers.loyalty >= 70 && !existing.includes('Ambicioso')) candidates.push('Leal ao clube');
-    if (pers.professionalism >= 70 && !existing.includes('Inconsistente')) candidates.push('Profissional exemplar');
-    if (
-      (player.position === 'PD' || player.position === 'PE' || player.position === 'ATA') &&
-      player.attributes.dribbling >= player.attributes.passing + 5
-    ) {
-      candidates.push('Individualista');
-    }
-  }
-
-  const available = candidates.filter((t) => !existing.includes(t));
-  if (available.length === 0) return { specialTraits: existing };
-
-  const picked = available[Math.floor(rng() * available.length)];
-  return {
-    specialTraits: [...existing, picked],
-    traitDeveloped: picked,
-  };
-}
-
 /**
  * Non-linear seasonal youth development model.
  * Factors: age, hidden potential, current overall, personality (professionalism, consistency,
@@ -905,247 +796,19 @@ export function developYouthPlayerForSeason(params: {
 } {
   const { player, club, categoryState, categoryRosterSize, finishedSeason, rng } = params;
   const infraSpec = getYouthInfrastructureSpec(club.facilities.youth);
-  const staff = categoryState.staff;
-  const pers = player.personality;
 
-  // Estimate youth competition minutes (22 youth games ~ 1,980 max minutes; overcrowding dilutes minutes)
-  const crowdingFactor = clamp(15 / Math.max(11, categoryRosterSize), 0.55, 1.1);
-  const qualityShare = clamp(0.62 + (player.overall - 50) * 0.015 + (rng() - 0.5) * 0.25, 0.35, 1.15);
-  const estimatedMinutes = clamp(Math.round(1450 * crowdingFactor * qualityShare), 180, 2100);
-
-  // Environment quality combining infrastructure + 4 coaching staff pillars + playing time
-  const staffQuality =
-    staff.technicalQuality * 0.28 +
-    staff.physicalPrep * 0.18 +
-    staff.individualDevelopment * 0.30 +
-    staff.workingWithYouth * 0.24;
-  const envMultiplier =
-    infraSpec.devMultiplier *
-    clamp(0.76 + (staffQuality / 100) * 0.48, 0.78, 1.28) *
-    clamp(0.72 + (estimatedMinutes / 1600) * 0.38, 0.72, 1.16);
-
-  // Personality & mentality factor
-  const prof = pers?.professionalism ?? 62;
-  const cons = pers?.consistency ?? 62;
-  const amb = pers?.ambition ?? 62;
-  const mentalityFactor = clamp(
-    0.72 +
-      (prof / 100) * 0.32 +
-      (cons / 100) * 0.14 +
-      (amb / 100) * 0.10 +
-      (player.specialTraits?.includes('Profissional exemplar') ? 0.10 : 0) -
-      (player.specialTraits?.includes('Inconsistente') ? 0.08 : 0) -
-      (player.specialTraits?.includes('Temperamental') ? 0.05 : 0),
-    0.65,
-    1.32,
-  );
-
-  let nextOverall = player.overall;
-  let nextPotential = player.potential;
-  const headroom = Math.max(0, nextPotential - nextOverall);
-
-  // Non-linear trajectory roll:
-  // - Stagnation/bust risk (higher for low professionalism/consistency/minutes; most teens never hit full ceiling)
-  // - Positive surprise / breakthrough (rare, especially above 84 POT so world never becomes a superstar factory)
-  // - Fast, steady, or slow growth
-  let stallChance = 0.22;
-  if (prof < 55) stallChance += 0.11;
-  if (cons < 52) stallChance += 0.06;
-  if (estimatedMinutes < 650) stallChance += 0.08;
-  if (staff.individualDevelopment >= 78 && club.facilities.youth >= 3) stallChance -= 0.04;
-  if (player.specialTraits?.includes('Profissional exemplar')) stallChance -= 0.05;
-  stallChance = clamp(stallChance, 0.12, 0.42);
-
-  let surpriseChance = 0.032;
-  if (prof >= 76 && amb >= 70 && estimatedMinutes >= 1100) surpriseChance += 0.022;
-  if (staff.workingWithYouth >= 80 && club.facilities.youth >= 3) surpriseChance += 0.014;
-  if (nextPotential >= 82) surpriseChance *= 0.35;
-  surpriseChance = clamp(surpriseChance, 0.01, 0.07);
-
-  const roll = rng();
-  let trend: YouthDevelopmentTrend = 'constante';
-  let ovrDelta = 0;
-
-  if (roll < surpriseChance && nextOverall < 80) {
-    // Positive surprise: exceeds expectations and lifts ceiling modestly (never turns common kids into 89+ generational legends)
-    trend = 'surpresa';
-    const boost = clamp(Math.round((2.5 + rng() * 2.5) * Math.min(1.2, envMultiplier)), 2, 5);
-    nextOverall = clamp(nextOverall + boost, 42, 82);
-    const potGain = nextPotential >= 84 ? 0 : 1 + Math.floor(rng() * 3);
-    const maxBreakthroughPot = Math.max(nextPotential, 87);
-    nextPotential = clamp(Math.max(nextPotential + potGain, nextOverall + 1), nextOverall, maxBreakthroughPot);
-    ovrDelta = nextOverall - player.overall;
-  } else if (roll < surpriseChance + stallChance) {
-    // Stagnation / disappointed expectation (potential is NOT guaranteed)
-    trend = 'estagnada';
-    if (headroom > 0) {
-      const potDrop = Math.min(headroom, 2 + Math.floor(rng() * 5));
-      nextPotential = Math.max(nextOverall, nextPotential - potDrop);
-    }
-    ovrDelta = rng() < 0.25 && nextOverall > 43 ? -1 : 0;
-    nextOverall = clamp(nextOverall + ovrDelta, 42, nextPotential);
-  } else if (headroom > 0) {
-    const ageFactor = player.age <= 16 ? 1.08 : player.age <= 18 ? 0.96 : 0.82;
-    const rawStep = (0.6 + rng() * 3.0) * envMultiplier * mentalityFactor * ageFactor;
-    const gain = clamp(Math.round(rawStep), 0, Math.min(headroom, 5));
-    nextOverall = clamp(nextOverall + gain, 42, nextPotential);
-    ovrDelta = nextOverall - player.overall;
-
-    if (ovrDelta >= 4) trend = 'acelerada';
-    else if (ovrDelta >= 2) trend = 'constante';
-    else trend = 'lenta';
-  } else {
-    trend = 'lenta';
-    ovrDelta = 0;
-  }
-
-  // Distribute attribute updates weighted by position + coaching pillars
-  const nextAttrs: PlayerAttributes = { ...player.attributes };
-  const keys = Object.keys(nextAttrs) as AttributeKey[];
-  const attrChanges: Array<{ key: AttributeKey; delta: number }> = [];
-
-  for (const key of keys) {
-    if (player.position !== 'GOL' && key === 'goalkeeping') continue;
-    if (player.position === 'GOL' && key === 'finishing') continue;
-
-    const isPhysical = key === 'pace' || key === 'stamina' || key === 'strength';
-    const isTechnical = key === 'finishing' || key === 'passing' || key === 'dribbling' || key === 'vision';
-    const pillarBonus =
-      isPhysical && staff.physicalPrep >= 76 && rng() < 0.35
-        ? 1
-        : isTechnical && staff.technicalQuality >= 76 && rng() < 0.35
-          ? 1
-          : 0;
-
-    let d = 0;
-    if (ovrDelta > 0) {
-      d = ovrDelta + pillarBonus + (rng() < 0.3 ? 1 : rng() < 0.28 ? -1 : 0);
-      d = clamp(d, 0, 7);
-    } else if (ovrDelta < 0) {
-      d = rng() < 0.5 ? -1 : 0;
-    } else if (trend === 'lenta' && pillarBonus > 0 && rng() < 0.35) {
-      d = 1;
-    }
-
-    const updatedVal = clamp(nextAttrs[key] + d, 24, 96);
-    const actualDelta = updatedVal - nextAttrs[key];
-    nextAttrs[key] = updatedVal;
-    if (actualDelta !== 0) {
-      attrChanges.push({ key, delta: actualDelta });
-    }
-  }
-
-  // Re-sync overall gently with evolved attributes
-  const computedOvr = computeHiddenOverallFromAttributes(player.position, nextAttrs);
-  nextOverall = clamp(
-    Math.round(nextOverall * 0.65 + computedOvr * 0.35),
-    42,
-    Math.max(nextOverall, nextPotential),
-  );
-  nextPotential = clamp(Math.max(nextOverall, nextPotential), nextOverall, 95);
-
-  // Position evolution & individual trait development
-  const posShift = tryYouthPositionShift(player, nextAttrs, rng);
-  const playingProfile = inferPlayingProfile(posShift.position, nextAttrs);
-  const traitResult = tryDevelopYouthTrait(player, trend, rng);
-
-  const nextAge = player.age + 1;
-  const highlights = attrChanges
-    .filter((c) => c.delta > 0)
-    .sort((a, b) => b.delta - a.delta)
-    .slice(0, 3)
-    .map((c) => `${ATTRIBUTE_LABELS_PT[c.key]} +${formatTenScale(c.delta)}`);
-
-  const summaryMap: Record<YouthDevelopmentTrend, string> = {
-    surpresa: 'Superou todas as expectativas da comissão técnica na temporada.',
-    acelerada: 'Salto técnico e competitivo marcante nos treinamentos e jogos.',
-    constante: 'Progressão consistente dentro do planejamento formativo da categoria.',
-    lenta: 'Evolução discreta; ainda precisa de mais regularidade e minutagem.',
-    estagnada: 'Temporada abaixo do esperado, sem confirmar a projeção inicial.',
-  };
-
-  const entry: YouthSeasonDevelopmentEntry = {
-    season: finishedSeason,
-    category: player.youthCategory || categoryState.id,
-    clubName: club.name,
-    estimatedMinutes,
-    trend,
-    attributeHighlights: highlights,
-    positionChange: posShift.positionChange,
-    traitDeveloped: traitResult.traitDeveloped,
-    summary: summaryMap[trend],
-  };
-
-  // Preserve careerHistory with a concise youth-category formation entry
-  const youthMatches = Math.max(2, Math.round(estimatedMinutes / 76));
-  const youthAvgRating = Number(
-    clamp(
-      6.15 +
-        (trend === 'surpresa' ? 0.95 : trend === 'acelerada' ? 0.65 : trend === 'constante' ? 0.35 : trend === 'lenta' ? 0.05 : -0.25) +
-        (rng() - 0.5) * 0.3,
-      5.5,
-      8.2,
-    ).toFixed(2),
-  );
-
-  const historyEntry = {
-    season: finishedSeason,
-    clubName: club.name,
-    leagueName: `Base · ${YOUTH_CATEGORY_SPECS[categoryState.id].label}`,
-    matches: youthMatches,
-    goals:
-      posShift.position === 'ATA'
-        ? Math.max(1, Math.round(youthMatches * (0.28 + rng() * 0.35)))
-        : posShift.position === 'PD' || posShift.position === 'PE' || posShift.position === 'MEI'
-          ? Math.round(youthMatches * (0.14 + rng() * 0.2))
-          : Math.round(youthMatches * rng() * 0.07),
-    assists:
-      posShift.position === 'MEI' || posShift.position === 'MC' || posShift.position === 'PD' || posShift.position === 'PE'
-        ? Math.round(youthMatches * (0.12 + rng() * 0.22))
-        : Math.round(youthMatches * rng() * 0.08),
-    avgRating: youthAvgRating,
-    xg: 0,
-  };
-
-  const nextMarketValue = Math.max(
-    100_000,
-    Math.round(
-      calculateMarketValue(nextOverall, nextPotential, nextAge) *
-        (nextAge <= 15 ? 0.35 : nextAge <= 17 ? 0.55 : 0.78),
-    ),
-  );
-
-  const updatedPlayer: Player = {
-    ...player,
-    age: nextAge,
-    position: posShift.position,
-    secondaryPositions: posShift.secondaryPositions,
-    positionFamiliarity: posShift.positionFamiliarity,
-    overall: nextOverall,
-    potential: nextPotential,
-    attributes: nextAttrs,
-    playingProfile,
-    role: mapProfileToTacticalRole(playingProfile, posShift.position),
-    specialTraits: traitResult.specialTraits,
-    trait: traitResult.specialTraits[0] || player.trait,
-    marketValue: nextMarketValue,
-    contractYears: Math.max(1, player.contractYears - 1),
-    fitness: clamp(92 + Math.round(infraSpec.recoveryBonus * 0.7), 90, 100),
-    morale: clamp(
-      player.morale +
-        (trend === 'surpresa' || trend === 'acelerada'
-          ? 5 + Math.round(infraSpec.retentionBonus / 16)
-          : trend === 'estagnada'
-            ? -Math.max(2, 6 - Math.round(infraSpec.retentionBonus / 10))
-            : 1 + Math.round(infraSpec.retentionBonus / 20)),
-      45,
-      98,
-    ),
-    youthDevelopmentHistory: [...(player.youthDevelopmentHistory || []), entry],
-    careerHistory: [...player.careerHistory, historyEntry],
-  };
-
-  return { player: updatedPlayer, entry };
+  return developYouthPlayerIndividualSeason({
+    player,
+    club,
+    categoryState,
+    categoryRosterSize,
+    infraDevMultiplier: infraSpec.devMultiplier,
+    infraRecoveryBonus: infraSpec.recoveryBonus,
+    infraRetentionBonus: infraSpec.retentionBonus,
+    categoryLabel: YOUTH_CATEGORY_SPECS[categoryState.id].label,
+    finishedSeason,
+    rng,
+  });
 }
 
 /**
@@ -1322,6 +985,9 @@ export function moveYouthPlayerCategory(
     };
   }
 
+  const prevLabel = player.youthCategory
+    ? YOUTH_CATEGORY_SPECS[player.youthCategory].label
+    : 'Base';
   const nextSpec = YOUTH_CATEGORY_SPECS[targetCategory];
   const updatedPlayer: Player = {
     ...player,
@@ -1336,6 +1002,21 @@ export function moveYouthPlayerCategory(
       40,
       98,
     ),
+    youthDevelopment: player.youthDevelopment
+      ? {
+          ...player.youthDevelopment,
+          recentEvents: [
+            ...player.youthDevelopment.recentEvents,
+            {
+              season: state.season,
+              round: state.currentRound,
+              kind: 'progresso' as const,
+              title: `Movido para o ${nextSpec.label}`,
+              detail: `Transição interna do ${prevLabel} para o ${nextSpec.label} mantendo plano e histórico de evolução.`,
+            },
+          ].slice(-14),
+        }
+      : undefined,
   };
 
   return {
@@ -1389,6 +1070,24 @@ export function promoteYouthPlayerToSenior(
     contractYears: Math.max(3, player.contractYears),
     morale: clamp(player.morale + 10, 60, 99),
     isTransferListed: false,
+    youthDevelopment: player.youthDevelopment
+      ? {
+          ...player.youthDevelopment,
+          activeSpecialProgram: null,
+          injuryRoundsRemaining: 0,
+          injuryDescription: undefined,
+          recentEvents: [
+            ...player.youthDevelopment.recentEvents,
+            {
+              season: promotedSeason,
+              round: state.currentRound,
+              kind: 'identidade' as const,
+              title: 'Promovido ao elenco profissional',
+              detail: `Concluiu o ciclo formativo no ${club.shortName} como ${player.playingProfile}.`,
+            },
+          ].slice(-14),
+        }
+      : undefined,
   };
 
   const updatedBench =

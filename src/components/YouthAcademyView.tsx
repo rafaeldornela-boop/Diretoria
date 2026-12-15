@@ -1,13 +1,18 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  CaptureOfferTier,
   Club,
   GameState,
   Player,
+  PlayingProfile,
   Position,
   YouthCategoryId,
   YouthContractType,
   YouthDevelopmentTrend,
+  YouthSpecialProgramType,
   YouthStaffTier,
+  YouthTrainingIntensity,
+  YouthTrainingPlanId,
 } from '../types/game';
 import {
   buildYouthCategoryStaff,
@@ -28,20 +33,27 @@ import { CharacterPortrait } from './CharacterPortrait';
 import {
   AlertTriangle,
   ArrowUpRight,
+  Binoculars,
   Building2,
   FileSignature,
   GraduationCap,
   Lock,
   Search,
   Sparkles,
+  Target,
   TrendingUp,
   UserMinus,
   Users,
 } from 'lucide-react';
+import { RegionalCapturePanel } from './RegionalCapturePanel';
+import { YouthDevelopmentPanel } from './YouthDevelopmentPanel';
+import { getYouthDevelopmentDiagnostic } from '../engine/youthDevelopmentEngine';
 
 interface YouthAcademyViewProps {
   state: GameState;
   club: Club;
+  initialSection?: 'academy' | 'development' | 'capture';
+  initialDevPlayerId?: string | null;
   onInspectPlayer: (player: Player) => void;
   onMoveCategory: (playerId: string, targetCategory: YouthCategoryId) => void;
   onPromotePlayer: (playerId: string) => void;
@@ -49,6 +61,26 @@ interface YouthAcademyViewProps {
   onOfferContract: (playerId: string, contractType: YouthContractType, years?: number) => void;
   onUpgradeInfrastructure: () => void;
   onUpdateStaffTier: (categoryId: YouthCategoryId, tier: YouthStaffTier) => void;
+  onAssignTrainingPlan: (
+    playerId: string,
+    planId: YouthTrainingPlanId,
+    intensity: YouthTrainingIntensity,
+    targetProfile?: PlayingProfile,
+    targetPosition?: Position,
+  ) => void;
+  onStartSpecialProgram: (playerId: string, type: YouthSpecialProgramType) => void;
+  onTogglePartnership: (partnerId: string) => void;
+  onInvestPartnership: (partnerId: string) => void;
+  onToggleHireCaptureScout: (scoutId: string) => void;
+  onAssignCaptureScout: (scoutId: string, locationId: string | null) => void;
+  onOrganizeOpenTrial: (locationId: string, targetCategory: YouthCategoryId) => void;
+  onToggleTrackProspect: (prospectId: string) => void;
+  onInviteProspectToTrial: (prospectId: string) => void;
+  onOfferAcademySpot: (
+    prospectId: string,
+    targetCategory: YouthCategoryId,
+    offerTier: CaptureOfferTier,
+  ) => void;
 }
 
 const CONTRACT_LABELS: Record<YouthContractType, string> = {
@@ -77,6 +109,8 @@ function matchesSector(pos: Position, sector: SectorFilter): boolean {
 export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
   state,
   club,
+  initialSection = 'academy',
+  initialDevPlayerId = null,
   onInspectPlayer,
   onMoveCategory,
   onPromotePlayer,
@@ -84,12 +118,35 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
   onOfferContract,
   onUpgradeInfrastructure,
   onUpdateStaffTier,
+  onAssignTrainingPlan,
+  onStartSpecialProgram,
+  onTogglePartnership,
+  onInvestPartnership,
+  onToggleHireCaptureScout,
+  onAssignCaptureScout,
+  onOrganizeOpenTrial,
+  onToggleTrackProspect,
+  onInviteProspectToTrial,
+  onOfferAcademySpot,
 }) => {
   const academy = club.youthAcademy;
   const infraLevel = club.facilities.youth;
   const infraSpec = getYouthInfrastructureSpec(infraLevel);
   const nextUpgradeCost = getYouthFacilityUpgradeCost(club);
   const nextInfraSpec = infraLevel < 5 ? YOUTH_INFRASTRUCTURE_TIERS[infraLevel + 1] : null;
+
+  const [activeSection, setActiveSection] = useState<'academy' | 'development' | 'capture'>(
+    initialSection,
+  );
+  const [devSelectedPlayerId, setDevSelectedPlayerId] = useState<string | null>(initialDevPlayerId);
+  useEffect(() => {
+    setActiveSection(initialSection);
+  }, [initialSection]);
+  useEffect(() => {
+    if (initialDevPlayerId) {
+      setDevSelectedPlayerId(initialDevPlayerId);
+    }
+  }, [initialDevPlayerId]);
 
   const defaultCat: YouthCategoryId = useMemo(() => {
     if (!academy) return 'sub20';
@@ -146,6 +203,28 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
     }
     return map;
   }, [allClubYouth, club, state.season]);
+
+  const devDiagnosticsById = useMemo(() => {
+    const map: Record<string, ReturnType<typeof getYouthDevelopmentDiagnostic>> = {};
+    for (const p of allClubYouth) {
+      map[p.id] = getYouthDevelopmentDiagnostic(p, club, state.season, state.currentRound);
+    }
+    return map;
+  }, [allClubYouth, club, state.season, state.currentRound]);
+
+  const devAlertCount = useMemo(
+    () =>
+      allClubYouth.filter((p) => {
+        const d = devDiagnosticsById[p.id]?.dev;
+        return Boolean(
+          d &&
+            (d.injuryRoundsRemaining > 0 ||
+              d.overloadState === 'sobrecarga' ||
+              d.overloadState === 'esgotado'),
+        );
+      }).length,
+    [allClubYouth, devDiagnosticsById],
+  );
 
   const alertPlayers = useMemo(
     () =>
@@ -242,7 +321,82 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
         )}
       </div>
 
-      {/* 4 KPI Summary Strip */}
+      {/* Primary Section Switcher: Elencos & Estrutura vs Desenvolvimento Individual vs Rede de Captação */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-white/10 pb-3">
+        <button
+          type="button"
+          onClick={() => setActiveSection('academy')}
+          className={`px-4 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-2 transition cursor-pointer ${
+            activeSection === 'academy'
+              ? 'bg-emerald-600 text-white'
+              : 'bg-[#121A22] text-slate-300 hover:bg-[#19232E] border border-white/10'
+          }`}
+        >
+          <GraduationCap className="w-4 h-4" />
+          Elencos & Estrutura da Base
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveSection('development')}
+          className={`px-4 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-2 transition cursor-pointer ${
+            activeSection === 'development'
+              ? 'bg-emerald-600 text-white'
+              : 'bg-[#121A22] text-slate-300 hover:bg-[#19232E] border border-white/10'
+          }`}
+        >
+          <Target className="w-4 h-4" />
+          Desenvolvimento Individual
+          {devAlertCount > 0 && (
+            <span className="font-mono tabular-nums text-[11px] text-amber-300">
+              ({devAlertCount})
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveSection('capture')}
+          className={`px-4 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-2 transition cursor-pointer ${
+            activeSection === 'capture'
+              ? 'bg-emerald-600 text-white'
+              : 'bg-[#121A22] text-slate-300 hover:bg-[#19232E] border border-white/10'
+          }`}
+        >
+          <Binoculars className="w-4 h-4" />
+          Rede de Captação Regional
+          {club.captureNetwork && (
+            <span className="font-mono tabular-nums text-[11px] opacity-85">
+              ({club.captureNetwork.reports.filter((r) => state.players[r.prospectId]?.clubId === null).length})
+            </span>
+          )}
+        </button>
+      </div>
+
+      {activeSection === 'development' ? (
+        <YouthDevelopmentPanel
+          state={state}
+          club={club}
+          initialSelectedPlayerId={devSelectedPlayerId}
+          onInspectPlayer={onInspectPlayer}
+          onAssignTrainingPlan={onAssignTrainingPlan}
+          onStartSpecialProgram={onStartSpecialProgram}
+        />
+      ) : activeSection === 'capture' ? (
+        <RegionalCapturePanel
+          state={state}
+          club={club}
+          onInspectPlayer={onInspectPlayer}
+          onTogglePartnership={onTogglePartnership}
+          onInvestPartnership={onInvestPartnership}
+          onToggleHireScout={onToggleHireCaptureScout}
+          onAssignScout={onAssignCaptureScout}
+          onOrganizeTrial={onOrganizeOpenTrial}
+          onToggleTrackProspect={onToggleTrackProspect}
+          onInviteToTrial={onInviteProspectToTrial}
+          onOfferAcademySpot={onOfferAcademySpot}
+        />
+      ) : (
+        <>
+          {/* 4 KPI Summary Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 font-mono tabular-nums">
         <div className="bg-[#121A22] border border-white/10 rounded-xl p-4">
           <div className="text-[11px] font-sans text-slate-400">Infraestrutura da Base</div>
@@ -618,22 +772,32 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
                             </td>
 
                             <td className="py-2.5 px-3">
-                              {trendMeta && lastDev ? (
-                                <div>
-                                  <div className={`font-semibold ${trendMeta.className}`}>
-                                    {trendMeta.label}
+                              {(() => {
+                                const diag = devDiagnosticsById[p.id];
+                                return (
+                                  <div>
+                                    <div className="text-[11px] text-slate-200 font-medium truncate max-w-[175px]">
+                                      {diag.planShortLabel} · {diag.intensityLabel}
+                                      {(diag.conditionLabel === 'Sobrecarga' ||
+                                        diag.conditionLabel === 'Lesionado') && (
+                                        <span className="text-rose-400 font-semibold">
+                                          {' '}
+                                          · {diag.conditionLabel}
+                                        </span>
+                                      )}
+                                    </div>
+                                    {trendMeta && lastDev ? (
+                                      <div className={`text-[11px] font-semibold ${trendMeta.className}`}>
+                                        {trendMeta.label}
+                                      </div>
+                                    ) : (
+                                      <div className="text-[11px] text-slate-400">
+                                        {diag.recentEvolutionLabel}
+                                      </div>
+                                    )}
                                   </div>
-                                  <div className="text-[11px] text-slate-400 truncate max-w-[175px]">
-                                    {lastDev.positionChange
-                                      ? `Adaptado: ${lastDev.positionChange.from} → ${lastDev.positionChange.to}`
-                                      : lastDev.traitDeveloped
-                                        ? `Traço: ${lastDev.traitDeveloped}`
-                                        : lastDev.attributeHighlights.slice(0, 2).join(' · ')}
-                                  </div>
-                                </div>
-                              ) : (
-                                <span className="text-[11px] text-slate-500">Primeira temporada</span>
-                              )}
+                                );
+                              })()}
                             </td>
 
                             <td className="py-2.5 px-3 whitespace-nowrap font-mono tabular-nums">
@@ -647,6 +811,18 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
 
                             <td className="py-2.5 px-4 text-right">
                               <div className="flex items-center justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setDevSelectedPlayerId(p.id);
+                                    setActiveSection('development');
+                                  }}
+                                  aria-label={`Plano individual de ${p.name}`}
+                                  title="Gerenciar plano de desenvolvimento individual"
+                                  className="px-2 py-1.5 rounded-md bg-[#19232E] hover:bg-[#233140] border border-white/10 text-slate-200 text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                                >
+                                  Plano
+                                </button>
                                 {compatibleCats.length > 0 && (
                                   <select
                                     value=""
@@ -803,6 +979,16 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
                         </div>
 
                         <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDevSelectedPlayerId(p.id);
+                              setActiveSection('development');
+                            }}
+                            className="px-2.5 py-1.5 rounded-md bg-[#19232E] border border-white/10 text-emerald-300 text-[11px] font-semibold cursor-pointer"
+                          >
+                            Plano
+                          </button>
                           <button
                             type="button"
                             onClick={() => onInspectPlayer(p)}
@@ -1032,6 +1218,8 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
           </div>
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 };

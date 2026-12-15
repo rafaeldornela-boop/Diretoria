@@ -35,6 +35,7 @@ import {
   promoteYouthPlayerToSenior,
   syncClubYouthAcademyWithFacilities,
 } from './youthAcademyEngine';
+import { syncClubCaptureNetwork } from './regionalCaptureEngine';
 import {
   createCoachHiringNewsArticle,
   createConversationNewsArticle,
@@ -410,17 +411,33 @@ export function upgradeTownProject(state: GameState, key: keyof TownProjects): G
 
   const meta = TOWN_PROJECT_META.find((m) => m.key === key)!;
 
-  const updatedClubRecord = syncClubYouthAcademyWithFacilities({
-    ...club,
-    balance: club.balance - cost,
-    stadiumCapacity: nextStadiumCap,
-    sponsorWeekly: nextSponsor,
-    reputation: Math.min(96, club.reputation + 1),
-    facilities: {
-      ...club.facilities,
-      youth: nextYouthFacility,
-    },
-  });
+  const nextTown: TownState = {
+    ...state.town,
+    tier: nextTier,
+    population: state.town.population + popGain,
+    happiness: Math.min(100, state.town.happiness + (key === 'healthPark' ? 8 : 4)),
+    projects: nextProjects,
+    npcs: state.town.npcs.map((n) => ({
+      ...n,
+      approval: Math.min(100, n.approval + (n.id === 'npc_mayor' || n.id === 'npc_fans' ? 6 : 3)),
+    })),
+  };
+
+  const updatedClubRecord = syncClubCaptureNetwork(
+    syncClubYouthAcademyWithFacilities({
+      ...club,
+      balance: club.balance - cost,
+      stadiumCapacity: nextStadiumCap,
+      sponsorWeekly: nextSponsor,
+      reputation: Math.min(96, club.reputation + 1),
+      facilities: {
+        ...club.facilities,
+        youth: nextYouthFacility,
+      },
+    }),
+    nextTown,
+    state.season,
+  );
 
   return {
     ...state,
@@ -428,17 +445,7 @@ export function upgradeTownProject(state: GameState, key: keyof TownProjects): G
       ...state.clubs,
       [club.id]: updatedClubRecord,
     },
-    town: {
-      ...state.town,
-      tier: nextTier,
-      population: state.town.population + popGain,
-      happiness: Math.min(100, state.town.happiness + (key === 'healthPark' ? 8 : 4)),
-      projects: nextProjects,
-      npcs: state.town.npcs.map((n) => ({
-        ...n,
-        approval: Math.min(100, n.approval + (n.id === 'npc_mayor' || n.id === 'npc_fans' ? 6 : 3)),
-      })),
-    },
+    town: nextTown,
     finances: [
       {
         id: `fin_town_${key}_${Date.now()}`,

@@ -37,6 +37,7 @@ interface Props {
   onPromoteHeir: (heirId: string) => void;
   onPassTorch: (heirId: string) => void;
   onOpenConversation: (category: ConversationCategory, contactId: string) => void;
+  onOpenCaptureNetwork?: () => void;
 }
 
 type HometownSubTab = 'town' | 'staff' | 'dynasty';
@@ -52,6 +53,7 @@ export const HometownView: React.FC<Props> = ({
   onPromoteHeir,
   onPassTorch,
   onOpenConversation,
+  onOpenCaptureNetwork,
 }) => {
   const [subTab, setSubTab] = useState<HometownSubTab>('town');
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -369,6 +371,15 @@ export const HometownView: React.FC<Props> = ({
                         </div>
 
                         <p className="text-xs text-slate-400 leading-relaxed">{meta.effect}</p>
+                        {meta.key === 'communityYouth' && onOpenCaptureNetwork && (
+                          <button
+                            type="button"
+                            onClick={onOpenCaptureNetwork}
+                            className="text-[11px] font-semibold text-emerald-400 hover:text-emerald-300 underline underline-offset-2 cursor-pointer"
+                          >
+                            Ver escolinha integrada na Rede de Captação →
+                          </button>
+                        )}
                       </div>
 
                       <button

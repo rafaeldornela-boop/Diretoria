@@ -209,6 +209,110 @@ export type YouthDevelopmentTrend =
 
 export type YouthStaffTier = 'basica' | 'qualificada' | 'especialista';
 
+// Etapa 4: Individual Youth Development Engine
+export type YouthTrainingPlanId =
+  | 'equilibrado'
+  | 'desenvolvimento_fisico'
+  | 'refinamento_tecnico'
+  | 'evolucao_defensiva'
+  | 'construcao_jogo'
+  | 'finalizacao'
+  | 'inteligencia_tatica'
+  | 'funcao_especifica';
+
+export type YouthTrainingIntensity = 'leve' | 'padrao' | 'intensa';
+
+export type YouthMaturationCurve = 'precoce' | 'equilibrada' | 'tardia';
+
+export type YouthGrowthAsymmetry = 'tecnico' | 'fisico' | 'equilibrado' | 'tatico';
+
+export type YouthOverloadState = 'ideal' | 'atencao' | 'sobrecarga' | 'esgotado';
+
+export type YouthSpecialProgramType =
+  | 'especialista_individual'
+  | 'preparacao_fisica'
+  | 'aperfeicoamento_tecnico'
+  | 'treino_posicional'
+  | 'recuperacao_prevencao';
+
+export type YouthSpecialProgramOutcome = 'excelente' | 'positivo' | 'neutro' | 'desgaste';
+
+export interface ActiveYouthSpecialProgram {
+  id: string;
+  type: YouthSpecialProgramType;
+  startedSeason: number;
+  startedRound: number;
+  totalRounds: number;
+  roundsRemaining: number;
+  cost: number;
+  focusLabel: string;
+}
+
+export interface YouthSpecialProgramRecord {
+  id: string;
+  type: YouthSpecialProgramType;
+  season: number;
+  completedRound: number;
+  cost: number;
+  outcome: YouthSpecialProgramOutcome;
+  summary: string;
+}
+
+export interface YouthDevelopmentEvent {
+  season: number;
+  round: number;
+  kind:
+    | 'progresso'
+    | 'plano'
+    | 'especial'
+    | 'sobrecarga'
+    | 'lesao'
+    | 'recuperacao'
+    | 'estagnacao'
+    | 'identidade';
+  title: string;
+  detail: string;
+}
+
+export interface YouthCompetitiveSeasonLog {
+  season: number;
+  matches: number;
+  minutes: number;
+  ratingSum: number;
+  ratingCount: number;
+  avgOpponentLevel: number; // 40-90 internal reference
+  pressureMatches: number;
+  naturalRoleShare: number; // 0-1
+}
+
+export interface YouthIndividualDevelopment {
+  maturationCurve: YouthMaturationCurve; // hidden internal rhythm
+  growthAsymmetry: YouthGrowthAsymmetry; // hidden technical/physical balance
+  currentPlan: YouthTrainingPlanId;
+  targetProfile?: PlayingProfile; // used when currentPlan === 'funcao_especifica'
+  targetPosition?: Position; // optional positional adaptation target
+  intensity: YouthTrainingIntensity;
+  planAssignedSeason: number;
+  planAssignedRound: number;
+  continuityRounds: number; // consecutive uninterrupted rounds on current plan
+  trainingLoad: number; // 0-100
+  fatigue: number; // 0-100
+  overloadState: YouthOverloadState;
+  confidence: number; // 0-100
+  injuryRoundsRemaining: number;
+  injuryDescription?: string;
+  seasonInjuryCount: number;
+  stagnationRounds: number;
+  seasonAttributeGainPoints: number; // tracks in-season gains to prevent double-counting at season end
+  seasonOvrGainAccum: number; // tracks net in-season OVR shift
+  specialProgramCooldownRounds: number;
+  seasonSpecialProgramsCount: number;
+  activeSpecialProgram?: ActiveYouthSpecialProgram | null;
+  completedSpecialPrograms: YouthSpecialProgramRecord[];
+  competitiveLog: YouthCompetitiveSeasonLog;
+  recentEvents: YouthDevelopmentEvent[];
+}
+
 export interface YouthSeasonDevelopmentEntry {
   season: number;
   category: YouthCategoryId;
@@ -217,7 +321,11 @@ export interface YouthSeasonDevelopmentEntry {
   trend: YouthDevelopmentTrend;
   attributeHighlights: string[];
   positionChange?: { from: Position; to: Position };
+  profileChange?: { from: PlayingProfile; to: PlayingProfile };
   traitDeveloped?: PlayerSpecialTrait;
+  planUsed?: YouthTrainingPlanId;
+  injuriesInSeason?: number;
+  specialProgramsCompleted?: number;
   summary: string;
 }
 
@@ -255,6 +363,136 @@ export interface ClubYouthAcademy {
   };
 }
 
+// Etapa 3: Regional Youth Capture Network
+export type CaptureScopeLevel = 'local' | 'regional' | 'nacional' | 'internacional';
+
+export type GrassrootsPartnerType =
+  | 'escolinha_municipal'
+  | 'escolinha_privada'
+  | 'projeto_social'
+  | 'escola_esportiva'
+  | 'clube_parceiro';
+
+export type CaptureScoutRole =
+  | 'Olheiro de Base'
+  | 'Coordenador Regional'
+  | 'Observador de Peneiras';
+
+export type CaptureOfferTier = 'bolsa_padrao' | 'bolsa_reforcada' | 'contrato_profissional';
+
+export interface CaptureLocation {
+  id: string;
+  name: string;
+  stateOrCountry: string;
+  region: ScoutingRegion;
+  scope: CaptureScopeLevel;
+  population: number;
+  youthAgeShare: number; // fraction of population aged 13-19 (e.g. 0.12 - 0.18)
+  footballTradition: number; // 1-100
+  distanceKm: number;
+  unlocked: boolean;
+  unlockRequirement?: string;
+}
+
+export interface GrassrootsPartnership {
+  id: string;
+  name: string;
+  type: GrassrootsPartnerType;
+  locationId: string;
+  locationName: string;
+  scope: CaptureScopeLevel;
+  ageRange: [number, number];
+  observationCapacity: number;
+  weeklyCost: number;
+  structureQuality: number; // 1-100
+  estimatedYouthTracked: number;
+  relationship: number; // 0-100
+  active: boolean;
+  isMunicipalHometown?: boolean;
+  establishedSeason?: number;
+}
+
+export interface CaptureScout {
+  id: string;
+  name: string;
+  role: CaptureScoutRole;
+  judgingAbility: number; // 1-20
+  judgingPotential: number; // 1-20
+  networkReach: CaptureScopeLevel;
+  weeklyWage: number;
+  hired: boolean;
+  assignedLocationId: string | null;
+  assignedPartnerId: string | null;
+  missionProgress: number; // 0-100
+}
+
+export interface YouthOpenTrial {
+  id: string;
+  season: number;
+  round: number;
+  locationId: string;
+  locationName: string;
+  scope: CaptureScopeLevel;
+  targetCategory: YouthCategoryId;
+  cost: number;
+  participantsCount: number;
+  discoveredProspectIds: string[];
+  status: 'ativa' | 'concluida';
+}
+
+export interface YouthCaptureObservationEntry {
+  season: number;
+  round: number;
+  clubId: string;
+  clubName: string;
+  source: YouthOriginSource;
+  sourceName: string;
+  summary: string;
+  knowledge: number;
+}
+
+export interface YouthCaptureReport {
+  prospectId: string;
+  clubId: string;
+  source: YouthOriginSource;
+  sourceName: string;
+  locationId: string;
+  locationName: string;
+  scope: CaptureScopeLevel;
+  knowledge: number; // 0-100
+  uncertaintyTenScale: number;
+  estimatedAttributes: Record<keyof PlayerAttributes, AttributeRange>;
+  estimatedPotentialBand: PotentialBand;
+  observedProfile: PlayingProfile;
+  discoveredTraits: PlayerSpecialTrait[];
+  strengths: string[];
+  weaknesses: string[];
+  recommendedCategory: YouthCategoryId;
+  trackingActive: boolean;
+  trialStatus: 'nenhum' | 'em_avaliacao' | 'concluida';
+  trialRoundsLeft: number;
+  offerStatus: 'nenhuma' | 'aceita' | 'recusada' | 'perdida_concorrencia';
+  offerFeedback?: string;
+  discoveredSeason: number;
+  discoveredRound: number;
+  lastUpdatedRound: number;
+  interestedClubIds: string[];
+}
+
+export interface ClubCaptureNetwork {
+  maxScope: CaptureScopeLevel;
+  accessibleLocations: CaptureLocation[];
+  partnerships: GrassrootsPartnership[];
+  scouts: CaptureScout[];
+  reports: YouthCaptureReport[];
+  trials: YouthOpenTrial[];
+  lastTrialRound?: number;
+  lastTrialSeason?: number;
+  seasonCaptureBudgetUsed: number;
+  seasonSigningsCount: number;
+  seasonLostToRivalsCount: number;
+}
+
 export interface Player {
   id: string;
   name: string;
@@ -290,7 +528,11 @@ export interface Player {
   youthCategory?: YouthCategoryId;
   youthContractType?: YouthContractType;
   youthOriginSource?: YouthOriginSource;
+  originCity?: string;
+  originClubOrProject?: string;
+  captureObservationHistory?: YouthCaptureObservationEntry[];
   youthDevelopmentHistory?: YouthSeasonDevelopmentEntry[];
+  youthDevelopment?: YouthIndividualDevelopment;
   promotedSeason?: number;
   ageLimitWarning?: boolean;
   seasonStats: PlayerSeasonStats;
@@ -349,6 +591,7 @@ export interface Club {
   tvRightsWeekly: number;
   facilities: ClubFacilities;
   youthAcademy?: ClubYouthAcademy;
+  captureNetwork?: ClubCaptureNetwork;
   tactics: TacticsConfig;
   isCustomHometown?: boolean;
 }
