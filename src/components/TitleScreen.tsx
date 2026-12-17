@@ -3,6 +3,7 @@ import { Club, CustomClubOptions, League } from '../types/game';
 import { ArrowRight, Building2, RotateCcw, Trophy } from 'lucide-react';
 import { ClubCreationModal } from './ClubCreationModal';
 import { RealClubPickerModal } from './RealClubPickerModal';
+import diretoriaCrest from '../assets/images/diretoria_crest_emblem.png';
 
 interface TitleScreenProps {
   leagues: League[];
@@ -24,6 +25,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   onContinueCareer,
 }) => {
   const [activeWindow, setActiveWindow] = useState<SetupWindow>(null);
+  const [crestError, setCrestError] = useState(false);
 
   const playableClubCount = Object.values(clubs).filter(
     (c) => c.leagueId !== 'conmebol_ext',
@@ -49,18 +51,22 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         {/* Title & Description */}
         <div className="text-center max-w-2xl mb-12">
           <div className="inline-flex items-center justify-center mb-5">
-            <svg width="64" height="64" viewBox="0 0 56 56" fill="none" aria-hidden="true">
-              <rect x="2" y="2" width="52" height="52" rx="14" fill="#FFFFFF" stroke="#059669" strokeWidth="2" />
-              <path
-                d="M16 40L28 14L40 40"
-                stroke="#059669"
-                strokeWidth="3"
-                strokeLinecap="round"
-                strokeLinejoin="round"
+            {!crestError ? (
+              <img
+                src={diretoriaCrest}
+                alt="Escudo Diretoria"
+                referrerPolicy="no-referrer"
+                onError={() => setCrestError(true)}
+                className="h-24 sm:h-28 w-auto object-contain select-none drop-shadow-[0_6px_14px_rgba(15,23,42,0.12)]"
               />
-              <circle cx="28" cy="29" r="5" fill="#0F172A" />
-              <path d="M14 40H42" stroke="#CBD5E1" strokeWidth="2" strokeLinecap="round" />
-            </svg>
+            ) : (
+              <div
+                className="w-20 h-20 rounded-2xl bg-gradient-to-br from-emerald-800 to-slate-900 border border-amber-300/60 flex items-center justify-center shadow-sm"
+                aria-hidden="true"
+              >
+                <Trophy className="w-9 h-9 text-amber-200" />
+              </div>
+            )}
           </div>
 
           <h1 className="font-display text-4xl sm:text-5xl font-extrabold tracking-tight text-slate-900 [text-wrap:balance]">
