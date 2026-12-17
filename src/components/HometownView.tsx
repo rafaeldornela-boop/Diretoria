@@ -83,13 +83,13 @@ export const HometownView: React.FC<Props> = ({
   return (
     <div className="space-y-6">
       {/* Hometown & Owner Executive Header */}
-      <div className="relative overflow-hidden bg-[#F8FAF9] border border-[#E2E8E5] rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+      <div className="relative overflow-hidden bg-white border border-[#E2E8E5] rounded-xl p-5 shadow-[var(--shadow-card)] flex flex-col lg:flex-row lg:items-center justify-between gap-5">
         <img
           src="/assets/images/hometown_city.jpg"
           alt={`Panorama de ${town.cityName}`}
-          className="pointer-events-none absolute inset-0 w-full h-full object-cover opacity-25"
+          className="pointer-events-none absolute inset-0 w-full h-full object-cover opacity-20"
         />
-        <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#0B1117]/95 via-[#0B1117]/80 to-[#0B1117]/65" />
+        <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-white/95 via-[#F8FAF9]/90 to-[#F8FAF9]/75" />
         <div className="relative z-10 flex items-center gap-4">
           <CharacterPortrait
             id="owner_president"
