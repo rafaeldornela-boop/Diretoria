@@ -24,6 +24,7 @@ import {
   BoardStatementType,
   CaptureOfferTier,
   ClubFacilities,
+  ClubPresidentState,
   ClubStaffCoach,
   ClubTransferOffer,
   ConversationCategory,
@@ -147,6 +148,17 @@ import {
   respondToIncomingOffer,
   respondToMarketAgentPitch,
 } from './engine/autonomousMarketEngine';
+import {
+  CLUB_PRESIDENT_CONTACT_ID,
+  migrateClubPresidentState,
+  recordPresidentInstitutionalDecision,
+} from './ai/presidentAI';
+import { migratePlayerAIDialoguesState } from './ai/playerAI';
+import { migrateStaffAIState } from './ai/staffAI';
+import {
+  migratePressAIState,
+  recordOfficialBoardStatementInPressMemory,
+} from './ai/pressAI';
 import { formatMoney } from './utils/format';
 import { TitleScreen } from './components/TitleScreen';
 import { ClubCrest } from './components/ClubCrest';
@@ -199,15 +211,23 @@ function migrateParsedSave(parsed: GameState | null | undefined): GameState | nu
       if (!Array.isArray(parsed.newsFeed) || parsed.newsFeed.length === 0) {
         parsed.newsFeed = createInitialNewsFeed(parsed);
       }
-      return migrateAutonomousMarketState(
-        migrateBehavioralSystemState(
-          migrateLoanSystemState(
-            migrateNegotiationState(
-              migrateScoutingState(
-                migrateFootballEcosystemState(
-                  migrateYouthDevelopmentState(
-                    migrateCaptureNetworkState(
-                      migrateYouthAcademyState(migrateGameStateIdentity(parsed)),
+      return migratePressAIState(
+        migrateStaffAIState(
+          migratePlayerAIDialoguesState(
+            migrateClubPresidentState(
+              migrateAutonomousMarketState(
+                migrateBehavioralSystemState(
+                  migrateLoanSystemState(
+                    migrateNegotiationState(
+                      migrateScoutingState(
+                        migrateFootballEcosystemState(
+                          migrateYouthDevelopmentState(
+                            migrateCaptureNetworkState(
+                              migrateYouthAcademyState(migrateGameStateIdentity(parsed)),
+                            ),
+                          ),
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -612,7 +632,19 @@ export default function App() {
   };
 
   const handleResolveProposal = (proposalId: string, approve: boolean) => {
-    setGameState((prev) => resolveExecutiveProposal(prev, proposalId, approve));
+    setGameState((prev) => {
+      const proposal = prev.proposals.find((p) => p.id === proposalId);
+      const next = resolveExecutiveProposal(prev, proposalId, approve);
+      if (!proposal || next === prev) return next;
+      return recordPresidentInstitutionalDecision(
+        next,
+        `Proposta executiva "${proposal.title}" (${proposal.senderRole}) ${
+          approve ? 'aprovada' : 'recusada'
+        }.`,
+        approve ? 'positivo' : 'neutro',
+        7,
+      );
+    });
   };
 
   const handleBuyAsset = (assetId: string) => {
@@ -624,7 +656,17 @@ export default function App() {
   };
 
   const handleHireCoach = (coach: ClubStaffCoach) => {
-    setGameState((prev) => hireClubCoach(prev, coach));
+    setGameState((prev) => {
+      const next = hireClubCoach(prev, coach);
+      if (next === prev) return next;
+      const withCoachMemoryIsolated = migrateStaffAIState(next);
+      return recordPresidentInstitutionalDecision(
+        withCoachMemoryIsolated,
+        `Mudança no comando técnico: ${coach.name} (${coach.style}, ${coach.preferredFormation}) assumiu a equipe.`,
+        'positivo',
+        8,
+      );
+    });
   };
 
   const handleToggleDelegateCoach = () => {
@@ -651,6 +693,22 @@ export default function App() {
   ) => {
     setConversationTarget({ category, contactId });
     setActiveTab('conversations');
+  };
+
+  const handleUpdateClubPresident = (nextPresident: ClubPresidentState) => {
+    setGameState((prev) => {
+      const next: GameState = {
+        ...prev,
+        clubPresident: nextPresident,
+      };
+      latestGameStateRef.current = next;
+      return next;
+    });
+  };
+
+  const handleApplyPlayerAIDialogueState = (nextState: GameState) => {
+    latestGameStateRef.current = nextState;
+    setGameState(nextState);
   };
 
   const handlePresidentTalk = (
@@ -700,7 +758,12 @@ export default function App() {
       showToast(res.error);
       return;
     }
-    setGameState(res.state);
+    const syncedWithPressMemory = recordOfficialBoardStatementInPressMemory(
+      res.state,
+      statementType,
+    );
+    setGameState(syncedWithPressMemory);
+    latestGameStateRef.current = syncedWithPressMemory;
     if (res.summary) {
       showToast(res.summary);
     }
@@ -1593,6 +1656,9 @@ export default function App() {
             opponentClub={opponentClub}
             lastMatch={gameState.lastMatchResult}
             onNavigate={(tab) => setActiveTab(tab)}
+            onOpenPresidentOffice={() =>
+              handleOpenConversation('president', CLUB_PRESIDENT_CONTACT_ID)
+            }
             onMarkNewsRead={handleMarkNewsRead}
             onPlayMatch={handlePlayMatch}
             onOpenMatchReport={handleOpenMatchReport}
@@ -1658,6 +1724,7 @@ export default function App() {
                 onMarkAllRead={handleMarkAllNewsRead}
                 onInspectPlayer={setInspectedPlayer}
                 onOpenTab={setActiveTab}
+                onApplyPressAIState={handleApplyPlayerAIDialogueState}
               />
             )}
 
@@ -1670,6 +1737,9 @@ export default function App() {
                 onTalk={handlePresidentTalk}
                 onStartChainedDialogue={handleStartChainedDialogue}
                 onAdvanceChainedDialogue={handleAdvanceChainedDialogue}
+                onUpdateClubPresident={handleUpdateClubPresident}
+                onApplyPlayerAIDialogueState={handleApplyPlayerAIDialogueState}
+                onApplyStaffAIState={handleApplyPlayerAIDialogueState}
                 onInspectPlayer={setInspectedPlayer}
                 onOpenStaffMarket={() => setActiveTab('hometown')}
               />
@@ -1816,6 +1886,7 @@ export default function App() {
               setYouthInitialSection('development');
               setActiveTab('youth');
             }}
+            onApplyPlayerAIDialogueState={handleApplyPlayerAIDialogueState}
           />
         );
       })()}

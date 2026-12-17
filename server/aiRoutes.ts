@@ -14,6 +14,13 @@ import { GeminiProvider, resolveGeminiModel } from './geminiProvider.ts';
 
 const ALLOWED_TASK_KINDS = new Set<AITaskKind>([
   'character_dialogue',
+  'president_dialogue',
+  'player_dialogue',
+  'staff_dialogue',
+  'staff_meeting',
+  'press_article',
+  'press_interview_start',
+  'press_interview_publish',
   'tactical_analysis',
   'press_interpretation',
   'market_advisory',
@@ -195,7 +202,7 @@ export function createAIRouter(deps?: {
     const schemaKey = typeof body.schemaKey === 'string' ? (body.schemaKey as AISchemaKey) : null;
     const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
     const systemInstruction =
-      typeof body.systemInstruction === 'string' ? body.systemInstruction.trim().slice(0, 2000) : undefined;
+      typeof body.systemInstruction === 'string' ? body.systemInstruction.trim().slice(0, 3500) : undefined;
     const model = typeof body.model === 'string' ? body.model.trim() : undefined;
     const thinkingLevel =
       typeof body.thinkingLevel === 'string'

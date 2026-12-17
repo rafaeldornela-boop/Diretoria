@@ -339,7 +339,13 @@ describe('Phase 1 AI Infrastructure — AIUsageManager', () => {
 
 describe('Phase 1 AI Infrastructure — GeminiProvider (Model Resolution, Retries, Timeout & Strict Errors)', () => {
   it('resolves supported models and blocks deprecated models', () => {
-    assert.equal(resolveGeminiModel('').ok, true);
+    const defaultRes = resolveGeminiModel('');
+    assert.equal(defaultRes.ok, true);
+    if (defaultRes.ok) {
+      assert.equal(defaultRes.model, 'gemini-3.5-flash-lite');
+    }
+    assert.equal(DEFAULT_GEMINI_MODEL, 'gemini-3.5-flash-lite');
+    assert.equal(resolveGeminiModel('gemini-3.5-flash-lite').ok, true);
     assert.equal(resolveGeminiModel('gemini-4-hydrogen').ok, true);
     assert.equal(resolveGeminiModel('gemini-4-neon').ok, true);
     assert.ok(SUPPORTED_GEMINI_MODELS.includes(DEFAULT_GEMINI_MODEL));
@@ -441,6 +447,59 @@ describe('Phase 1 AI Infrastructure — GeminiProvider (Model Resolution, Retrie
     if (!timeoutRes.ok) {
       assert.equal(timeoutRes.error.code, 'TIMEOUT');
       assert.equal(timeoutRes.error.statusCode, 504);
+    }
+  });
+
+  it('fails fast with HTTP 429 RATE_LIMITED without retrying when daily Free Tier quota is exhausted', async () => {
+    let quotaCalls = 0;
+    const quotaProvider = new GeminiProvider(
+      { maxRetries: 2, retryBaseDelayMs: 5, timeoutMs: 2000 },
+      async () => {
+        quotaCalls += 1;
+        const err = new Error(
+          '429 Rate limit exceeded for model gemini-4-hydrogen (limit: 20 requests per day on Free Tier).',
+        ) as Error & { status?: number };
+        err.status = 429;
+        throw err;
+      },
+    );
+
+    const quotaRes = await quotaProvider.generateStructured({
+      prompt: 'Quota test',
+      schema: AI_RESPONSE_SCHEMAS.health_probe,
+    });
+    assert.equal(quotaRes.ok, false);
+    assert.equal(quotaCalls, 1);
+    if (!quotaRes.ok) {
+      assert.equal(quotaRes.error.code, 'RATE_LIMITED');
+      assert.equal(quotaRes.error.statusCode, 429);
+      assert.equal(quotaRes.error.retryable, false);
+      assert.equal(quotaRes.error.attempts, 1);
+    }
+
+    // Transient per-minute 429 retries cleanly under GeminiProvider control and still surfaces HTTP 429 (never 504 timeout)
+    let burstCalls = 0;
+    const burstProvider = new GeminiProvider(
+      { maxRetries: 1, retryBaseDelayMs: 5, timeoutMs: 2000 },
+      async () => {
+        burstCalls += 1;
+        const err = new Error('429 RESOURCE_EXHAUSTED: Too many requests per minute') as Error & {
+          status?: number;
+        };
+        err.status = 429;
+        throw err;
+      },
+    );
+    const burstRes = await burstProvider.generateStructured({
+      prompt: 'Burst 429 test',
+      schema: AI_RESPONSE_SCHEMAS.health_probe,
+    });
+    assert.equal(burstRes.ok, false);
+    assert.equal(burstCalls, 2);
+    if (!burstRes.ok) {
+      assert.equal(burstRes.error.code, 'RATE_LIMITED');
+      assert.equal(burstRes.error.statusCode, 429);
+      assert.equal(burstRes.error.attempts, 2);
     }
   });
 });

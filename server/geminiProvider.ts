@@ -10,11 +10,11 @@ import type {
 import { validateStructuredResponse } from '../src/ai/aiResponseValidator.ts';
 import { estimateTokenCount } from '../src/ai/aiUsageManager.ts';
 
-export const DEFAULT_GEMINI_MODEL: GeminiModelId = 'gemini-4-hydrogen';
+export const DEFAULT_GEMINI_MODEL: GeminiModelId = 'gemini-3.5-flash-lite';
 
 export const SUPPORTED_GEMINI_MODELS: readonly GeminiModelId[] = [
-  'gemini-4-hydrogen',
   'gemini-3.5-flash-lite',
+  'gemini-4-hydrogen',
   'gemini-4-neon',
   'gemini-4-carbon',
   'gemini-4-argon',
@@ -159,13 +159,19 @@ function classifyUpstreamError(err: unknown, attempts: number): AIProviderError 
     };
   }
 
-  if (status === 429 || upper.includes('RESOURCE_EXHAUSTED')) {
+  if (status === 429 || upper.includes('RESOURCE_EXHAUSTED') || upper.includes('RATE LIMIT')) {
+    const isDailyOrTierQuota =
+      upper.includes('PER DAY') ||
+      upper.includes('DAILY') ||
+      upper.includes('FREE TIER') ||
+      upper.includes('UPGRADE YOUR TIER');
     return {
       code: 'RATE_LIMITED',
-      message:
-        'Limite de requisições da API Gemini excedido (429). Se estiver usando modelo pago em chave gratuita, verifique o faturamento da chave.',
+      message: isDailyOrTierQuota
+        ? 'Cota diária da API Gemini excedida (429) para este modelo. Aguarde a renovação da cota, configure GEMINI_MODEL=gemini-3.5-flash-lite ou use uma chave com faturamento ativo em Settings > Secrets.'
+        : 'Limite de requisições da API Gemini excedido (429). Aguarde instantes ou verifique o plano/faturamento da chave em Settings > Secrets.',
       statusCode: 429,
-      retryable: true,
+      retryable: !isDailyOrTierQuota,
       attempts,
     };
   }
@@ -287,18 +293,24 @@ export class GeminiProvider {
       generationConfig.thinking_level = params.thinkingLevel;
     }
 
-    const interaction = await ai.interactions.create({
-      model: params.model,
-      input: params.input,
-      system_instruction: params.systemInstruction,
-      store: false,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: params.schema,
+    const interaction = await ai.interactions.create(
+      {
+        model: params.model,
+        input: params.input,
+        system_instruction: params.systemInstruction,
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: params.schema,
+        },
+        ...(Object.keys(generationConfig).length > 0 ? { generation_config: generationConfig } : {}),
+      } as Parameters<typeof ai.interactions.create>[0],
+      {
+        maxRetries: 0,
+        timeout: this.timeoutMs,
       },
-      ...(Object.keys(generationConfig).length > 0 ? { generation_config: generationConfig } : {}),
-    } as Parameters<typeof ai.interactions.create>[0]);
+    );
 
     const typedInteraction = interaction as { id?: string; output_text?: string };
     return {

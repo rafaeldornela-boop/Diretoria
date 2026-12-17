@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Club,
   GameState,
@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { CharacterPortrait, CountryFlag } from './CharacterPortrait';
 import { ClubCrest } from './ClubCrest';
+import { PlayerConversationPanel } from './PlayerConversationPanel';
 import { isUnattachedYouth, isYouthAcademyPlayer } from '../engine/worldPopulationEngine';
 import { ORIGIN_SOURCE_LABELS } from '../engine/regionalCaptureEngine';
 import {
@@ -91,6 +92,7 @@ interface PlayerDetailModalProps {
     targetPosition?: Position,
   ) => void;
   onManageYouthDevelopment?: (playerId: string) => void;
+  onApplyPlayerAIDialogueState?: (nextState: GameState) => void;
 }
 
 const ATTR_KEYS: AttributeKey[] = [
@@ -140,8 +142,25 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
   onOfferYouthContract,
   onAssignYouthTrainingPlan,
   onManageYouthDevelopment,
+  onApplyPlayerAIDialogueState,
 }) => {
   const [confirmRelease, setConfirmRelease] = useState(false);
+  const [activeModalTab, setActiveModalTab] = useState<'dossier' | 'conversation'>('dossier');
+
+  useEffect(() => {
+    setActiveModalTab('dossier');
+    setConfirmRelease(false);
+  }, [player.id]);
+
+  const canConverseDirectly =
+    isUserPlayer &&
+    Boolean(state) &&
+    Boolean(onApplyPlayerAIDialogueState) &&
+    player.careerStatus !== 'retired';
+  const savedDialogueCount = Math.max(
+    0,
+    (state?.playerAIDialogues?.[player.id]?.recentTranscript.length ?? 0) - 1,
+  );
 
   const isYouth = isYouthAcademyPlayer(player);
   const isCaptureProspect = isUnattachedYouth(player);
@@ -279,7 +298,7 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
-            <div className="text-right">
+            <div className={activeModalTab === 'conversation' ? 'hidden sm:block text-right' : 'text-right'}>
               <div className="text-[10px] uppercase tracking-wider text-slate-500">
                 {isYouth || isCaptureProspect ? 'Projeção Estimada' : 'Projeção'}
               </div>
@@ -301,7 +320,60 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
           </div>
         </div>
 
+        {/* Modal Mode Tabs for User Club Players */}
+        {canConverseDirectly && (
+          <div
+            role="tablist"
+            aria-label="Seções do dossiê do jogador"
+            className="px-5 sm:px-6 pt-2.5 bg-[#F8FAF9] border-b border-[#E2E8E5] flex items-center gap-2"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeModalTab === 'dossier'}
+              onClick={() => setActiveModalTab('dossier')}
+              className={`px-3.5 py-2 text-xs font-semibold border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
+                activeModalTab === 'dossier'
+                  ? 'border-[#0F764A] text-[#0F764A]'
+                  : 'border-transparent text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Dossiê do Atleta
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeModalTab === 'conversation'}
+              onClick={() => setActiveModalTab('conversation')}
+              className={`px-3.5 py-2 text-xs font-semibold border-b-2 transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+                activeModalTab === 'conversation'
+                  ? 'border-[#0F764A] text-[#0F764A]'
+                  : 'border-transparent text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              Conversa Individual
+              {savedDialogueCount > 0 && (
+                <span className="px-1.5 py-0.2 rounded bg-emerald-50 border border-emerald-200 text-[10px] font-mono font-bold text-emerald-800">
+                  {savedDialogueCount}
+                </span>
+              )}
+            </button>
+          </div>
+        )}
+
         {/* Body */}
+        {activeModalTab === 'conversation' && canConverseDirectly && state && onApplyPlayerAIDialogueState ? (
+          <div className="p-4 sm:p-5 overflow-y-auto flex-1 bg-[#F4F7F5]/60">
+            <PlayerConversationPanel
+              state={state}
+              player={player}
+              club={club}
+              onApplyNextState={onApplyPlayerAIDialogueState}
+              compactHeader
+            />
+          </div>
+        ) : (
         <div className="p-5 sm:p-6 overflow-y-auto space-y-6">
           {/* Youth Status Alert Banner */}
           {isYouth && youthObs && (player.ageLimitWarning || youthObs.readyForPromotion) && (
@@ -1377,8 +1449,33 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
             </div>
           )}
         </div>
+        )}
 
         {/* Footer Actions */}
+        {activeModalTab === 'conversation' && canConverseDirectly ? (
+          <div className="px-5 sm:px-6 py-2.5 border-t border-[#E2E8E5] bg-[#F8FAF9] flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setActiveModalTab('dossier')}
+              className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-white hover:bg-[#EDF2EF] border border-[#E2E8E5] text-slate-700 cursor-pointer"
+            >
+              Voltar ao Dossiê
+            </button>
+            {onTalkToPlayer && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onTalkToPlayer(player);
+                }}
+                className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-[#EDF2EF] hover:bg-[#E2E8E5] border border-[#E2E8E5] text-[#0F764A] flex items-center gap-1.5 cursor-pointer"
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+                Abrir no Gabinete
+              </button>
+            )}
+          </div>
+        ) : (
         <div className="px-5 sm:px-6 py-4 border-t border-[#E2E8E5] bg-[#F8FAF9] flex flex-wrap items-center justify-end gap-2.5">
           {isUserPlayer && isYouth ? (
             <>
@@ -1598,6 +1695,7 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
             </>
           )}
         </div>
+        )}
       </div>
     </div>
   );

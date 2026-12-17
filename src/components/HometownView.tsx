@@ -22,6 +22,8 @@ import {
   TOWN_TIER_LABELS,
 } from '../engine/hometownEngine';
 import { COACH_CONTACT_ID } from '../engine/presidentConversationEngine';
+import { TECHNICAL_MEETING_CONTACT_ID } from '../ai/staffAI';
+import { CLUB_PRESIDENT_CONTACT_ID } from '../ai/presidentAI';
 import { potentialToBand } from '../engine/playerIdentityEngine';
 import { formatMoney } from '../utils/format';
 import { makeCityMemoryKey } from '../engine/footballEcosystemEngine';
@@ -203,6 +205,15 @@ export const HometownView: React.FC<Props> = ({
         >
           <Crown className="w-4 h-4" />
           Patrimônio Pessoal & Dinastia
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onOpenConversation('president', CLUB_PRESIDENT_CONTACT_ID)}
+          className="sm:ml-auto px-4 py-2 rounded-lg text-sm font-semibold flex items-center gap-2 bg-[#0F764A] hover:bg-[#0B5E3A] text-white transition-colors cursor-pointer whitespace-nowrap"
+        >
+          <Landmark className="w-4 h-4" />
+          Reunião com o Presidente
         </button>
       </div>
 
@@ -579,14 +590,24 @@ export const HometownView: React.FC<Props> = ({
                   Salário semanal: {formatMoney(owner.coach.weeklyWage, false)}/sem
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => onOpenConversation('coach', COACH_CONTACT_ID)}
-                className="w-full py-2 px-3 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <MessageSquare className="w-3.5 h-3.5" />
-                Conversar com o Técnico
-              </button>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => onOpenConversation('coach', COACH_CONTACT_ID)}
+                  className="w-full py-2 px-3 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <MessageSquare className="w-3.5 h-3.5" />
+                  Conversar com Técnico
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenConversation('coach', TECHNICAL_MEETING_CONTACT_ID)}
+                  className="w-full py-2 px-3 rounded-lg bg-white hover:bg-[#E9F7F0] border border-emerald-300 text-emerald-800 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  Reunião Técnica
+                </button>
+              </div>
             </div>
 
             <div className="bg-[#F8FAF9] border border-[#E2E8E5] rounded-xl p-5 space-y-3">

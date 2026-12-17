@@ -23,7 +23,7 @@ export const FORBIDDEN_ENGINE_MUTATIONS: ReadonlySet<ForbiddenEngineMutationType
 ]);
 
 const FORBIDDEN_PATTERN =
-  /(match_result|set_score|player_attribute|mutate_attribute|edit_contract|set_wage|mutate_balance|edit_finances|set_standing|force_transfer|execute_transfer|overwrite_save|direct_save)/i;
+  /(match_result|set_score|player_attribute|mutate_attribute|edit_attribute|edit_contract|set_wage|mutate_balance|edit_finances|set_standing|force_transfer|execute_transfer|invent_transfer|create_transfer|overwrite_save|direct_save|morale_direct|set_morale|edit_morale|injury_direct|set_injury|create_injury|edit_overall|set_potential|edit_tactics|mutate_tactics|set_formation|change_formation|set_lineup|edit_lineup|change_lineup|set_starters|set_mentality|edit_training|set_training|mutate_training|set_fitness|edit_fitness|mutate_fitness|set_reputation|edit_reputation|mutate_reputation)/i;
 
 /**
  * Advisory actions that AI may propose in future phases.
@@ -33,9 +33,18 @@ export const ALLOWED_AI_ADVISORY_ACTIONS: ReadonlySet<AllowedAIAdvisoryActionTyp
   'suggest_dialogue_followup',
   'propose_contextual_memory',
   'propose_tactical_adjustment',
+  'propose_training_adjustment',
   'flag_scouting_target',
   'suggest_contract_discussion',
   'suggest_press_angle',
+  'adjust_press_relationship',
+  'propose_press_repercussion',
+  'flag_press_followup',
+  'register_editorial_correction',
+  'adjust_coach_relationship',
+  'adjust_staff_trust',
+  'register_behavioral_promise',
+  'adjust_peer_relation',
 ]);
 
 const VALID_FORMATIONS: ReadonlySet<FormationKey> = new Set([
@@ -190,6 +199,216 @@ export function evaluateSingleAIActionProposal(
         approved: true,
         requiresEngineExecution: true,
         reason: 'Sugestão de pauta contratual validada (execução somente via motor de contratos/negociações).',
+      };
+    }
+
+    case 'adjust_coach_relationship': {
+      const targetId = proposal.targetEntityId;
+      const targetPlayer = targetId ? state.players[targetId] : undefined;
+      if (!targetPlayer || targetPlayer.clubId !== state.userClubId) {
+        return {
+          proposal,
+          approved: false,
+          requiresEngineExecution: false,
+          reason: 'Ajuste de relação só é válido para atleta vinculado ao clube atual.',
+        };
+      }
+      return {
+        proposal,
+        approved: true,
+        requiresEngineExecution: true,
+        reason: 'Proposta de ajuste gradual de relação validada (aguarda decisão e limites do motor comportamental).',
+      };
+    }
+
+    case 'register_behavioral_promise': {
+      const targetId = proposal.targetEntityId;
+      const targetPlayer = targetId ? state.players[targetId] : undefined;
+      if (!targetPlayer || targetPlayer.clubId !== state.userClubId) {
+        return {
+          proposal,
+          approved: false,
+          requiresEngineExecution: false,
+          reason: 'Promessa comportamental só pode ser registrada para atleta do clube atual.',
+        };
+      }
+      const promiseKind = String(proposal.payload?.promiseKind || '');
+      const validKinds = new Set([
+        'mais_minutos',
+        'titularidade',
+        'renovacao',
+        'transferencia',
+        'espaco_base',
+        'resolucao_conflito',
+      ]);
+      if (!validKinds.has(promiseKind)) {
+        return {
+          proposal,
+          approved: false,
+          requiresEngineExecution: false,
+          reason: `Tipo de promessa '${promiseKind || 'indefinido'}' não é suportado pelo motor comportamental.`,
+        };
+      }
+      const alreadyActive = (targetPlayer.behavior?.activePromises || []).some(
+        (pr) => pr.status === 'ativa' && pr.kind === promiseKind,
+      );
+      if (alreadyActive) {
+        return {
+          proposal,
+          approved: false,
+          requiresEngineExecution: false,
+          reason: 'O atleta já possui uma promessa ativa da mesma natureza em andamento.',
+        };
+      }
+      return {
+        proposal,
+        approved: true,
+        requiresEngineExecution: true,
+        reason: 'Proposta de promessa validada (aguarda registro oficial no motor comportamental).',
+      };
+    }
+
+    case 'adjust_peer_relation': {
+      const targetId = proposal.targetEntityId;
+      const peerId =
+        typeof proposal.payload?.peerPlayerId === 'string'
+          ? proposal.payload.peerPlayerId
+          : '';
+      const playerA = targetId ? state.players[targetId] : undefined;
+      const playerB = peerId ? state.players[peerId] : undefined;
+      if (
+        !playerA ||
+        !playerB ||
+        playerA.id === playerB.id ||
+        playerA.clubId !== state.userClubId ||
+        playerB.clubId !== state.userClubId
+      ) {
+        return {
+          proposal,
+          approved: false,
+          requiresEngineExecution: false,
+          reason: 'Ajuste de relação entre companheiros exige dois atletas distintos do elenco atual.',
+        };
+      }
+      const room = state.behaviorSystem?.dressingRooms?.[state.userClubId];
+      const existingRel = room?.relations.find(
+        (r) =>
+          (r.playerAId === playerA.id && r.playerBId === playerB.id) ||
+          (r.playerAId === playerB.id && r.playerBId === playerA.id),
+      );
+      const direction = String(proposal.payload?.direction || 'positiva');
+      if (!existingRel && direction === 'negativa') {
+        return {
+          proposal,
+          approved: false,
+          requiresEngineExecution: false,
+          reason: 'A IA não pode inventar conflito entre companheiros sem relação prévia registrada no vestiário.',
+        };
+      }
+      return {
+        proposal,
+        approved: true,
+        requiresEngineExecution: true,
+        reason: 'Proposta de ajuste no vestiário validada (aguarda aplicação controlada pelo motor de vestiário).',
+      };
+    }
+
+    case 'propose_training_adjustment': {
+      return {
+        proposal,
+        approved: true,
+        requiresEngineExecution: true,
+        reason: 'Recomendação de treino/carga física validada (somente consultiva; não altera preparo físico ou lesões automaticamente).',
+      };
+    }
+
+    case 'adjust_staff_trust': {
+      const targetId = proposal.targetEntityId;
+      const isCoach = targetId === 'coach_main' || targetId === 'coach';
+      const isEmployee = Boolean(
+        targetId && state.owner?.staff?.some((emp) => emp.id === targetId),
+      );
+      if (!isCoach && !isEmployee) {
+        return {
+          proposal,
+          approved: false,
+          requiresEngineExecution: false,
+          reason: 'Ajuste de confiança profissional exige integrante real da comissão técnica ou diretoria do clube.',
+        };
+      }
+      return {
+        proposal,
+        approved: true,
+        requiresEngineExecution: true,
+        reason: 'Proposta de ajuste gradual de confiança profissional validada (aguarda limites controlados do motor).',
+      };
+    }
+
+    case 'adjust_press_relationship': {
+      return {
+        proposal,
+        approved: true,
+        requiresEngineExecution: true,
+        reason: 'Proposta de ajuste na relação institucional com o veículo/jornalista validada (limites aplicados pelo motor de imprensa).',
+      };
+    }
+
+    case 'propose_press_repercussion': {
+      const channel = String(proposal.payload?.repercussionChannel || 'pressao_midia');
+      const validChannels = new Set(['torcida', 'vestiario', 'tecnico', 'pressao_midia']);
+      if (!validChannels.has(channel)) {
+        return {
+          proposal,
+          approved: false,
+          requiresEngineExecution: false,
+          reason: `Canal de repercussão '${channel}' não é suportado pelas regras de imprensa.`,
+        };
+      }
+      return {
+        proposal,
+        approved: true,
+        requiresEngineExecution: true,
+        reason: 'Proposta de repercussão pública validada (aguarda decisão e limites controlados do motor de eventos).',
+      };
+    }
+
+    case 'flag_press_followup': {
+      return {
+        proposal,
+        approved: true,
+        requiresEngineExecution: true,
+        reason: 'Sinalização de cobrança editorial validada (registro controlado pelo motor de repercussões).',
+      };
+    }
+
+    case 'register_editorial_correction': {
+      const articleId =
+        typeof proposal.targetEntityId === 'string'
+          ? proposal.targetEntityId
+          : String(proposal.payload?.articleId || '');
+      const evidence = String(proposal.payload?.verifiableEvidence || '').trim();
+      const targetArticle = (state.newsFeed || []).find((a) => a.id === articleId);
+      if (!targetArticle) {
+        return {
+          proposal,
+          approved: false,
+          requiresEngineExecution: false,
+          reason: 'Correção editorial rejeitada: a matéria referenciada não existe no arquivo de notícias.',
+        };
+      }
+      if (evidence.length < 6) {
+        return {
+          proposal,
+          approved: false,
+          requiresEngineExecution: false,
+          reason: 'Correção editorial rejeitada: exige evidência verificável concreta do estado do jogo.',
+        };
+      }
+      return {
+        proposal,
+        approved: true,
+        requiresEngineExecution: true,
+        reason: 'Proposta de correção/desmentido validada com evidência verificável (execução controlada pelo motor).',
       };
     }
 

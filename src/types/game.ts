@@ -1686,7 +1686,7 @@ export interface ClubEmployee {
   specialty: string;
 }
 
-export type ConversationCategory = 'coach' | 'players' | 'staff' | 'agents';
+export type ConversationCategory = 'president' | 'coach' | 'players' | 'staff' | 'agents';
 
 export type ConversationTone = 'apoio' | 'estrategia' | 'cobranca' | 'beneficio';
 
@@ -1797,6 +1797,22 @@ export type BoardStatementType =
   | 'rally_fans'
   | 'demand_response';
 
+export type NewsEditorialKind =
+  | 'noticia'
+  | 'analise'
+  | 'opiniao'
+  | 'especulacao'
+  | 'entrevista'
+  | 'coletiva';
+
+export type NewsVerificationStatus =
+  | 'fato_confirmado'
+  | 'analise'
+  | 'opiniao'
+  | 'especulacao'
+  | 'desmentida'
+  | 'corrigida';
+
 export interface NewsArticle {
   id: string;
   season: number;
@@ -1815,6 +1831,21 @@ export interface NewsArticle {
   relatedPlayerId?: string;
   isBreaking?: boolean;
   read?: boolean;
+  /** Optional Etapa 4 editorial metadata (100% compatible with existing articles & legacy saves). */
+  editorialKind?: NewsEditorialKind;
+  journalistId?: string;
+  journalistName?: string;
+  journalistRole?: string;
+  verifiedEventRef?: string;
+  repercussionNote?: string;
+  aiGenerated?: boolean;
+  /** Optional Etapa 5 epistemic verification, correction & character repercussion metadata. */
+  verificationStatus?: NewsVerificationStatus;
+  correctionNote?: string;
+  correctedSeason?: number;
+  correctedRound?: number;
+  correctionEvidenceRef?: string;
+  repercussionActorIds?: string[];
 }
 
 export type GameScreen = 'title' | 'playing' | 'season_end';
@@ -2460,6 +2491,541 @@ export interface AutonomousMarketState {
   lastProcessedRound: number;
 }
 
+export type PresidentPersonalityArchetype =
+  | 'ambicioso_cobranca'
+  | 'austeridade_estrategica'
+  | 'construtor_projeto'
+  | 'politico_torcida'
+  | 'ousado_mercado';
+
+export type PresidentFinancialRiskTolerance = 'conservador' | 'moderado' | 'arrojado';
+
+export type PresidentRelationshipStatus =
+  | 'alinhado'
+  | 'confiante'
+  | 'profissional'
+  | 'cauteloso'
+  | 'pressionado'
+  | 'critico';
+
+export type PresidentDialogueTone =
+  | 'alinhado'
+  | 'profissional'
+  | 'cobrador'
+  | 'preocupado'
+  | 'cauteloso'
+  | 'entusiasmado'
+  | 'firme';
+
+export interface PresidentMemoryItem {
+  id: string;
+  season: number;
+  round: number;
+  category: 'decisao' | 'conversa' | 'institucional';
+  summary: string;
+  sentiment: 'positivo' | 'neutro' | 'negativo';
+  importance: number; // 1..10
+}
+
+export interface PresidentPromiseRecord {
+  id: string;
+  season: number;
+  round: number;
+  summary: string;
+  status: 'ativa' | 'cumprida' | 'descumprida';
+}
+
+export interface PresidentDialogueMessage {
+  id: string;
+  season: number;
+  round: number;
+  sender: 'manager' | 'president' | 'system';
+  senderName: string;
+  text: string;
+  tone?: PresidentDialogueTone;
+  advisorySuggestions?: string[];
+  blockedAuthorityNote?: string;
+  modelUsed?: string;
+  estimatedTokens?: number;
+}
+
+export interface ClubPresidentState {
+  version: number;
+  identity: {
+    id: string;
+    name: string;
+    age: number;
+    mandateStartSeason: number;
+    background: string;
+    archetype: PresidentPersonalityArchetype;
+  };
+  personality: {
+    archetypeLabel: string;
+    sportingAmbition: 'titulo' | 'vaga_continental' | 'consolidacao' | 'acesso_crescimento';
+    sportingAmbitionLabel: string;
+    institutionalAmbition: string;
+    financialRiskTolerance: PresidentFinancialRiskTolerance;
+    patienceWithCoach: 'baixa' | 'media' | 'alta';
+    communicationStyle: string;
+    administrativePreferences: string[];
+    expectationsOnManager: string[];
+  };
+  currentObjectives: {
+    season: number;
+    leagueTarget: string;
+    cupTarget: string;
+    financialTarget: string;
+    institutionalTarget: string;
+  };
+  relationship: {
+    status: PresidentRelationshipStatus;
+    statusLabel: string;
+    trustLevel: number; // 0..100
+    boardMoodSummary: string;
+    lastInteractionSeason: number;
+    lastInteractionRound: number;
+  };
+  memory: {
+    importantDecisions: PresidentMemoryItem[];
+    promises: PresidentPromiseRecord[];
+    relevantConversations: PresidentMemoryItem[];
+    compactedArchiveSummary: string;
+    totalCompactedCount: number;
+  };
+  recentTranscript: PresidentDialogueMessage[];
+}
+
+export type PlayerAIDialogueTone =
+  | 'confiante'
+  | 'profissional'
+  | 'entusiasmado'
+  | 'inseguro'
+  | 'incomodado'
+  | 'frustrado'
+  | 'conciliador'
+  | 'ambicioso';
+
+export type PlayerAIMemoryCategory =
+  | 'conversa'
+  | 'elogio'
+  | 'critica'
+  | 'promessa'
+  | 'conflito'
+  | 'expectativa'
+  | 'relacao';
+
+export interface PlayerAIMemoryEntry {
+  id: string;
+  season: number;
+  round: number;
+  category: PlayerAIMemoryCategory;
+  summary: string;
+  sentiment: 'positivo' | 'neutro' | 'negativo';
+  importance: number; // 1..10
+}
+
+export interface PlayerAIDialogueMessage {
+  id: string;
+  season: number;
+  round: number;
+  sender: 'manager' | 'player';
+  senderName: string;
+  text: string;
+  tone?: PlayerAIDialogueTone;
+  appliedEffects?: string[];
+  advisoryNotes?: string[];
+  blockedAuthorityNote?: string;
+  fromCache?: boolean;
+  modelUsed?: string;
+  estimatedTokens?: number;
+}
+
+export interface PlayerAIConversationState {
+  version: number;
+  playerId: string;
+  careerExpectationNote?: string;
+  compactedArchiveSummary: string;
+  totalCompactedCount: number;
+  memories: PlayerAIMemoryEntry[];
+  recentTranscript: PlayerAIDialogueMessage[];
+  lastInteractionSeason: number;
+  lastInteractionRound: number;
+  lastRelationshipAdjustmentSeason?: number;
+  lastRelationshipAdjustmentRound?: number;
+}
+
+export type StaffAIDialogueTone =
+  | 'analitico'
+  | 'propositivo'
+  | 'cauteloso'
+  | 'firme'
+  | 'divergente'
+  | 'colaborativo'
+  | 'preocupado';
+
+export type StaffAIStance = 'alinhado' | 'ressalva' | 'divergente';
+
+export type StaffAIMemoryCategory =
+  | 'conversa'
+  | 'recomendacao'
+  | 'decisao_aceita'
+  | 'decisao_rejeitada'
+  | 'avaliacao'
+  | 'divergencia'
+  | 'reuniao'
+  | 'objetivo';
+
+export interface StaffAIMemoryEntry {
+  id: string;
+  season: number;
+  round: number;
+  category: StaffAIMemoryCategory;
+  summary: string;
+  sentiment: 'positivo' | 'neutro' | 'negativo';
+  importance: number; // 1..10
+}
+
+export type StaffRecommendationStatus = 'pendente' | 'aceita' | 'rejeitada';
+
+export interface StaffRecommendationRecord {
+  id: string;
+  season: number;
+  round: number;
+  staffId: string;
+  staffName: string;
+  staffRole: string;
+  topic: string;
+  summary: string;
+  status: StaffRecommendationStatus;
+  decidedSeason?: number;
+  decidedRound?: number;
+  source: 'conversa' | 'reuniao';
+}
+
+export interface StaffAIDialogueMessage {
+  id: string;
+  season: number;
+  round: number;
+  sender: 'manager' | 'staff';
+  senderName: string;
+  text: string;
+  tone?: StaffAIDialogueTone;
+  stance?: StaffAIStance;
+  divergencePoint?: string;
+  recommendationId?: string;
+  appliedEffects?: string[];
+  advisoryNotes?: string[];
+  blockedAuthorityNote?: string;
+  fromCache?: boolean;
+  modelUsed?: string;
+  estimatedTokens?: number;
+}
+
+export interface StaffAIConversationState {
+  version: number;
+  staffId: string;
+  /** Snapshot of the person's name when memory was built (used to isolate memories when a new coach is hired). */
+  personName: string;
+  staffRole: string;
+  compactedArchiveSummary: string;
+  totalCompactedCount: number;
+  memories: StaffAIMemoryEntry[];
+  recentTranscript: StaffAIDialogueMessage[];
+  lastInteractionSeason: number;
+  lastInteractionRound: number;
+  lastTrustAdjustmentSeason?: number;
+  lastTrustAdjustmentRound?: number;
+}
+
+export type TechnicalMeetingTopicId =
+  | 'desempenho_recente'
+  | 'situacao_elenco'
+  | 'preparacao_partida'
+  | 'planejamento_treinos'
+  | 'problemas_fisicos'
+  | 'necessidades_clube';
+
+export interface TechnicalMeetingContribution {
+  staffId: string;
+  staffName: string;
+  roleLabel: string;
+  stance: StaffAIStance;
+  analysis: string;
+  keyDataPoint: string;
+  specificRecommendation: string;
+  recommendationId?: string;
+}
+
+export interface TechnicalMeetingRecord {
+  id: string;
+  season: number;
+  round: number;
+  topicId: TechnicalMeetingTopicId;
+  topicLabel: string;
+  customAgenda?: string;
+  participantIds: string[];
+  headline: string;
+  executiveSynthesis: string;
+  contributions: TechnicalMeetingContribution[];
+  divergences: string[];
+  agreedNextSteps: string[];
+  blockedAuthorityNote?: string;
+  fromCache?: boolean;
+  modelUsed?: string;
+  estimatedTokens?: number;
+}
+
+export interface StaffAISystemState {
+  version: number;
+  conversations: Record<string, StaffAIConversationState>;
+  recommendations: StaffRecommendationRecord[];
+  meetings: TechnicalMeetingRecord[];
+}
+
+export type PressOutletScope = 'local' | 'regional' | 'nacional';
+
+export type PressInterviewKind = 'pre_jogo' | 'pos_jogo' | 'coletiva' | 'individual';
+
+export type PressMemoryCategory =
+  | 'declaracao'
+  | 'promessa_publica'
+  | 'resultado'
+  | 'polemica'
+  | 'contradicao'
+  | 'entrevista'
+  | 'relacao';
+
+export interface PressMemoryEntry {
+  id: string;
+  season: number;
+  round: number;
+  category: PressMemoryCategory;
+  summary: string;
+  sentiment: 'positivo' | 'neutro' | 'negativo';
+  importance: number; // 1..10
+}
+
+export type PressJournalistDisposition =
+  | 'receptivo'
+  | 'profissional'
+  | 'exigente'
+  | 'reticente';
+
+export type PressPromiseCategory =
+  | 'reforco_elenco'
+  | 'mudanca_tatica'
+  | 'meta_esportiva'
+  | 'permanencia_jogador'
+  | 'respaldo_tecnico'
+  | 'espaco_base'
+  | 'geral';
+
+export interface JournalistInteractionStats {
+  interviewsGranted: number;
+  interviewsDeclined: number;
+  exclusivesGranted: number;
+  verifiableInfoShared: number;
+  promisesFulfilled: number;
+  contradictionsCaught: number;
+  officialStatementsCovered: number;
+  tenseConferences: number;
+}
+
+export interface PressOutletRelationState {
+  outlet: NewsOutlet;
+  relationshipScore: number; // 10..95 (internal model; never exposed as a friendship bar)
+  articlesPublished: number;
+  lastInteractionSeason: number;
+  lastInteractionRound: number;
+  credibilityAdjustment?: number; // -15..+10 based on corrections & editorial accuracy
+  editorialCorrectionsCount?: number;
+}
+
+export interface JournalistMemoryState {
+  journalistId: string;
+  journalistName: string;
+  outlet: NewsOutlet;
+  relationshipScore: number; // 10..95 (internal model; surfaced via disposition & behavior)
+  memories: PressMemoryEntry[];
+  compactedArchiveSummary: string;
+  totalCompactedCount: number;
+  lastInteractionSeason: number;
+  lastInteractionRound: number;
+  interviewDisposition?: PressJournalistDisposition;
+  trackedBeats?: string[];
+  interactionStats?: JournalistInteractionStats;
+  recentBehaviorNote?: string;
+}
+
+export interface PressStatementBaselineSnapshot {
+  formation?: FormationKey;
+  mentality?: Mentality;
+  squadSize?: number;
+  rank?: number | null;
+  coachName?: string;
+  moveCount?: number;
+  youthAppearances?: number;
+}
+
+export interface PressPublicStatementRecord {
+  id: string;
+  season: number;
+  round: number;
+  source: 'coletiva' | 'entrevista' | 'nota_oficial';
+  speaker: string;
+  topic: string;
+  statementSummary: string;
+  isPromise: boolean;
+  status:
+    | 'ativa'
+    | 'cumprida'
+    | 'descumprida'
+    | 'condicao_alterada'
+    | 'confirmada'
+    | 'contradita'
+    | 'arquivada';
+  outlet?: NewsOutlet;
+  journalistName?: string;
+  promiseCategory?: PressPromiseCategory;
+  deadlineSeason?: number;
+  deadlineRound?: number;
+  targetEntityId?: string;
+  targetEntityName?: string;
+  baselineSnapshot?: PressStatementBaselineSnapshot;
+  evaluationNote?: string;
+  evaluatedSeason?: number;
+  evaluatedRound?: number;
+  resurfacedCount?: number;
+  lastResurfacedRound?: number;
+}
+
+export interface PressPendingRepercussion {
+  id: string;
+  dedupeKey: string;
+  kind:
+    | 'promessa_descumprida'
+    | 'contradicao'
+    | 'reacao_personagem'
+    | 'cobranca_editorial'
+    | 'correcao_editorial';
+  season: number;
+  round: number;
+  headline: string;
+  summary: string;
+  outlet: NewsOutlet;
+  journalistId?: string;
+  journalistName?: string;
+  relatedStatementId?: string;
+  relatedArticleId?: string;
+  affectedCharacterType?: 'player' | 'coach' | 'president' | 'director';
+  affectedCharacterId?: string;
+  affectedCharacterName?: string;
+  status: 'pendente' | 'abordada' | 'arquivada';
+  suggestedActionLabel?: string;
+}
+
+export interface PressEditorialLead {
+  id: string;
+  outlet: NewsOutlet;
+  journalistId: string;
+  journalistName: string;
+  category: NewsCategory;
+  reasonKind:
+    | 'sequencia_ruim'
+    | 'vitoria_grande'
+    | 'contratacao'
+    | 'crise_financeira'
+    | 'disputa_posicao'
+    | 'destaque_base';
+  headlineHint: string;
+  contextNote: string;
+  eventId?: string;
+  round: number;
+}
+
+export interface PressCorrectionRecord {
+  id: string;
+  articleId: string;
+  outlet: NewsOutlet;
+  journalistName?: string;
+  season: number;
+  round: number;
+  originalClaim: string;
+  correctionNote: string;
+  verifiableEvidence: string;
+  resultingStatus: 'corrigida' | 'desmentida';
+  credibilityImpact: number;
+}
+
+export interface PressCharacterReactionRecord {
+  id: string;
+  dedupeKey: string;
+  season: number;
+  round: number;
+  characterType: 'player' | 'coach' | 'president' | 'director';
+  characterId: string;
+  characterName: string;
+  sourceArticleId?: string;
+  sourceStatementId?: string;
+  summary: string;
+  effectNote: string;
+}
+
+export interface PressInterviewQuestion {
+  id: string;
+  journalistId: string;
+  journalistName: string;
+  outlet: NewsOutlet;
+  topic: string;
+  question: string;
+  referencesPastStatement?: string;
+  suggestedAngles: string[];
+  answer?: string;
+}
+
+export interface PressInterviewSession {
+  id: string;
+  season: number;
+  round: number;
+  kind: PressInterviewKind;
+  title: string;
+  contextSummary: string;
+  status: 'aberta' | 'concluida';
+  questions: PressInterviewQuestion[];
+  publishedArticleId?: string;
+  publishedHeadline?: string;
+  repercussionSummary?: string;
+  appliedEffects?: string[];
+  blockedAuthorityNote?: string;
+  modelUsed?: string;
+  estimatedTokens?: number;
+}
+
+export interface PressAISystemState {
+  version: number;
+  outletRelations: Record<NewsOutlet, PressOutletRelationState>;
+  journalistMemories: Record<string, JournalistMemoryState>;
+  publicStatements: PressPublicStatementRecord[];
+  activeInterview: PressInterviewSession | null;
+  completedInterviews: PressInterviewSession[];
+  publicPressureIndex: number; // 0..100 editorial pressure thermometer
+  lastRepercussionSeason?: number;
+  lastRepercussionRound?: number;
+  articlesGeneratedThisRound?: {
+    season: number;
+    round: number;
+    count: number;
+  };
+  /** Etapa 5: persistent editorial repercussions, leads, corrections, character reactions & deduplication keys */
+  pendingRepercussions?: PressPendingRepercussion[];
+  editorialLeads?: PressEditorialLead[];
+  correctionHistory?: PressCorrectionRecord[];
+  characterReactions?: PressCharacterReactionRecord[];
+  processedRepercussionKeys?: string[];
+  lastEditorialCycleSeason?: number;
+  lastEditorialCycleRound?: number;
+}
+
 export interface GameState {
   season: number;
   currentRound: number;
@@ -2494,4 +3060,8 @@ export interface GameState {
   negotiations?: NegotiationSystemState;
   behaviorSystem?: ClubBehavioralSystemState;
   autonomousMarket?: AutonomousMarketState;
+  clubPresident?: ClubPresidentState;
+  playerAIDialogues?: Record<string, PlayerAIConversationState>;
+  staffAI?: StaffAISystemState;
+  pressAI?: PressAISystemState;
 }

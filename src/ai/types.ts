@@ -31,6 +31,13 @@ export type AICharacterRole =
 
 export type AITaskKind =
   | 'character_dialogue'
+  | 'president_dialogue'
+  | 'player_dialogue'
+  | 'staff_dialogue'
+  | 'staff_meeting'
+  | 'press_article'
+  | 'press_interview_start'
+  | 'press_interview_publish'
   | 'tactical_analysis'
   | 'press_interpretation'
   | 'market_advisory'
@@ -39,6 +46,13 @@ export type AITaskKind =
 
 export type AISchemaKey =
   | 'character_dialogue'
+  | 'president_dialogue'
+  | 'player_dialogue'
+  | 'staff_dialogue'
+  | 'staff_meeting'
+  | 'press_article'
+  | 'press_interview_start'
+  | 'press_interview_publish'
   | 'tactical_analysis'
   | 'press_interpretation'
   | 'market_advisory'
@@ -200,9 +214,18 @@ export type AllowedAIAdvisoryActionType =
   | 'suggest_dialogue_followup'
   | 'propose_contextual_memory'
   | 'propose_tactical_adjustment'
+  | 'propose_training_adjustment'
   | 'flag_scouting_target'
   | 'suggest_contract_discussion'
-  | 'suggest_press_angle';
+  | 'suggest_press_angle'
+  | 'adjust_press_relationship'
+  | 'propose_press_repercussion'
+  | 'flag_press_followup'
+  | 'register_editorial_correction'
+  | 'adjust_coach_relationship'
+  | 'adjust_staff_trust'
+  | 'register_behavioral_promise'
+  | 'adjust_peer_relation';
 
 export interface AIActionProposal {
   id?: string;

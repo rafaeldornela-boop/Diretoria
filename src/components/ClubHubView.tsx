@@ -13,6 +13,7 @@ import {
   FastForward,
   GraduationCap,
   Home,
+  Landmark,
   MessageSquare,
   Newspaper,
   Plane,
@@ -56,6 +57,7 @@ interface ClubHubViewProps {
   opponentClub: Club | null;
   lastMatch: Fixture | null;
   onNavigate: (tab: WorkspaceTab) => void;
+  onOpenPresidentOffice?: () => void;
   onMarkNewsRead: (articleId: string) => void;
   onPlayMatch: () => void;
   onOpenMatchReport: (fixtureId?: string) => void;
@@ -64,11 +66,13 @@ interface ClubHubViewProps {
 }
 
 interface SectorLink {
+  key?: string;
   id: WorkspaceTab;
   title: string;
   meta: string;
   alertText?: string;
   icon: React.ComponentType<{ className?: string }>;
+  onClick?: () => void;
 }
 
 const NEWS_CATEGORY_LABELS: Record<NewsArticle['category'], string> = {
@@ -94,6 +98,7 @@ export const ClubHubView: React.FC<ClubHubViewProps> = ({
   opponentClub,
   lastMatch,
   onNavigate,
+  onOpenPresidentOffice,
   onMarkNewsRead,
   onPlayMatch,
   onOpenMatchReport,
@@ -194,6 +199,16 @@ export const ClubHubView: React.FC<ClubHubViewProps> = ({
     {
       title: 'Presidência & Clube',
       items: [
+        {
+          key: 'president_office',
+          id: 'conversations',
+          title: 'Reunião com o Presidente',
+          meta: state.clubPresident
+            ? `${state.clubPresident.identity.name} · ${state.clubPresident.personality.archetypeLabel}`
+            : 'Sala da Presidência',
+          icon: Landmark,
+          onClick: onOpenPresidentOffice,
+        },
         {
           id: 'hometown',
           title: 'Cidade & Dono',
@@ -559,6 +574,29 @@ export const ClubHubView: React.FC<ClubHubViewProps> = ({
               </button>
             </div>
 
+            {(() => {
+              const pendingRep = (state.pressAI?.pendingRepercussions || []).find(
+                (p) => p.status === 'pendente',
+              );
+              const latestReaction = state.pressAI?.characterReactions?.[0];
+              if (!pendingRep && !latestReaction) return null;
+              return (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('news')}
+                  className="w-full text-left px-3.5 py-2 rounded-lg bg-[#F8FAF9] hover:bg-[#EDF2EF] border border-[#E2E8E5] text-xs text-slate-700 flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                >
+                  <span className="truncate">
+                    <strong className={pendingRep ? 'text-amber-800' : 'text-[#0F764A]'}>
+                      {pendingRep ? 'Cobrança na imprensa:' : 'Nos bastidores:'}
+                    </strong>{' '}
+                    {pendingRep ? pendingRep.headline : latestReaction!.summary}
+                  </span>
+                  <ArrowRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                </button>
+              );
+            })()}
+
             {leadNews ? (
               <div className="space-y-3.5">
                 <button
@@ -575,6 +613,12 @@ export const ClubHubView: React.FC<ClubHubViewProps> = ({
                     </span>
                     <span aria-hidden="true">·</span>
                     <span>{leadNews.outlet}</span>
+                    {leadNews.journalistName && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-slate-600">{leadNews.journalistName}</span>
+                      </>
+                    )}
                     <span aria-hidden="true">·</span>
                     <span className="font-mono tabular-nums">{leadNews.dayLabel}</span>
                     {!leadNews.read && (
@@ -741,9 +785,9 @@ export const ClubHubView: React.FC<ClubHubViewProps> = ({
                   const Icon = item.icon;
                   return (
                     <button
-                      key={item.id}
+                      key={item.key || item.id}
                       type="button"
-                      onClick={() => onNavigate(item.id)}
+                      onClick={() => (item.onClick ? item.onClick() : onNavigate(item.id))}
                       className="w-full min-h-[50px] py-2.5 px-2 text-left flex items-center justify-between gap-3 hover:bg-[#F8FAF9] rounded-lg transition-colors cursor-pointer group"
                     >
                       <div className="flex items-center gap-3 min-w-0">

@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ClipboardList,
   Handshake,
+  Landmark,
   MessageSquare,
   Search,
   Send,
@@ -12,6 +13,7 @@ import {
   Users,
 } from 'lucide-react';
 import {
+  ClubPresidentState,
   ConversationCategory,
   ConversationTone,
   DialogueSituationKind,
@@ -25,8 +27,16 @@ import {
   hasTalkedThisRound,
 } from '../engine/presidentConversationEngine';
 import { getPlayerBehavioralOverview } from '../engine/playerBehaviorEngine';
+import { CLUB_PRESIDENT_CONTACT_ID } from '../ai/presidentAI';
+import { TECHNICAL_MEETING_CONTACT_ID } from '../ai/staffAI';
 import { formatMoney } from '../utils/format';
 import { CharacterPortrait } from './CharacterPortrait';
+import { PresidentOfficePanel } from './PresidentOfficePanel';
+import { PlayerConversationPanel } from './PlayerConversationPanel';
+import { StaffConversationPanel } from './StaffConversationPanel';
+import { TechnicalMeetingPanel } from './TechnicalMeetingPanel';
+
+type ConversationsViewTab = ConversationCategory | 'meeting';
 
 export interface ConversationTarget {
   category: ConversationCategory;
@@ -51,6 +61,9 @@ interface ConversationsViewProps {
     relatedPlayerId?: string;
   }) => void;
   onAdvanceChainedDialogue: (entityId: string, choiceId: string) => void;
+  onUpdateClubPresident: (nextPresident: ClubPresidentState) => void;
+  onApplyPlayerAIDialogueState?: (nextState: GameState) => void;
+  onApplyStaffAIState?: (nextState: GameState) => void;
   onInspectPlayer: (player: Player) => void;
   onOpenStaffMarket: () => void;
 }
@@ -70,13 +83,21 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
   onTalk,
   onStartChainedDialogue,
   onAdvanceChainedDialogue,
+  onUpdateClubPresident,
+  onApplyPlayerAIDialogueState,
+  onApplyStaffAIState,
   onInspectPlayer,
   onOpenStaffMarket,
 }) => {
-  const [category, setCategory] = useState<ConversationCategory>(
-    initialTarget?.category || 'players',
+  const applyStaffNextState = onApplyStaffAIState ?? onApplyPlayerAIDialogueState;
+  const [category, setCategory] = useState<ConversationsViewTab>(
+    initialTarget?.contactId === TECHNICAL_MEETING_CONTACT_ID
+      ? 'meeting'
+      : initialTarget?.category || 'players',
   );
   const [playerScope, setPlayerScope] = useState<'senior' | 'youth'>('senior');
+  const [playerChatMode, setPlayerChatMode] = useState<'ai' | 'situational'>('ai');
+  const [staffChatMode, setStaffChatMode] = useState<'ai' | 'executive'>('ai');
   const [selectedContactId, setSelectedContactId] = useState<string>(
     initialTarget?.contactId || squad[0]?.id || COACH_CONTACT_ID,
   );
@@ -141,6 +162,10 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
   useEffect(() => {
     if (initialTarget && initialTarget !== lastAppliedTargetRef.current) {
       lastAppliedTargetRef.current = initialTarget;
+      if (initialTarget.contactId === TECHNICAL_MEETING_CONTACT_ID) {
+        setCategory('meeting');
+        return;
+      }
       setCategory(initialTarget.category);
       setSelectedContactId(initialTarget.contactId);
       if (initialTarget.category === 'players') {
@@ -154,9 +179,14 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
     }
   }, [initialTarget, state.players]);
 
-  const handleCategoryChange = (nextCat: ConversationCategory) => {
+  const handleCategoryChange = (nextCat: ConversationsViewTab) => {
     setCategory(nextCat);
-    if (nextCat === 'coach') {
+    if (nextCat === 'meeting') {
+      return;
+    }
+    if (nextCat === 'president') {
+      setSelectedContactId(CLUB_PRESIDENT_CONTACT_ID);
+    } else if (nextCat === 'coach') {
       setSelectedContactId(COACH_CONTACT_ID);
     } else if (nextCat === 'staff') {
       setSelectedContactId(owner.staff[0]?.id || 'staff_director');
@@ -166,6 +196,17 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
       const list = playerScope === 'youth' ? sortedYouthSquad : sortedSeniorSquad;
       setSelectedContactId(list[0]?.id || sortedSeniorSquad[0]?.id || '');
     }
+  };
+
+  const handleOpenStaffFromMeeting = (staffId: string) => {
+    if (staffId === COACH_CONTACT_ID) {
+      setCategory('coach');
+      setSelectedContactId(COACH_CONTACT_ID);
+    } else {
+      setCategory('staff');
+      setSelectedContactId(staffId);
+    }
+    setStaffChatMode('ai');
   };
 
   const currentPlayerPool = playerScope === 'youth' ? sortedYouthSquad : sortedSeniorSquad;
@@ -181,6 +222,8 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
   }, [currentPlayerPool, searchQuery]);
 
   const activeContactId = useMemo(() => {
+    if (category === 'meeting') return TECHNICAL_MEETING_CONTACT_ID;
+    if (category === 'president') return CLUB_PRESIDENT_CONTACT_ID;
     if (category === 'coach') return COACH_CONTACT_ID;
     if (category === 'staff') {
       return owner.staff.some((e) => e.id === selectedContactId)
@@ -216,11 +259,21 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
       : null;
 
   const activeTrust =
-    category === 'agents'
-      ? state.negotiations?.agentRelations?.[activeContactId]?.score ?? 55
-      : getContactTrust(state, category, activeContactId);
-  const talkedThisRound = hasTalkedThisRound(state, activeContactId);
-  const thread = state.conversations?.[activeContactId];
+    category === 'meeting'
+      ? 75
+      : category === 'president'
+        ? state.clubPresident?.relationship.trustLevel ?? 65
+        : category === 'agents'
+          ? state.negotiations?.agentRelations?.[activeContactId]?.score ?? 55
+          : getContactTrust(state, category, activeContactId);
+  const talkedThisRound =
+    category === 'president' || category === 'meeting'
+      ? false
+      : hasTalkedThisRound(state, activeContactId);
+  const thread =
+    category === 'president' || category === 'meeting'
+      ? undefined
+      : state.conversations?.[activeContactId];
   const messageCount = (thread?.messages.length ?? 0) + (activeChainedDialogue?.messages.length ?? 0);
 
   useEffect(() => {
@@ -230,7 +283,7 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
   }, [activeContactId, messageCount]);
 
   const topics = useMemo(() => {
-    if (category === 'agents') return [];
+    if (category === 'president' || category === 'agents' || category === 'meeting') return [];
     if (category === 'players' && activePlayer?.squadLevel === 'youth') return [];
     return getTopicsForContact(state, category, activeContactId);
   }, [state, category, activeContactId, activePlayer?.squadLevel]);
@@ -261,6 +314,7 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
     if (p?.squadLevel === 'youth') setPlayerScope('youth');
     else setPlayerScope('senior');
     setSelectedContactId(sit.entityId);
+    setPlayerChatMode('situational');
     onStartChainedDialogue({
       targetType: 'player',
       entityId: sit.entityId,
@@ -300,6 +354,18 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
 
         {/* Category Tabs */}
         <div className="flex flex-wrap sm:flex-nowrap items-center gap-1 p-1 bg-white border border-[#E2E8E5] rounded-lg">
+          <button
+            type="button"
+            onClick={() => handleCategoryChange('president')}
+            className={`px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+              category === 'president'
+                ? 'bg-[#0F764A] text-white'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Landmark className="w-3.5 h-3.5" />
+            Presidência
+          </button>
           <button
             type="button"
             onClick={() => handleCategoryChange('players')}
@@ -356,13 +422,25 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
             }`}
           >
             <Briefcase className="w-3.5 h-3.5" />
-            Funcionários
+            Comissão
+          </button>
+          <button
+            type="button"
+            onClick={() => handleCategoryChange('meeting')}
+            className={`px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+              category === 'meeting'
+                ? 'bg-[#0F764A] text-white'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <ClipboardList className="w-3.5 h-3.5" />
+            Reunião Técnica
           </button>
         </div>
       </div>
 
       {/* Proactive Pending Situations / Agent Outreaches Banner */}
-      {totalPendingCount > 0 && (
+      {category !== 'president' && category !== 'meeting' && totalPendingCount > 0 && (
         <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-4 space-y-2.5">
           <div className="flex items-center gap-2 text-xs font-bold text-amber-900">
             <AlertCircle className="w-4 h-4 text-amber-700 shrink-0" />
@@ -401,7 +479,19 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
         </div>
       )}
 
-      {/* Main Split Workspace */}
+      {category === 'president' ? (
+        <PresidentOfficePanel
+          state={state}
+          onUpdateClubPresident={onUpdateClubPresident}
+        />
+      ) : category === 'meeting' && applyStaffNextState ? (
+        <TechnicalMeetingPanel
+          state={state}
+          onApplyNextState={applyStaffNextState}
+          onOpenStaffChat={handleOpenStaffFromMeeting}
+        />
+      ) : (
+      /* Main Split Workspace */
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Left Directory */}
         <aside className="lg:col-span-4 bg-white border border-[#E2E8E5] rounded-xl overflow-hidden">
@@ -743,8 +833,125 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
             </div>
           </div>
 
-          {/* Interactive Chained Dialogue Section (Players & Agents) */}
-          {(category === 'players' || category === 'agents') && activeContactId && (
+          {/* Player Mode Switch: Free Contextual Conversation vs Situational/Executive */}
+          {category === 'players' && activePlayer && onApplyPlayerAIDialogueState && (
+            <div className="px-5 py-2.5 bg-white border-b border-[#E2E8E5] flex flex-wrap items-center justify-between gap-2">
+              <div role="tablist" aria-label="Modo de conversa com o jogador" className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={playerChatMode === 'ai'}
+                  onClick={() => setPlayerChatMode('ai')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                    playerChatMode === 'ai'
+                      ? 'bg-[#0F764A] text-white'
+                      : 'bg-[#F4F7F5] text-slate-700 hover:bg-[#E2E8E5]'
+                  }`}
+                >
+                  Conversa Individual
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={playerChatMode === 'situational'}
+                  onClick={() => setPlayerChatMode('situational')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors flex items-center gap-1.5 ${
+                    playerChatMode === 'situational'
+                      ? 'bg-[#0F764A] text-white'
+                      : 'bg-[#F4F7F5] text-slate-700 hover:bg-[#E2E8E5]'
+                  }`}
+                >
+                  Situações &amp; Ações Executivas
+                  {(Boolean(activeBehavioralOverview?.pendingSituation) ||
+                    activeChainedDialogue?.status === 'ativa') && (
+                    <span className="px-1.5 py-0.2 rounded-full bg-amber-500 text-white text-[10px] font-bold">
+                      !
+                    </span>
+                  )}
+                </button>
+              </div>
+              <span className="text-[11px] text-slate-500">
+                {playerChatMode === 'ai'
+                  ? 'Diálogo contextual com memória individual do atleta'
+                  : 'Pautas estruturadas, eventos pendentes e decisões contratuais'}
+              </span>
+            </div>
+          )}
+
+          {/* Staff & Coach Mode Switch: Contextual AI vs Executive Pautas */}
+          {(category === 'coach' || category === 'staff') && applyStaffNextState && (
+            <div className="px-5 py-2.5 bg-white border-b border-[#E2E8E5] flex flex-wrap items-center justify-between gap-2">
+              <div role="tablist" aria-label="Modo de conversa com a comissão técnica" className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={staffChatMode === 'ai'}
+                  onClick={() => setStaffChatMode('ai')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                    staffChatMode === 'ai'
+                      ? 'bg-[#0F764A] text-white'
+                      : 'bg-[#F4F7F5] text-slate-700 hover:bg-[#E2E8E5]'
+                  }`}
+                >
+                  Conversa Técnica
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={staffChatMode === 'executive'}
+                  onClick={() => setStaffChatMode('executive')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                    staffChatMode === 'executive'
+                      ? 'bg-[#0F764A] text-white'
+                      : 'bg-[#F4F7F5] text-slate-700 hover:bg-[#E2E8E5]'
+                  }`}
+                >
+                  Pautas da Presidência
+                </button>
+              </div>
+              <span className="text-[11px] text-slate-500">
+                {staffChatMode === 'ai'
+                  ? 'Análise contextual por especialidade, memória e recomendações consultivas'
+                  : 'Ações executivas semanais e investimentos diretos'}
+              </span>
+            </div>
+          )}
+
+          {/* Contextual AI Staff & Coach Conversation */}
+          {(category === 'coach' || category === 'staff') &&
+            applyStaffNextState &&
+            staffChatMode === 'ai' && (
+              <StaffConversationPanel
+                state={state}
+                staffId={activeContactId}
+                club={club}
+                onApplyNextState={applyStaffNextState}
+                onOpenTechnicalMeeting={() => setCategory('meeting')}
+                compactHeader
+              />
+            )}
+
+          {/* Contextual AI Player Conversation */}
+          {category === 'players' &&
+            activePlayer &&
+            onApplyPlayerAIDialogueState &&
+            playerChatMode === 'ai' && (
+              <div className="p-4 sm:p-5 bg-[#F8FAF9]">
+                <PlayerConversationPanel
+                  state={state}
+                  player={activePlayer}
+                  club={club}
+                  onApplyNextState={onApplyPlayerAIDialogueState}
+                  compactHeader
+                />
+              </div>
+            )}
+
+          {/* Interactive Chained Dialogue Section (Players in situational mode & Agents) */}
+          {(category === 'agents' ||
+            (category === 'players' &&
+              (!onApplyPlayerAIDialogueState || playerChatMode === 'situational'))) &&
+            activeContactId && (
             <div className="p-5 bg-[#F8FAF9] border-b border-[#E2E8E5] space-y-4">
               {activeChainedDialogue ? (
                 <>
@@ -894,7 +1101,10 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
           )}
 
           {/* Legacy Presidential History & Executive Pautas (Coach, Staff, and Senior Player executive actions) */}
-          {category !== 'agents' && !(category === 'players' && activePlayer?.squadLevel === 'youth') && (
+          {category !== 'agents' &&
+            !(category === 'players' && activePlayer?.squadLevel === 'youth') &&
+            !(category === 'players' && onApplyPlayerAIDialogueState && playerChatMode === 'ai') &&
+            !((category === 'coach' || category === 'staff') && applyStaffNextState && staffChatMode === 'ai') && (
             <>
               {(category === 'coach' || category === 'staff' || (thread && thread.messages.length > 0)) && (
                 <div
@@ -983,7 +1193,11 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
                           key={topic.id}
                           type="button"
                           disabled={disabled}
-                          onClick={() => onTalk(category, activeContactId, topic.id)}
+                          onClick={() => {
+                            if (category !== 'meeting') {
+                              onTalk(category, activeContactId, topic.id);
+                            }
+                          }}
                           className={`text-left p-3.5 rounded-xl border transition-colors flex flex-col justify-between gap-2 ${
                             disabled
                               ? 'bg-[#F8FAF9] border-[#E2E8E5] opacity-55 cursor-not-allowed'
@@ -1021,6 +1235,7 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
           )}
         </section>
       </div>
+      )}
     </div>
   );
 };

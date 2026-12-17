@@ -32,6 +32,7 @@ import {
   generateRoundNewsArticles,
   prependNewsArticles,
 } from './newsEngine';
+import { advancePressRepercussionsRound } from './pressRepercussionEngine';
 import {
   advanceScoutingMissionsRound,
   buildScoutReport,
@@ -90,6 +91,10 @@ import {
   advanceAutonomousMarketSeason,
   initializeAutonomousMarketState,
 } from './autonomousMarketEngine';
+import { migrateClubPresidentState } from '../ai/presidentAI';
+import { migratePlayerAIDialoguesState } from '../ai/playerAI';
+import { migrateStaffAIState } from '../ai/staffAI';
+import { migratePressAIState } from '../ai/pressAI';
 import { formatMoney } from '../utils/format';
 
 export const TOTAL_SEASON_ROUNDS = 32;
@@ -550,8 +555,16 @@ export function createNewGameState(
   baseState.proposals = generateRoundProposals(baseState);
   baseState.conversations = createInitialConversations(baseState);
   baseState.newsFeed = createInitialNewsFeed(baseState);
-  return initializeAutonomousMarketState(
-    initializeBehavioralSystem(initializeFootballEcosystem(baseState)),
+  return migratePressAIState(
+    migrateStaffAIState(
+      migratePlayerAIDialoguesState(
+        migrateClubPresidentState(
+          initializeAutonomousMarketState(
+            initializeBehavioralSystem(initializeFootballEcosystem(baseState)),
+          ),
+        ),
+      ),
+    ),
   );
 }
 
@@ -1270,7 +1283,13 @@ export function advanceRoundAndSimulateOthers(
   const roundNews = generateRoundNewsArticles(afterMarket, working.currentRound);
   afterMarket.newsFeed = prependNewsArticles(afterMarket.newsFeed, roundNews);
 
-  return afterMarket;
+  // Etapa 5: Deterministic, offline press repercussion & contextual editorial cycle (zero Gemini calls)
+  const afterPress = advancePressRepercussionsRound(
+    migratePressAIState(afterMarket),
+    working.currentRound,
+  );
+
+  return afterPress;
 }
 
 export function sortLeagueStandings(
@@ -1654,7 +1673,15 @@ export function startNextSeason(state: GameState): GameState {
     userPromoted,
   });
   const afterBehaviorSeason = advanceBehavioralSeason(afterNegs, state.season, nextSeasonNum);
-  return advanceAutonomousMarketSeason(afterBehaviorSeason, state.season, nextSeasonNum);
+  return migratePressAIState(
+    migrateStaffAIState(
+      migratePlayerAIDialoguesState(
+        migrateClubPresidentState(
+          advanceAutonomousMarketSeason(afterBehaviorSeason, state.season, nextSeasonNum),
+        ),
+      ),
+    ),
+  );
 }
 
 export function evaluateTransferOffer(
