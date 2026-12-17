@@ -21,6 +21,7 @@ import {
 } from './financialGovernanceEngine';
 import { getClubYouthPlayers } from './youthAcademyEngine';
 import { getUpcomingHubAgenda } from '../utils/calendarHelper';
+import { COACH_CONTACT_ID } from './presidentConversationEngine';
 import { formatMoney } from '../utils/format';
 
 export type CabinetPriority = 'urgente' | 'importante' | 'informativo';
@@ -47,7 +48,7 @@ export interface CEOCabinetExecutiveSnapshot {
   };
   squad: {
     seniorCount: number;
-    injuredCount: number;
+    lowFitnessCount: number;
     avgMorale: number;
     summary: string;
   };
@@ -87,6 +88,8 @@ export interface CEOPendingDecisionItem {
   supportsAdjustments: boolean;
   proposalId?: string;
   projectId?: string;
+  incomingOfferId?: string;
+  loanPlayerId?: string;
   targetTab: WorkspaceTab;
   actionLabel: string;
 }
@@ -129,6 +132,8 @@ export interface CEOCabinetData {
   delegatedAutonomySummary: string[];
   recentCEODecisionsCount: number;
   leadNews: NewsArticle | null;
+  secondaryNews: NewsArticle[];
+  backstageAlert: { isPending: boolean; label: string; summary: string } | null;
 }
 
 const PRIORITY_WEIGHT: Record<CabinetPriority, number> = {
@@ -196,7 +201,7 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
   const seniorSquad = Object.values(prepared.players).filter(
     (p) => p.clubId === club.id && p.squadLevel !== 'youth',
   );
-  const injuredCount = seniorSquad.filter((p) => p.fitness < 65).length;
+  const lowFitnessCount = seniorSquad.filter((p) => p.fitness < 65).length;
   const avgMorale =
     seniorSquad.length > 0
       ? Math.round(seniorSquad.reduce((s, p) => s + p.morale, 0) / seniorSquad.length)
@@ -246,11 +251,11 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
     },
     squad: {
       seniorCount: seniorSquad.length,
-      injuredCount,
+      lowFitnessCount,
       avgMorale,
       summary:
-        injuredCount >= 3
-          ? `${injuredCount} baixas médicas exigem atenção ao desgaste.`
+        lowFitnessCount >= 3
+          ? `${lowFitnessCount} atletas com desgaste físico elevado exigem rotação.`
           : avgMorale < 62
             ? 'Moral do grupo abaixo do ideal; exige diálogo do comando.'
             : 'Elenco equilibrado e disponível.',
@@ -359,41 +364,190 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
     });
   }
 
-  // B4. Incoming market offers (only if CEO authority is required or high value)
+  // B4. Market decisions that genuinely require CEO authority (all pending/counter offers, open negotiations, loan buy options, pitches)
+  const directorName = getCanonicalSportingDirector(prepared).name;
+  const salePolicy = gov.policies.player_sale;
+  const signingPolicy = gov.policies.player_signing;
+
   const incomingOffers = (prepared.autonomousMarket?.incomingOffers || []).filter(
-    (o) => o.status === 'pendente',
+    (o) => o.status === 'pendente' || o.status === 'contraproposta',
   );
-  if (incomingOffers.length > 0) {
-    const topOffer = incomingOffers[0];
-    const offerFee = topOffer.upfrontFee + topOffer.installmentsTotal;
-    const salePolicy = gov.policies.player_sale;
+  for (const offer of incomingOffers) {
+    const offerFee = offer.upfrontFee + offer.installmentsTotal;
     const requiresCEO =
       salePolicy.mode === 'ceo_direct' ||
       salePolicy.mode === 'approval_required' ||
       (salePolicy.limits.maxFinancialValue !== undefined &&
         offerFee > salePolicy.limits.maxFinancialValue);
-    if (requiresCEO) {
-      pushDecision({
-        id: `offer_${topOffer.id}`,
-        dedupeKey: `incoming_offer:${topOffer.id}`,
-        kind: 'market_action',
-        priority: 'urgente',
-        requesterName: getCanonicalSportingDirector(prepared).name,
-        requesterRole: 'Diretor de Futebol',
-        title: `Proposta de saída: ${topOffer.playerName} (${formatMoney(offerFee)})`,
-        justification: `${topOffer.buyingClubName} formalizou oferta oficial pelo atleta.`,
-        financialImpact: -offerFee, // negative = cash inflow
-        expectedConsequences: 'Impacta receita imediata e composição do elenco principal.',
-        recommendation:
-          offerFee >= 2_000_000
-            ? 'Diretoria sugere avaliar impacto esportivo antes de liberar.'
-            : 'Operação dentro do valor de mercado observado.',
-        supportsDirectResolve: false,
-        supportsAdjustments: true,
-        targetTab: 'transfers',
-        actionLabel: 'Decidir no Mercado',
-      });
-    }
+    if (!requiresCEO) continue;
+
+    pushDecision({
+      id: `offer_${offer.id}`,
+      dedupeKey: `market_player:${offer.playerId}:offer_${offer.id}`,
+      kind: 'market_action',
+      priority: 'urgente',
+      requesterName: directorName,
+      requesterRole: 'Diretor de Futebol',
+      title:
+        offer.status === 'contraproposta'
+          ? `Contraproposta de saída: ${offer.playerName} (${formatMoney(offerFee)})`
+          : `Proposta de saída: ${offer.playerName} (${formatMoney(offerFee)})`,
+      justification: `${offer.buyingClubName} aguarda resposta oficial (${offer.kind === 'emprestimo' ? 'empréstimo' : 'venda'}).`,
+      financialImpact: -offerFee, // negative = cash inflow
+      expectedConsequences: 'Impacta receita imediata e composição do elenco principal.',
+      recommendation:
+        offerFee >= 2_000_000
+          ? 'Diretoria sugere avaliar impacto esportivo antes de liberar.'
+          : 'Operação dentro do valor de mercado observado.',
+      supportsDirectResolve: true,
+      supportsAdjustments: true,
+      incomingOfferId: offer.id,
+      targetTab: 'transfers',
+      actionLabel: 'Decidir no Mercado',
+    });
+  }
+
+  // B4b. Active negotiation sessions awaiting club decision / counter-offer that exceed delegated policy
+  const openSessions = Object.values(prepared.negotiations?.sessions || {}).filter(
+    (s) => s.stage === 'clube' || s.stage === 'pessoal',
+  );
+  for (const session of openSessions) {
+    const targetPlayer = prepared.players[session.playerId];
+    if (!targetPlayer) continue;
+    const estFee =
+      session.clubCounterOffer?.upfrontFee ??
+      session.lastClubOffer?.upfrontFee ??
+      targetPlayer.marketValue;
+    const estWage =
+      session.personalCounterOffer?.weeklyWage ??
+      session.lastPersonalOffer?.weeklyWage ??
+      targetPlayer.wage;
+    const estYears =
+      session.personalCounterOffer?.contractYears ??
+      session.lastPersonalOffer?.contractYears ??
+      3;
+
+    const requiresCEO =
+      signingPolicy.mode === 'ceo_direct' ||
+      signingPolicy.mode === 'approval_required' ||
+      (signingPolicy.limits.maxFinancialValue !== undefined &&
+        estFee > signingPolicy.limits.maxFinancialValue) ||
+      (signingPolicy.limits.maxWeeklyWage !== undefined &&
+        estWage > signingPolicy.limits.maxWeeklyWage) ||
+      (signingPolicy.limits.maxContractYears !== undefined &&
+        estYears > signingPolicy.limits.maxContractYears);
+
+    if (!requiresCEO) continue;
+
+    const hasCounter =
+      (session.stage === 'clube' && Boolean(session.clubCounterOffer)) ||
+      (session.stage === 'pessoal' && Boolean(session.personalCounterOffer));
+
+    pushDecision({
+      id: `neg_${session.id}`,
+      dedupeKey: `negotiation_player:${session.playerId}`,
+      kind: 'market_action',
+      priority: hasCounter || session.stage === 'pessoal' ? 'urgente' : 'importante',
+      requesterName: directorName,
+      requesterRole: 'Diretor de Futebol',
+      title: `Negociação em curso: ${targetPlayer.name} (${formatMoney(estFee)})`,
+      justification:
+        session.stage === 'pessoal'
+          ? 'Acordo entre clubes concluído; termos salariais/contratuais aguardam definição.'
+          : hasCounter
+            ? 'Contraproposta recebida aguardando resposta executiva.'
+            : 'Tratativa de contratação acima da alçada delegada.',
+      financialImpact: estFee,
+      expectedConsequences: `Impacto salarial estimado de ${formatMoney(estWage)}/sem por ${estYears} ano(s).`,
+      recommendation:
+        club.balance - estFee < (gov.financialPolicy?.minCashReserve ?? 0)
+          ? 'CFO alerta que a operação pressiona a reserva mínima de caixa.'
+          : 'Diretor de Futebol aguarda aval para avançar os termos.',
+      supportsDirectResolve: false,
+      supportsAdjustments: true,
+      targetTab: 'transfers',
+      actionLabel: 'Continuar no Mercado',
+    });
+  }
+
+  // B4c. Loan buy options pending CEO authorization
+  const pendingBuyOptions = seniorSquad.filter(
+    (p) =>
+      p.activeLoan &&
+      p.activeLoan.status === 'ativo' &&
+      p.activeLoan.loanClubId === club.id &&
+      p.activeLoan.type === 'opcao_compra' &&
+      p.activeLoan.optionDecision === 'pendente',
+  );
+  for (const loanedPlayer of pendingBuyOptions) {
+    const loan = loanedPlayer.activeLoan!;
+    const fee = loan.buyFee ?? 0;
+    const requiresCEO =
+      signingPolicy.mode === 'ceo_direct' ||
+      signingPolicy.mode === 'approval_required' ||
+      (signingPolicy.limits.maxFinancialValue !== undefined &&
+        fee > signingPolicy.limits.maxFinancialValue);
+    if (!requiresCEO) continue;
+
+    const isNear =
+      loan.optionDeadlineSeason === prepared.season &&
+      Boolean(loan.optionDeadlineRound && loan.optionDeadlineRound - prepared.currentRound <= 6);
+
+    pushDecision({
+      id: `loan_opt_${loanedPlayer.id}`,
+      dedupeKey: `loan_option:${loanedPlayer.id}`,
+      kind: 'market_action',
+      priority: isNear ? 'urgente' : 'importante',
+      requesterName: directorName,
+      requesterRole: 'Diretor de Futebol',
+      title: `Opção de compra: ${loanedPlayer.name} (${formatMoney(fee)})`,
+      justification: `Empréstimo com cláusula de compra definitiva ativa (${loan.optionDeadlineRound ? `prazo S${loan.optionDeadlineRound}` : `fim T${loan.endSeason}`}).`,
+      financialImpact: fee,
+      expectedConsequences: 'Exercer a opção integra o atleta em definitivo; recusar libera ao fim do empréstimo.',
+      recommendation:
+        club.balance < fee
+          ? 'Saldo insuficiente para exercer a cláusula neste momento.'
+          : 'Avaliar custo-benefício esportivo antes do encerramento do prazo.',
+      supportsDirectResolve: true,
+      supportsAdjustments: false,
+      loanPlayerId: loanedPlayer.id,
+      targetTab: 'transfers',
+      actionLabel: 'Decidir no Mercado',
+    });
+  }
+
+  // B4d. Proactive agent market pitches when CEO approval is required and not already in open negotiation
+  const pendingPitches = (prepared.autonomousMarket?.agentPitches || []).filter(
+    (p) => p.status === 'pendente',
+  );
+  for (const pitch of pendingPitches) {
+    if (seenKeys.has(`negotiation_player:${pitch.playerId}`)) continue;
+    const pitchedPlayer = prepared.players[pitch.playerId];
+    const estVal = pitchedPlayer?.marketValue ?? 0;
+    const requiresCEO =
+      signingPolicy.mode === 'ceo_direct' ||
+      signingPolicy.mode === 'approval_required' ||
+      (signingPolicy.limits.maxFinancialValue !== undefined &&
+        estVal > signingPolicy.limits.maxFinancialValue);
+    if (!requiresCEO) continue;
+
+    pushDecision({
+      id: `pitch_${pitch.id}`,
+      dedupeKey: `negotiation_player:${pitch.playerId}`,
+      kind: 'market_action',
+      priority: 'importante',
+      requesterName: pitch.agentName,
+      requesterRole: pitch.agencyName,
+      title: pitch.headline,
+      justification: 'Oferecimento de mercado acima da alçada delegada ao Diretor de Futebol.',
+      financialImpact: estVal,
+      expectedConsequences: 'Pode iniciar negociação formal no setor de contratações.',
+      recommendation: `${directorName} aguarda sinalização executiva para abrir tratativa.`,
+      supportsDirectResolve: false,
+      supportsAdjustments: false,
+      targetTab: 'transfers',
+      actionLabel: 'Ver no Mercado',
+    });
   }
 
   // B5. High-urgency dressing room / agent escalations only
@@ -428,7 +582,7 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
   const cfoMember = orgChart.find((m) => m.id === ORG_MEMBER_IDS.cfo);
   const youthDirMember = orgChart.find((m) => m.id === ORG_MEMBER_IDS.youthDirector);
 
-  const coachConv = prepared.staffAI?.conversations?.['coach'];
+  const coachConv = prepared.staffAI?.conversations?.[COACH_CONTACT_ID];
   const latestCoachMsg = coachConv?.recentTranscript?.slice().reverse().find((m) => m.sender === 'staff');
   const coachStance: CEOStaffReportItem['stance'] =
     latestCoachMsg?.stance ||
@@ -474,21 +628,21 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
         ? 'Autonomia esportiva ativa (escalação e tática)'
         : 'Comando tático compartilhado com diretoria',
       headline:
-        injuredCount > 0
-          ? `${rank}º lugar · ${injuredCount} baixa(s) no departamento médico`
+        lowFitnessCount > 0
+          ? `${rank}º lugar · ${lowFitnessCount} atleta(s) com desgaste físico`
           : `${rank}º lugar · Elenco com moral média ${avgMorale}/100`,
       reportSummary:
         latestCoachMsg?.text.slice(0, 180) ||
         `Esquema ${club.tactics.formation} (${club.tactics.mentality}). Grupo com ${seniorSquad.length} atletas disponíveis para a semana ${prepared.currentRound}.`,
       recommendation:
-        injuredCount >= 3
-          ? 'Ajustar carga física e avaliar rotação para preservar titulares.'
+        lowFitnessCount >= 3
+          ? 'Ajustar carga física e avaliar rotação para preservar condição de jogo.'
           : rank <= 4
             ? 'Manter base tática e foco na consistência competitiva.'
             : 'Reforçar competitividade nos setores com menor rendimento.',
-      priority: coachStance === 'ressalva' || injuredCount >= 3 ? 'importante' : 'informativo',
+      priority: coachStance === 'ressalva' || lowFitnessCount >= 3 ? 'importante' : 'informativo',
       conversationCategory: 'coach',
-      conversationContactId: 'coach',
+      conversationContactId: COACH_CONTACT_ID,
       targetTab: 'tactics',
     },
     {
@@ -590,7 +744,7 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
     agendaItems.push(item);
   };
 
-  // E1. Next match & calendar milestones
+  // E1. Next match, upcoming weeks & calendar milestones
   const upcoming = getUpcomingHubAgenda(prepared, 4);
   for (const wk of upcoming) {
     if (wk.status === 'current' && wk.userFixture && wk.opponent) {
@@ -603,7 +757,18 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
         detail: `${wk.userFixture.competitionName || leagueName}${wk.userFixture.isKnockout ? ' · Mata-mata' : ''}`,
         targetTab: 'calendar',
       });
-    } else if (wk.milestones.length > 0) {
+    } else if (wk.status === 'upcoming' && wk.userFixture && wk.opponent) {
+      pushAgenda({
+        id: `fx_upc_${wk.round}`,
+        dedupeKey: `fixture:${wk.userFixture.id}`,
+        priority: 'informativo',
+        tag: `Semana ${wk.round}`,
+        title: `${wk.isUserHome ? 'vs' : '@'} ${wk.opponent.name}`,
+        detail: `${wk.userFixture.competitionName || leagueName}${wk.userFixture.isKnockout ? ' · Mata-mata' : ''}`,
+        targetTab: 'calendar',
+      });
+    }
+    if (wk.milestones.length > 0) {
       pushAgenda({
         id: `mile_${wk.round}`,
         dedupeKey: `milestone:${wk.round}:${wk.milestones[0].title}`,
@@ -634,9 +799,16 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
     }
   }
 
-  // E3. Key players with expiring contracts (<= 1 year)
+  // E3. Key players with expiring contracts (<= 1 year), relative to club starters & average OVR
+  const starterSet = new Set(club.tactics?.starterIds || []);
+  const clubAvgOvr =
+    seniorSquad.length > 0
+      ? Math.round(seniorSquad.reduce((acc, p) => acc + p.overall, 0) / seniorSquad.length)
+      : 65;
   const expiringKeyPlayers = seniorSquad.filter(
-    (p) => p.contractYears <= 1 && p.overall >= 72,
+    (p) =>
+      p.contractYears <= 1 &&
+      (starterSet.has(p.id) || p.overall >= Math.max(60, clubAvgOvr)),
   );
   if (expiringKeyPlayers.length > 0) {
     pushAgenda({
@@ -682,6 +854,21 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
     }
   }
 
+  const latestReaction = prepared.pressAI?.characterReactions?.[0];
+  const backstageAlert = pendingPress
+    ? {
+        isPending: true,
+        label: 'Repercussão pendente',
+        summary: pendingPress.headline,
+      }
+    : latestReaction
+      ? {
+          isPending: false,
+          label: latestReaction.characterName,
+          summary: latestReaction.summary,
+        }
+      : null;
+
   const delegatedAutonomySummary: string[] = [
     `Treinador (${coach.name}): ${prepared.owner.delegateLineupToCoach ? 'escalação, tática e substituições delegadas' : 'comando tático compartilhado'}.`,
     `Diretor de Futebol (${director.name}): ${transferPolicy.mode === 'delegated_autonomous' ? `negociações até ${formatMoney(transferPolicy.limits.maxFinancialValue || 0)} dentro da política` : 'submete contratações ao aval do CEO'}.`,
@@ -700,5 +887,7 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
     delegatedAutonomySummary,
     recentCEODecisionsCount: gov.recentCEODecisions.length,
     leadNews: (prepared.newsFeed || [])[0] || null,
+    secondaryNews: (prepared.newsFeed || []).slice(1, 3),
+    backstageAlert,
   };
 }

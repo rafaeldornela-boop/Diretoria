@@ -4,6 +4,7 @@ import {
   FinancialPolicy,
   FinancialRecord,
   GameState,
+  GovernanceDecisionCategory,
   InstitutionalObjective,
   InstitutionalObjectiveCategory,
   InstitutionalObjectiveMetricKey,
@@ -1483,4 +1484,53 @@ export function removeInstitutionalObjective(state: GameState, objectiveId: stri
       objectives: (gov.objectives || []).filter((o) => o.id !== objectiveId),
     },
   };
+}
+
+export function requestGovernanceAdjustment(
+  state: GameState,
+  params: {
+    title: string;
+    category: GovernanceDecisionCategory;
+    note?: string;
+    projectId?: string;
+    requestedBy?: string;
+    financialImpact?: number;
+  },
+): GameState {
+  const prepared = ensureFinancialGovernanceFields(state);
+  const gov = prepared.governance!;
+  const note = params.note?.trim() || 'CEO solicitou revisão/ajuste antes da decisão final.';
+
+  let nextProjects = gov.projects || [];
+  if (params.projectId) {
+    nextProjects = nextProjects.map((project) => {
+      if (project.id !== params.projectId) return project;
+      if (
+        (project.status === 'aguardando_aprovacao' || project.status === 'aprovado') &&
+        project.chargedCost === 0
+      ) {
+        const previousNote = project.cfoViabilityNote ? `${project.cfoViabilityNote} | ` : '';
+        return {
+          ...project,
+          status: 'proposto',
+          cfoViabilityNote: `${previousNote}[Ajuste CEO]: ${note}`,
+        };
+      }
+      return project;
+    });
+  }
+
+  const withProjects: GameState = {
+    ...prepared,
+    governance: {
+      ...gov,
+      projects: nextProjects,
+    },
+  };
+
+  return recordDirectCEODecision(withProjects, {
+    category: params.category,
+    summary: `Ajuste solicitado para "${params.title}"${params.requestedBy ? ` (${params.requestedBy})` : ''}: ${note}`,
+    financialImpact: params.financialImpact,
+  });
 }

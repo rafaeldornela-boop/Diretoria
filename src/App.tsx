@@ -169,6 +169,7 @@ import {
   executeRoutineMaintenance,
   proposeStrategicProject,
   removeInstitutionalObjective,
+  requestGovernanceAdjustment,
   submitProjectForApproval,
   updateFinancialPolicy,
   upsertInstitutionalObjective,
@@ -677,10 +678,30 @@ export default function App() {
   };
 
   const handleResolveProposal = (proposalId: string, approve: boolean) => {
+    const current = latestGameStateRef.current;
+    const currentProposal = current.proposals.find((p) => p.id === proposalId);
+    const currentClub = current.clubs[current.userClubId];
+    if (
+      approve &&
+      currentProposal &&
+      currentProposal.status === 'pendente' &&
+      currentProposal.cost > 0 &&
+      currentClub &&
+      currentClub.balance < currentProposal.cost
+    ) {
+      setGameState((prev) => resolveExecutiveProposal(prev, proposalId, approve));
+      showToast(
+        `Saldo insuficiente para aprovar "${currentProposal.title}" (custo ${formatMoney(currentProposal.cost)}, caixa ${formatMoney(currentClub.balance)}). A proposta permanece pendente.`,
+      );
+      return;
+    }
+
     setGameState((prev) => {
       const proposal = prev.proposals.find((p) => p.id === proposalId);
       const next = resolveExecutiveProposal(prev, proposalId, approve);
       if (!proposal || next === prev) return next;
+      const stillPending = next.proposals.some((p) => p.id === proposalId && p.status === 'pendente');
+      if (stillPending) return next;
       return recordPresidentInstitutionalDecision(
         next,
         `Proposta executiva "${proposal.title}" (${proposal.senderRole}) ${
@@ -1808,8 +1829,27 @@ export default function App() {
             onResolveProposal={handleResolveProposal}
             onApproveProject={handleApproveStrategicProject}
             onCancelProject={handleCancelStrategicProject}
+            onRespondIncomingOffer={handleRespondIncomingOffer}
+            onExerciseLoanOption={handleExerciseLoanOption}
+            onDeclineLoanOption={handleDeclineLoanOption}
             onRequestAdjustment={(item) => {
-              showToast(`Ajuste solicitado para "${item.title}".`);
+              const categoryByKind = {
+                executive_proposal: 'institutional_recommendations',
+                strategic_project: 'infrastructure_investment',
+                financial_policy_exception: 'budget_definition',
+                market_action: 'player_signing',
+                dressing_room_escalation: 'lineup_and_tactics',
+              } as const;
+              setGameState((prev) =>
+                requestGovernanceAdjustment(prev, {
+                  title: item.title,
+                  category: categoryByKind[item.kind],
+                  projectId: item.projectId,
+                  requestedBy: item.requesterRole,
+                  financialImpact: item.financialImpact,
+                }),
+              );
+              showToast(`Ajuste registrado e encaminhado para "${item.title}".`);
               setActiveTab(item.targetTab);
             }}
             onMarkNewsRead={handleMarkNewsRead}

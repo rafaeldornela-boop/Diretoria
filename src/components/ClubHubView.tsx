@@ -65,6 +65,9 @@ interface ClubHubViewProps {
   onResolveProposal?: (proposalId: string, approve: boolean) => void;
   onApproveProject?: (projectId: string) => void;
   onCancelProject?: (projectId: string) => void;
+  onRespondIncomingOffer?: (offerId: string, action: 'accept' | 'reject') => void;
+  onExerciseLoanOption?: (playerId: string) => void;
+  onDeclineLoanOption?: (playerId: string) => void;
   onRequestAdjustment?: (item: CEOPendingDecisionItem) => void;
   onMarkNewsRead: (articleId: string) => void;
   onPlayMatch: () => void;
@@ -117,6 +120,9 @@ export const ClubHubView: React.FC<ClubHubViewProps> = ({
   onResolveProposal,
   onApproveProject,
   onCancelProject,
+  onRespondIncomingOffer,
+  onExerciseLoanOption,
+  onDeclineLoanOption,
   onRequestAdjustment,
   onMarkNewsRead,
   onPlayMatch,
@@ -637,6 +643,14 @@ export const ClubHubView: React.FC<ClubHubViewProps> = ({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      {item.financialImpact > 0 &&
+                        userClub.balance < item.financialImpact &&
+                        (item.kind === 'executive_proposal' || item.kind === 'strategic_project') && (
+                          <span className="w-full text-[11px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1">
+                            Saldo insuficiente no caixa ({formatMoney(userClub.balance)}) para cobrir este custo ({formatMoney(item.financialImpact)}).
+                          </span>
+                        )}
+
                       {item.kind === 'executive_proposal' && item.proposalId && onResolveProposal && (
                         <>
                           <button
@@ -679,6 +693,49 @@ export const ClubHubView: React.FC<ClubHubViewProps> = ({
                           )}
                         </>
                       )}
+
+                      {item.kind === 'market_action' &&
+                        item.incomingOfferId &&
+                        onRespondIncomingOffer && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => onRespondIncomingOffer(item.incomingOfferId!, 'accept')}
+                              className="px-3 py-1.5 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] text-white text-xs font-semibold cursor-pointer"
+                            >
+                              Aceitar Oferta
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onRespondIncomingOffer(item.incomingOfferId!, 'reject')}
+                              className="px-3 py-1.5 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 text-xs font-semibold cursor-pointer"
+                            >
+                              Recusar Oferta
+                            </button>
+                          </>
+                        )}
+
+                      {item.kind === 'market_action' &&
+                        item.loanPlayerId &&
+                        onExerciseLoanOption &&
+                        onDeclineLoanOption && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => onExerciseLoanOption(item.loanPlayerId!)}
+                              className="px-3 py-1.5 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] text-white text-xs font-semibold cursor-pointer"
+                            >
+                              Exercer Compra
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onDeclineLoanOption(item.loanPlayerId!)}
+                              className="px-3 py-1.5 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 text-xs font-semibold cursor-pointer"
+                            >
+                              Declinar Opção
+                            </button>
+                          </>
+                        )}
 
                       {item.supportsAdjustments && (
                         <button
@@ -1010,6 +1067,43 @@ export const ClubHubView: React.FC<ClubHubViewProps> = ({
               </div>
               <div className="text-xs font-bold text-slate-900 mt-0.5 line-clamp-2">
                 {cabinet.leadNews.headline}
+              </div>
+            </button>
+          )}
+
+          {cabinet.secondaryNews.length > 0 && (
+            <div className="space-y-1.5">
+              {cabinet.secondaryNews.map((art) => (
+                <button
+                  key={art.id}
+                  type="button"
+                  onClick={() => {
+                    onMarkNewsRead(art.id);
+                    onNavigate('news');
+                  }}
+                  className="w-full text-left px-3 py-2 rounded-lg bg-white hover:bg-[#F8FAF9] border border-[#EDF2EF] transition-colors cursor-pointer flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <span className="text-[10px] font-semibold text-slate-500">{art.outlet} · </span>
+                    <span className="text-xs font-medium text-slate-800 truncate">{art.headline}</span>
+                  </div>
+                  <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                </button>
+              ))}
+            </div>
+          )}
+
+          {cabinet.backstageAlert && (
+            <button
+              type="button"
+              onClick={() => onNavigate('news')}
+              className="w-full text-left px-3 py-2 rounded-xl bg-amber-50/60 hover:bg-amber-50 border border-amber-200/80 transition-colors cursor-pointer"
+            >
+              <div className="text-[10px] font-bold uppercase tracking-wide text-amber-800">
+                Bastidores · {cabinet.backstageAlert.label}
+              </div>
+              <div className="text-xs text-slate-700 mt-0.5 line-clamp-2">
+                {cabinet.backstageAlert.summary}
               </div>
             </button>
           )}

@@ -6,8 +6,11 @@ import { resolveExecutiveProposal } from './hometownEngine';
 import {
   approveAndStartStrategicProject,
   proposeStrategicProject,
+  requestGovernanceAdjustment,
   updateFinancialPolicy,
 } from './financialGovernanceEngine';
+import { COACH_CONTACT_ID } from './presidentConversationEngine';
+import { migrateGovernanceState } from './governanceEngine';
 
 describe('Etapa 4 — Gabinete do CEO (Agregação, Priorização, Autonomia e Ações)', () => {
   it('1. Builds complete 5-area CEO cabinet from real GameState without inventing data or failing on legacy saves', () => {
@@ -106,5 +109,317 @@ describe('Etapa 4 — Gabinete do CEO (Agregação, Priorização, Autonomia e A
 
     assert.ok(advisorReport);
     assert.ok(advisorReport.autonomyNote.toLowerCase().includes('consultivo'));
+  });
+
+  it('5. Coach report uses canonical COACH_CONTACT_ID (head_coach) for conversation lookup and UI contactId', () => {
+    let state = createNewGameState('flamengo', undefined, { worldSeed: 8005 });
+    const existingConv = state.staffAI!.conversations[COACH_CONTACT_ID];
+    state = {
+      ...state,
+      staffAI: {
+        ...state.staffAI!,
+        conversations: {
+          ...state.staffAI!.conversations,
+          [COACH_CONTACT_ID]: {
+            ...(existingConv || {
+              version: 1,
+              staffId: COACH_CONTACT_ID,
+              personName: state.owner.coach.name,
+              staffRole: 'Treinador Principal',
+              compactedArchiveSummary: '',
+              totalCompactedCount: 0,
+              memories: [],
+              lastInteractionSeason: state.season,
+              lastInteractionRound: state.currentRound,
+            }),
+            recentTranscript: [
+              {
+                id: 'msg_coach_1',
+                sender: 'staff',
+                senderName: state.owner.coach.name,
+                text: 'Elenco precisa de intensidade na marcação alta.',
+                round: state.currentRound,
+                season: state.season,
+              },
+            ],
+          },
+        },
+      },
+    };
+
+    const cabinet = buildCEOCabinetData(state);
+    const coachReport = cabinet.staffReports.find((r) => r.specialty === 'esportivo');
+    assert.ok(coachReport);
+    assert.equal(coachReport.conversationContactId, COACH_CONTACT_ID);
+    assert.equal(COACH_CONTACT_ID, 'head_coach');
+    assert.ok(coachReport.reportSummary.includes('marcação alta'));
+  });
+
+  it('6. Market decisions include multiple incoming offers, counter-offers, open negotiations, and loan options when CEO-gated, while excluding delegated operations', () => {
+    let state = createNewGameState('flamengo', undefined, { worldSeed: 8006 });
+    state = migrateGovernanceState(state);
+    const userPlayers = Object.values(state.players).filter((p) => p.clubId === state.userClubId);
+    const sellPlayer1 = userPlayers[0];
+    const sellPlayer2 = userPlayers[1];
+    const otherPlayerId = Object.keys(state.players).find(
+      (id) => state.players[id].clubId !== state.userClubId,
+    )!;
+    const otherClubId = Object.keys(state.clubs).find((id) => id !== state.userClubId)!;
+    const otherClub = state.clubs[otherClubId];
+
+    // 1. CEO-gated signing & sale policies
+    state = {
+      ...state,
+      governance: {
+        ...state.governance!,
+        policies: {
+          ...state.governance!.policies,
+          player_sale: {
+            ...state.governance!.policies.player_sale,
+            mode: 'approval_required',
+          },
+          player_signing: {
+            ...state.governance!.policies.player_signing,
+            mode: 'approval_required',
+          },
+        },
+      },
+      autonomousMarket: {
+        ...state.autonomousMarket!,
+        incomingOffers: [
+          {
+            id: 'inc_1',
+            kind: 'transferencia',
+            playerId: sellPlayer1.id,
+            playerName: sellPlayer1.name,
+            playerPosition: sellPlayer1.position,
+            buyingClubId: otherClubId,
+            buyingClubName: otherClub.name,
+            buyingClubShortName: otherClub.shortName,
+            season: state.season,
+            round: state.currentRound,
+            expiresRound: state.currentRound + 2,
+            status: 'pendente',
+            rationale: 'Proposta oficial pelo titular.',
+            upfrontFee: 5_000_000,
+            installmentsTotal: 0,
+            installmentSeasons: 1,
+            performanceAddOns: 0,
+            sellOnPct: 10,
+            offeredWage: 70_000,
+            contractYears: 3,
+            counterCount: 0,
+            maxTotalValue: 6_000_000,
+          },
+          {
+            id: 'inc_2',
+            kind: 'transferencia',
+            playerId: sellPlayer2.id,
+            playerName: sellPlayer2.name,
+            playerPosition: sellPlayer2.position,
+            buyingClubId: otherClubId,
+            buyingClubName: otherClub.name,
+            buyingClubShortName: otherClub.shortName,
+            season: state.season,
+            round: state.currentRound,
+            expiresRound: state.currentRound + 2,
+            status: 'contraproposta',
+            rationale: 'Contraproposta em aberto.',
+            upfrontFee: 3_500_000,
+            installmentsTotal: 0,
+            installmentSeasons: 1,
+            performanceAddOns: 0,
+            sellOnPct: 0,
+            offeredWage: 50_000,
+            contractYears: 2,
+            counterCount: 1,
+            maxTotalValue: 4_500_000,
+          },
+        ],
+      },
+      negotiations: {
+        ...state.negotiations!,
+        sessions: {
+          ...state.negotiations!.sessions,
+          neg_1: {
+            id: 'neg_1',
+            playerId: otherPlayerId,
+            sellingClubId: otherClubId,
+            agentId: 'agent_1',
+            isFreeAgent: false,
+            stage: 'clube',
+            startedSeason: state.season,
+            startedRound: state.currentRound,
+            lastUpdatedSeason: state.season,
+            lastUpdatedRound: state.currentRound,
+            clubAttempts: 1,
+            personalAttempts: 0,
+            clubSignal: 'proximo_acordo',
+            personalSignal: 'considerando',
+            clubReaction: 'Analisando termos.',
+            playerReaction: '',
+            agentReaction: '',
+            lastClubOffer: {
+              upfrontFee: 4_000_000,
+              installmentsTotal: 0,
+              installmentSeasons: 1,
+              performanceAddOns: 0,
+              sellOnPct: 0,
+              includedPlayerId: null,
+            },
+            clubCounterOffer: null,
+            agreedClubOffer: null,
+            lastPersonalOffer: null,
+            personalCounterOffer: null,
+            agreedPersonalOffer: null,
+            history: [],
+            hiddenLimits: {
+              sellerMinNetValue: 3_500_000,
+              sellerTargetValue: 4_500_000,
+              sellerMaxInstallmentShare: 0.4,
+              sellerPrefersCash: true,
+              sellerPatienceLeft: 4,
+              sellerMaxPatience: 5,
+              playerMinWage: 60_000,
+              playerTargetWage: 80_000,
+              playerMinSigningBonus: 100_000,
+              playerMinRoleRank: 3,
+              playerSportingInterest: 75,
+              playerPatienceLeft: 4,
+              playerMaxPatience: 5,
+              agentMinCommission: 100_000,
+              agentTargetCommission: 200_000,
+              agentMinPackageValue: 3_500_000,
+              agentPatienceLeft: 4,
+            },
+          },
+        },
+      },
+    };
+
+    const gatedCabinet = buildCEOCabinetData(state);
+    const marketKeys = gatedCabinet.pendingDecisions.map((d) => d.dedupeKey);
+    assert.ok(marketKeys.includes(`market_player:${sellPlayer1.id}:offer_inc_1`));
+    assert.ok(marketKeys.includes(`market_player:${sellPlayer2.id}:offer_inc_2`));
+    assert.ok(marketKeys.includes(`negotiation_player:${otherPlayerId}`));
+
+    // 2. When delegated autonomously with high limits, those same operations stay OUT of CEO queue
+    const delegatedState = {
+      ...state,
+      governance: {
+        ...state.governance!,
+        policies: {
+          ...state.governance!.policies,
+          player_sale: {
+            ...state.governance!.policies.player_sale,
+            mode: 'delegated_autonomous' as const,
+            limits: { maxFinancialValue: 20_000_000 },
+          },
+          player_signing: {
+            ...state.governance!.policies.player_signing,
+            mode: 'delegated_autonomous' as const,
+            limits: { maxFinancialValue: 20_000_000 },
+          },
+        },
+      },
+    };
+    const delegatedCabinet = buildCEOCabinetData(delegatedState);
+    const delegatedKeys = delegatedCabinet.pendingDecisions.map((d) => d.dedupeKey);
+    assert.ok(!delegatedKeys.includes(`market_player:${sellPlayer1.id}:offer_inc_1`));
+    assert.ok(!delegatedKeys.includes(`market_player:${sellPlayer2.id}:offer_inc_2`));
+    assert.ok(!delegatedKeys.includes(`negotiation_player:${otherPlayerId}`));
+  });
+
+  it('7. requestGovernanceAdjustment records CEO adjustment in domain and returns awaiting project to proposto without approving/rejecting', () => {
+    let state = createNewGameState('flamengo', undefined, { worldSeed: 8007 });
+    state = proposeStrategicProject(state, {
+      id: 'proj_adj_1',
+      name: 'Centro de Recuperação',
+      description: 'Fisioterapia avançada.',
+      proposerName: 'CFO',
+      proposerRole: 'Diretoria Financeira',
+      area: 'infraestrutura',
+      estimatedCost: 600_000,
+      durationRounds: 2,
+      expectedBenefits: 'Recuperação mais rápida.',
+      targetEffect: { kind: 'facility_upgrade', facilityKey: 'training' },
+      submitImmediately: true,
+    });
+    const balanceBefore = state.clubs[state.userClubId].balance;
+    const decisionsBefore = state.governance?.recentCEODecisions.length ?? 0;
+
+    state = requestGovernanceAdjustment(state, {
+      title: 'Centro de Recuperação',
+      category: 'infrastructure_investment',
+      projectId: 'proj_adj_1',
+      requestedBy: 'CFO',
+      financialImpact: 600_000,
+      note: 'Reduzir custo inicial em 20%.',
+    });
+
+    const project = state.governance?.projects?.find((p) => p.id === 'proj_adj_1');
+    assert.ok(project);
+    assert.equal(project.status, 'proposto');
+    assert.ok(project.cfoViabilityNote?.includes('[Ajuste CEO]'));
+    assert.equal(state.clubs[state.userClubId].balance, balanceBefore);
+    assert.equal((state.governance?.recentCEODecisions.length ?? 0), decisionsBefore + 1);
+  });
+
+  it('8. resolveExecutiveProposal keeps proposal pending and preserves balance when club balance is insufficient', () => {
+    let state = createNewGameState('flamengo', undefined, { worldSeed: 8008 });
+    const clubId = state.userClubId;
+    state = {
+      ...state,
+      clubs: {
+        ...state.clubs,
+        [clubId]: { ...state.clubs[clubId], balance: 50_000 },
+      },
+      proposals: [
+        {
+          id: 'prop_expensive',
+          round: state.currentRound,
+          type: 'city_event',
+          title: 'Ampliação do Estádio',
+          description: 'Nova arquibancada.',
+          senderName: 'Engenharia',
+          senderRole: 'Infraestrutura',
+          cost: 2_000_000,
+          status: 'pendente',
+        },
+      ],
+    };
+
+    const next = resolveExecutiveProposal(state, 'prop_expensive', true);
+    assert.equal(next.clubs[clubId].balance, 50_000);
+    assert.equal(next.proposals.find((p) => p.id === 'prop_expensive')?.status, 'pendente');
+  });
+
+  it('9. Reports use physical wear wording for low fitness, relative club criteria for expiring contracts, and include upcoming weeks in agenda', () => {
+    let state = createNewGameState('flamengo', undefined, { worldSeed: 8009 });
+    const userClub = state.clubs[state.userClubId];
+    const starterIds = userClub.tactics.starterIds.slice(0, 3);
+    const updatedPlayers = { ...state.players };
+    for (const id of starterIds) {
+      if (updatedPlayers[id]) {
+        updatedPlayers[id] = {
+          ...updatedPlayers[id],
+          overall: 68, // below old hardcoded 72 threshold, but is a starter
+          contractYears: 1,
+          fitness: 55,
+        };
+      }
+    }
+
+    state = {
+      ...state,
+      players: updatedPlayers,
+    };
+
+    const cabinet = buildCEOCabinetData(state);
+    assert.ok(cabinet.snapshot.squad.lowFitnessCount >= 3);
+    assert.ok(!cabinet.snapshot.squad.summary.toLowerCase().includes('departamento médico'));
+    assert.ok(cabinet.snapshot.squad.summary.toLowerCase().includes('desgaste físico'));
+    assert.ok(cabinet.agendaItems.some((item) => item.id === 'exp_contracts'));
+    assert.ok(cabinet.agendaItems.some((item) => item.id.startsWith('fx_upc_')));
   });
 });
