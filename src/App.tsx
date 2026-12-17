@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from 'react';
 import {
   Activity,
   ArrowLeft,
@@ -159,9 +159,10 @@ import {
   recordOfficialBoardStatementInPressMemory,
 } from './ai/pressAI';
 import {
-  applyAIStateOperation,
+  reduceAIStateStore,
   type AIStateMutationOperation,
   type AIStateOperationOutcome,
+  type AIStateTransactionStore,
 } from './ai/aiStateTransaction';
 import { formatMoney } from './utils/format';
 import { TitleScreen } from './components/TitleScreen';
@@ -357,12 +358,24 @@ export default function App() {
   const [hasSavedCareer, setHasSavedCareer] = useState<boolean>(
     () => legacyInitial !== null,
   );
-  const [gameState, setGameState] = useState<GameState>(
-    () => legacyInitial || createNewGameState('flamengo'),
-  );
+  const [gameStore, setGameStore] = useState<AIStateTransactionStore>(() => ({
+    state: legacyInitial || createNewGameState('flamengo'),
+    committedOutcomes: [],
+  }));
+  const gameState = gameStore.state;
+  const setGameState = useCallback((updater: SetStateAction<GameState>) => {
+    setGameStore((prevStore) => ({
+      state: typeof updater === 'function' ? updater(prevStore.state) : updater,
+      committedOutcomes: prevStore.committedOutcomes,
+    }));
+  }, []);
   const latestGameStateRef = useRef<GameState>(gameState);
   const careerSessionIdRef = useRef<number>(1);
   const getCareerSessionId = useCallback(() => careerSessionIdRef.current, []);
+  const nextAITxIdRef = useRef<number>(1);
+  const pendingAIResolversRef = useRef<
+    Map<number, (outcome: AIStateOperationOutcome) => void>
+  >(new Map());
   const [screen, setScreen] = useState<GameScreen>(() =>
     isAutostart ? 'playing' : 'title',
   );
@@ -707,25 +720,31 @@ export default function App() {
     setActiveTab('conversations');
   };
 
+  useEffect(() => {
+    const pending = pendingAIResolversRef.current;
+    if (pending.size === 0) return;
+
+    for (const entry of gameStore.committedOutcomes) {
+      const resolve = pending.get(entry.txId);
+      if (resolve) {
+        pending.delete(entry.txId);
+        resolve(entry.outcome);
+      }
+    }
+  }, [gameStore.committedOutcomes]);
+
   const handleDispatchAIOperation = useCallback(
-    (operation: AIStateMutationOperation): Promise<AIStateOperationOutcome> =>
-      new Promise((resolve) => {
-        let settled = false;
-        setGameState((prev) => {
-          const outcome = applyAIStateOperation(prev, operation, {
+    (operation: AIStateMutationOperation): Promise<AIStateOperationOutcome> => {
+      const txId = nextAITxIdRef.current++;
+      return new Promise((resolve) => {
+        pendingAIResolversRef.current.set(txId, resolve);
+        setGameStore((prevStore) =>
+          reduceAIStateStore(prevStore, operation, txId, {
             currentCareerSessionId: careerSessionIdRef.current,
-          });
-          if (!settled) {
-            settled = true;
-            resolve(outcome);
-          }
-          if (!outcome.applied) {
-            return prev;
-          }
-          latestGameStateRef.current = outcome.nextState;
-          return outcome.nextState;
-        });
-      }),
+          }),
+        );
+      });
+    },
     [],
   );
 

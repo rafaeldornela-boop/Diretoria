@@ -1435,6 +1435,7 @@ export function summarizeAndCompactStaffMemory(
 function appendStaffMemory(
   conversation: StaffAIConversationState,
   entry: Omit<StaffAIMemoryEntry, 'id'>,
+  idMeta: { nowMs: number; suffix: string },
 ): StaffAIConversationState {
   const cleaned = trimText(entry.summary, 195);
   if (!cleaned) return conversation;
@@ -1448,7 +1449,7 @@ function appendStaffMemory(
 
   const nextEntry: StaffAIMemoryEntry = {
     ...entry,
-    id: `smem_${conversation.staffId}_${entry.season}_${entry.round}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    id: `smem_${conversation.staffId}_${entry.season}_${entry.round}_${idMeta.nowMs}_${idMeta.suffix}`,
     summary: cleaned,
     importance: clamp(Math.round(entry.importance), 1, 10),
   };
@@ -1533,17 +1534,24 @@ export function recordStaffRecommendationDecision(
   );
 
   const conv = getOrCreateStaffConversation(migrated, rec.staffId);
-  const updatedConv = appendStaffMemory(conv, {
-    season: state.season,
-    round: state.currentRound,
-    category: decision === 'aceita' ? 'decisao_aceita' : 'decisao_rejeitada',
-    summary:
-      decision === 'aceita'
-        ? `Gestor acolheu recomendação sobre "${trimText(rec.topic, 50)}": ${trimText(rec.summary, 110)}`
-        : `Gestor optou por não seguir recomendação sobre "${trimText(rec.topic, 50)}": ${trimText(rec.summary, 110)}`,
-    sentiment: decision === 'aceita' ? 'positivo' : 'neutro',
-    importance: decision === 'aceita' ? 7 : 6,
-  });
+  const updatedConv = appendStaffMemory(
+    conv,
+    {
+      season: state.season,
+      round: state.currentRound,
+      category: decision === 'aceita' ? 'decisao_aceita' : 'decisao_rejeitada',
+      summary:
+        decision === 'aceita'
+          ? `Gestor acolheu recomendação sobre "${trimText(rec.topic, 50)}": ${trimText(rec.summary, 110)}`
+          : `Gestor optou por não seguir recomendação sobre "${trimText(rec.topic, 50)}": ${trimText(rec.summary, 110)}`,
+      sentiment: decision === 'aceita' ? 'positivo' : 'neutro',
+      importance: decision === 'aceita' ? 7 : 6,
+    },
+    {
+      nowMs: state.season * 1000 + state.currentRound,
+      suffix: `${recommendationId}_${decision}`,
+    },
+  );
 
   const trustShift = decision === 'aceita' ? 2 : -1;
   const { nextState: withTrust } = applyBoundedStaffTrustDelta(
@@ -1759,6 +1767,7 @@ export interface StaffDialogueTurnPayload {
   estimatedTokens: number;
   fromCache: boolean;
   nowMs: number;
+  idNonce?: string;
 }
 
 export type SendStaffDialogueResult =
@@ -1855,6 +1864,7 @@ export function applyStaffDialogueTurn(
   }
 
   const sys = workingState.staffAI!;
+  const idNonce = payload.idNonce ?? '0';
 
   // Register trackable advisory recommendation if staff proposed one
   let createdRecommendation: StaffRecommendationRecord | undefined;
@@ -1863,7 +1873,7 @@ export function applyStaffDialogueTurn(
   const recDetail = trimText(modelData.recommendationDetail, 240);
   if (recTitle && recDetail) {
     createdRecommendation = {
-      id: `srec_${staffId}_${workingState.season}_${workingState.currentRound}_${nowMs}_${Math.random().toString(36).slice(2, 5)}`,
+      id: `srec_${staffId}_${workingState.season}_${workingState.currentRound}_${nowMs}_${idNonce}`,
       season: workingState.season,
       round: workingState.currentRound,
       staffId,
@@ -1893,32 +1903,40 @@ export function applyStaffDialogueTurn(
             : memCat === 'objetivo'
               ? 'objetivo'
               : 'conversa';
-    conv = appendStaffMemory(conv, {
-      season: workingState.season,
-      round: workingState.currentRound,
-      category: mappedCategory,
-      summary: memSummary,
-      sentiment:
-        modelData.stance === 'divergente'
-          ? 'negativo'
-          : modelData.stance === 'alinhado'
-            ? 'positivo'
-            : 'neutro',
-      importance: modelData.memoryImportance ?? (modelData.stance === 'divergente' ? 7 : 5),
-    });
+    conv = appendStaffMemory(
+      conv,
+      {
+        season: workingState.season,
+        round: workingState.currentRound,
+        category: mappedCategory,
+        summary: memSummary,
+        sentiment:
+          modelData.stance === 'divergente'
+            ? 'negativo'
+            : modelData.stance === 'alinhado'
+              ? 'positivo'
+              : 'neutro',
+        importance: modelData.memoryImportance ?? (modelData.stance === 'divergente' ? 7 : 5),
+      },
+      { nowMs, suffix: `${idNonce}_mem` },
+    );
   } else if (createdRecommendation) {
-    conv = appendStaffMemory(conv, {
-      season: workingState.season,
-      round: workingState.currentRound,
-      category: 'recomendacao',
-      summary: `Recomendou "${createdRecommendation.topic}": ${trimText(createdRecommendation.summary, 120)}`,
-      sentiment: 'neutro',
-      importance: 6,
-    });
+    conv = appendStaffMemory(
+      conv,
+      {
+        season: workingState.season,
+        round: workingState.currentRound,
+        category: 'recomendacao',
+        summary: `Recomendou "${createdRecommendation.topic}": ${trimText(createdRecommendation.summary, 120)}`,
+        sentiment: 'neutro',
+        importance: 6,
+      },
+      { nowMs, suffix: `${idNonce}_rec` },
+    );
   }
 
   const managerMsg: StaffAIDialogueMessage = {
-    id: `smsg_mgr_${nowMs}_${Math.random().toString(36).slice(2, 5)}`,
+    id: `smsg_mgr_${nowMs}_${idNonce}`,
     season: workingState.season,
     round: workingState.currentRound,
     sender: 'manager',
@@ -1927,7 +1945,7 @@ export function applyStaffDialogueTurn(
   };
 
   const staffMsg: StaffAIDialogueMessage = {
-    id: `smsg_stf_${nowMs + 1}_${Math.random().toString(36).slice(2, 5)}`,
+    id: `smsg_stf_${nowMs + 1}_${idNonce}`,
     season: workingState.season,
     round: workingState.currentRound,
     sender: 'staff',
@@ -2111,6 +2129,7 @@ export async function sendStaffDialogueMessage(
     estimatedTokens,
     fromCache,
     nowMs,
+    idNonce: Math.random().toString(36).slice(2, 6),
   };
   const applied = applyStaffDialogueTurn(migrated, turnPayload);
 
@@ -2254,6 +2273,7 @@ export interface TechnicalMeetingApplyPayload {
   estimatedTokens: number;
   fromCache: boolean;
   nowMs: number;
+  idNonce?: string;
 }
 
 export type RunTechnicalMeetingResult =
@@ -2316,13 +2336,15 @@ export function applyTechnicalMeetingResult(
       : undefined;
 
   const sys = migrated.staffAI!;
+  const idNonce = payload.idNonce ?? '0';
   const participantMap = new Map(participants.map((p) => [p.staffId, p]));
   const nextConversations = { ...sys.conversations };
   let nextRecommendations = [...sys.recommendations];
 
   // Normalize contributions strictly onto real invited participants & create trackable recommendations
   const normalizedContributions: TechnicalMeetingContribution[] = [];
-  for (const contrib of modelData.contributions) {
+  for (let idx = 0; idx < modelData.contributions.length; idx++) {
+    const contrib = modelData.contributions[idx];
     const matched =
       participantMap.get(contrib.staffId) ||
       participants.find(
@@ -2334,7 +2356,7 @@ export function applyTechnicalMeetingResult(
     let recId: string | undefined;
     if (recSummary.length >= 6) {
       const rec: StaffRecommendationRecord = {
-        id: `mrec_${matched.staffId}_${migrated.season}_${migrated.currentRound}_${nowMs}_${Math.random().toString(36).slice(2, 5)}`,
+        id: `mrec_${matched.staffId}_${migrated.season}_${migrated.currentRound}_${nowMs}_${idNonce}_${idx}`,
         season: migrated.season,
         round: migrated.currentRound,
         staffId: matched.staffId,
@@ -2362,19 +2384,23 @@ export function applyTechnicalMeetingResult(
 
     // Sync concise meeting memory into each participating staff member's persistent memory
     const prevConv = nextConversations[matched.staffId] || getOrCreateStaffConversation(migrated, matched.staffId);
-    const updatedConv = appendStaffMemory(prevConv, {
-      season: migrated.season,
-      round: migrated.currentRound,
-      category: 'reuniao',
-      summary: `Reunião (${topic.shortLabel}): ${trimText(contrib.specificRecommendation || contrib.analysis, 145)}`,
-      sentiment:
-        contrib.stance === 'divergente'
-          ? 'negativo'
-          : contrib.stance === 'alinhado'
-            ? 'positivo'
-            : 'neutro',
-      importance: contrib.stance === 'divergente' ? 7 : 6,
-    });
+    const updatedConv = appendStaffMemory(
+      prevConv,
+      {
+        season: migrated.season,
+        round: migrated.currentRound,
+        category: 'reuniao',
+        summary: `Reunião (${topic.shortLabel}): ${trimText(contrib.specificRecommendation || contrib.analysis, 145)}`,
+        sentiment:
+          contrib.stance === 'divergente'
+            ? 'negativo'
+            : contrib.stance === 'alinhado'
+              ? 'positivo'
+              : 'neutro',
+        importance: contrib.stance === 'divergente' ? 7 : 6,
+      },
+      { nowMs, suffix: `${idNonce}_m_${idx}` },
+    );
     nextConversations[matched.staffId] = {
       ...updatedConv,
       lastInteractionSeason: migrated.season,
@@ -2383,7 +2409,7 @@ export function applyTechnicalMeetingResult(
   }
 
   const meetingRecord: TechnicalMeetingRecord = {
-    id: `tmeet_${migrated.season}_${migrated.currentRound}_${nowMs}_${Math.random().toString(36).slice(2, 5)}`,
+    id: `tmeet_${migrated.season}_${migrated.currentRound}_${nowMs}_${idNonce}`,
     season: migrated.season,
     round: migrated.currentRound,
     topicId: topic.id,
@@ -2548,6 +2574,7 @@ export async function runTechnicalMeeting(
     estimatedTokens,
     fromCache,
     nowMs,
+    idNonce: Math.random().toString(36).slice(2, 6),
   };
   const applied = applyTechnicalMeetingResult(migrated, meetingPayload);
 

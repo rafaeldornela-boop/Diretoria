@@ -39,8 +39,10 @@ import {
 } from './pressAI';
 import {
   applyAIStateOperation,
+  reduceAIStateStore,
   type AIStateMutationOperation,
   type AIStateOperationOutcome,
+  type AIStateTransactionStore,
 } from './aiStateTransaction';
 import type { AIProviderResult } from './types';
 import type { GameState } from '../types/game';
@@ -1039,3 +1041,294 @@ describe('AI GameState Integrity — Regression Suite (Tests A–F + Character/S
     assert.equal(store.getState(), stateAfterDismiss);
   });
 });
+
+describe('React Transaction Purity & Determinism (Etapa 1 — Correção Final)', () => {
+  it('applying the exact same operation twice with the same state and context produces structurally identical outcomes', async () => {
+    clearPlayerDialogueCache();
+    resetPlayerDialogueCooldowns();
+    clearStaffAIRuntimeCache();
+    clearPressAIRuntimeCaches();
+
+    const base = createPreparedState('flamengo', 5001);
+    const playerId = findFirstUserSeniorPlayerId(base);
+
+    // 1. Player dialogue turn
+    const playerRes = await sendPlayerDialogueMessage(base, playerId, 'Foco total para o próximo jogo.', {
+      requester: async () =>
+        makeSuccessResult<PlayerDialogueStructuredOutput>({
+          reply: 'Estou focado e pronto para ajudar a equipe.',
+          tone: 'confiante',
+          summaryForMemory: 'Atleta reafirmou foco total para a rodada.',
+          memoryCategory: 'relacao',
+          memoryImportance: 7,
+          proposedActions: [
+            {
+              type: 'adjust_coach_relationship',
+              direction: 'positiva',
+              intensity: 'leve',
+              rationale: 'Conversa positiva de alinhamento.',
+            },
+          ],
+        }) as any,
+      bypassCooldown: true,
+      bypassCache: true,
+      nowMs: 1_700_010_000,
+      careerSessionId: 1,
+    });
+    assert.equal(playerRes.ok, true);
+    if (!playerRes.ok) return;
+    const playerOp: AIStateMutationOperation = {
+      type: 'player_dialogue_turn',
+      guard: playerRes.guard,
+      payload: playerRes.turnPayload,
+    };
+    const pOut1 = applyAIStateOperation(base, playerOp, { currentCareerSessionId: 1 });
+    const pOut2 = applyAIStateOperation(base, playerOp, { currentCareerSessionId: 1 });
+    assert.deepEqual(pOut1, pOut2);
+
+    // 2. President dialogue turn
+    const presRes = await sendPresidentDialogueMessage(
+      base,
+      'Presidente, alinhando metas da temporada.',
+      async () =>
+        makeSuccessResult<PresidentDialogueStructuredOutput>({
+          reply: 'Seguimos alinhados com o planejamento financeiro e esportivo.',
+          tone: 'firme',
+          relationshipShift: 'melhora',
+          advisorySuggestions: ['Manter equilíbrio salarial'],
+          summaryForMemory: 'Reunião de alinhamento com a presidência.',
+          memoryCategory: 'decisao',
+          memoryImportance: 7,
+          detectedPromise: 'Manter equilíbrio financeiro no trimestre.',
+          proposedActions: [],
+        }) as any,
+      { careerSessionId: 1, nowMs: 1_700_010_100 },
+    );
+    assert.equal(presRes.ok, true);
+    if (!presRes.ok) return;
+    const presOp: AIStateMutationOperation = {
+      type: 'president_dialogue_turn',
+      guard: presRes.guard,
+      payload: presRes.turnPayload,
+    };
+    const prOut1 = applyAIStateOperation(base, presOp, { currentCareerSessionId: 1 });
+    const prOut2 = applyAIStateOperation(base, presOp, { currentCareerSessionId: 1 });
+    assert.deepEqual(prOut1, prOut2);
+
+    // 3. Staff dialogue turn + recommendation
+    const staffRes = await sendStaffDialogueMessage(
+      base,
+      COACH_CONTACT_ID,
+      'Como está a intensidade dos treinos?',
+      {
+        requester: async () =>
+          makeSuccessResult<StaffDialogueModelOutput>({
+            reply: 'O grupo respondeu bem, mas recomendo dosar a carga.',
+            tone: 'analitico',
+            stance: 'alinhado',
+            divergencePoint: '',
+            recommendationTitle: 'Dosar carga semanal',
+            recommendationDetail: 'Reduzir volume físico na quinta-feira.',
+            summaryForMemory: 'Treinador recomendou dosar carga física.',
+            memoryCategory: 'recomendacao',
+            memoryImportance: 7,
+            proposedActions: [],
+          }) as any,
+        bypassCooldown: true,
+        nowMs: 1_700_010_200,
+        careerSessionId: 1,
+      },
+    );
+    assert.equal(staffRes.ok, true);
+    if (!staffRes.ok) return;
+    const staffOp: AIStateMutationOperation = {
+      type: 'staff_dialogue_turn',
+      guard: staffRes.guard,
+      payload: staffRes.turnPayload,
+    };
+    const sOut1 = applyAIStateOperation(base, staffOp, { currentCareerSessionId: 1 });
+    const sOut2 = applyAIStateOperation(base, staffOp, { currentCareerSessionId: 1 });
+    assert.deepEqual(sOut1, sOut2);
+
+    // 4. Technical meeting
+    const meetingRes = await runTechnicalMeeting(
+      base,
+      {
+        topicId: 'desempenho_recente',
+        participantIds: [COACH_CONTACT_ID, 'staff_fitness'],
+      },
+      {
+        requester: async () =>
+          makeSuccessResult<StaffMeetingModelOutput>({
+            meetingHeadline: 'Planejamento integrado da semana',
+            executiveSynthesis: 'Alinhamento entre parte tática e controle de carga.',
+            contributions: [
+              {
+                staffId: COACH_CONTACT_ID,
+                staffName: base.owner.coach.name,
+                roleLabel: 'Treinador Principal',
+                stance: 'alinhado',
+                analysis: 'Compactação defensiva é prioridade.',
+                keyDataPoint: 'Últimos 3 jogos sem sofrer gols no 1º tempo.',
+                specificRecommendation: 'Treinar saída sob pressão.',
+              },
+            ],
+            divergences: [],
+            agreedNextSteps: ['Aplicar treino tático reduzido'],
+            proposedActions: [],
+          }) as any,
+        bypassCooldown: true,
+        nowMs: 1_700_010_300,
+        careerSessionId: 1,
+      },
+    );
+    assert.equal(meetingRes.ok, true);
+    if (!meetingRes.ok) return;
+    const meetOp: AIStateMutationOperation = {
+      type: 'technical_meeting_result',
+      guard: meetingRes.guard,
+      payload: meetingRes.meetingPayload,
+    };
+    const mOut1 = applyAIStateOperation(base, meetOp, { currentCareerSessionId: 1 });
+    const mOut2 = applyAIStateOperation(base, meetOp, { currentCareerSessionId: 1 });
+    assert.deepEqual(mOut1, mOut2);
+  });
+
+  it('React StrictMode / concurrent updater re-evaluation never generates different IDs, duplicates effects, or resolves success when rejected', async () => {
+    const base = createPreparedState('flamengo', 5002);
+
+    const staffRes = await sendStaffDialogueMessage(
+      base,
+      COACH_CONTACT_ID,
+      'Avaliação do elenco para a próxima rodada.',
+      {
+        requester: async () =>
+          makeSuccessResult<StaffDialogueModelOutput>({
+            reply: 'Recomendo atenção à recuperação muscular.',
+            tone: 'analitico',
+            stance: 'alinhado',
+            divergencePoint: '',
+            recommendationTitle: 'Recuperação ativa',
+            recommendationDetail: 'Sessão leve pós-jogo.',
+            summaryForMemory: 'Recomendação de recuperação ativa.',
+            memoryCategory: 'recomendacao',
+            memoryImportance: 6,
+            proposedActions: [],
+          }) as any,
+        bypassCooldown: true,
+        nowMs: 1_700_020_000,
+        careerSessionId: 1,
+      },
+    );
+    assert.equal(staffRes.ok, true);
+    if (!staffRes.ok) return;
+
+    const op: AIStateMutationOperation = {
+      type: 'staff_dialogue_turn',
+      guard: staffRes.guard,
+      payload: staffRes.turnPayload,
+    };
+
+    // Simulate React StrictMode invoking the pure updater twice on the same prevStore
+    const initialStore: AIStateTransactionStore = {
+      state: base,
+      committedOutcomes: [],
+    };
+    const eval1 = reduceAIStateStore(initialStore, op, 1, { currentCareerSessionId: 1 });
+    const eval2 = reduceAIStateStore(initialStore, op, 1, { currentCareerSessionId: 1 });
+    assert.deepEqual(eval1, eval2);
+    assert.equal(eval1.state.staffAI?.conversations[COACH_CONTACT_ID]?.recentTranscript.length, 2);
+
+    // Simulate React discarding a speculative evaluation on an old state and re-evaluating
+    // after the round advanced (meaning the committed outcome MUST be rejected, never resolved as success)
+    const advancedState = advanceRoundAndSimulateOthers(base);
+    const advancedStore: AIStateTransactionStore = {
+      state: advancedState,
+      committedOutcomes: [],
+    };
+    const speculativeEval = reduceAIStateStore(initialStore, op, 2, { currentCareerSessionId: 1 });
+    assert.equal(speculativeEval.committedOutcomes[0].outcome.applied, true);
+
+    const committedEval = reduceAIStateStore(advancedStore, op, 2, { currentCareerSessionId: 1 });
+    const committedOutcome = committedEval.committedOutcomes[0].outcome;
+    assert.equal(committedOutcome.applied, false);
+    if (!committedOutcome.applied) {
+      assert.equal(committedOutcome.reason, 'STALE_CALENDAR');
+      assert.equal(committedOutcome.retryable, true);
+      assert.ok(committedOutcome.errorMessage.length > 0);
+    }
+    assert.equal(committedEval.state, advancedState);
+  });
+
+  it('two concurrent operations in the same React batch preserve both changes and resolve after commit', async () => {
+    const base = createPreparedState('flamengo', 5003);
+    const playerId = findFirstUserSeniorPlayerId(base);
+
+    const [playerRes, presRes] = await Promise.all([
+      sendPlayerDialogueMessage(base, playerId, 'Vamos manter a concentração.', {
+        requester: async () =>
+          makeSuccessResult<PlayerDialogueStructuredOutput>({
+            reply: 'Com certeza, professor.',
+            tone: 'confiante',
+            summaryForMemory: 'Comprometimento mantido.',
+            memoryCategory: 'relacao',
+            memoryImportance: 6,
+            proposedActions: [],
+          }) as any,
+        bypassCooldown: true,
+        bypassCache: true,
+        nowMs: 1_700_030_000,
+        careerSessionId: 1,
+      }),
+      sendPresidentDialogueMessage(
+        base,
+        'Presidente, seguimos fortes.',
+        async () =>
+          makeSuccessResult<PresidentDialogueStructuredOutput>({
+            reply: 'Excelente postura da comissão.',
+            tone: 'firme',
+            relationshipShift: 'melhora',
+            advisorySuggestions: [],
+            summaryForMemory: 'Diálogo positivo.',
+            memoryCategory: 'conversa',
+            memoryImportance: 6,
+            detectedPromise: '',
+            proposedActions: [],
+          }) as any,
+        { careerSessionId: 1, nowMs: 1_700_030_100 },
+      ),
+    ]);
+    assert.equal(playerRes.ok, true);
+    assert.equal(presRes.ok, true);
+    if (!playerRes.ok || !presRes.ok) return;
+
+    // Simulate React batching two setGameStore updaters sequentially before commit
+    let store: AIStateTransactionStore = { state: base, committedOutcomes: [] };
+    store = reduceAIStateStore(
+      store,
+      { type: 'player_dialogue_turn', guard: playerRes.guard, payload: playerRes.turnPayload },
+      10,
+      { currentCareerSessionId: 1 },
+    );
+    store = reduceAIStateStore(
+      store,
+      { type: 'president_dialogue_turn', guard: presRes.guard, payload: presRes.turnPayload },
+      11,
+      { currentCareerSessionId: 1 },
+    );
+
+    assert.equal(store.committedOutcomes.length, 2);
+    assert.equal(store.committedOutcomes[0].txId, 10);
+    assert.equal(store.committedOutcomes[0].outcome.applied, true);
+    assert.equal(store.committedOutcomes[1].txId, 11);
+    assert.equal(store.committedOutcomes[1].outcome.applied, true);
+
+    const playerTranscript = store.state.playerAIDialogues?.[playerId]?.recentTranscript ?? [];
+    assert.ok(playerTranscript.some((m) => m.text === 'Vamos manter a concentração.'));
+    assert.ok(playerTranscript.some((m) => m.text === 'Com certeza, professor.'));
+    const presidentTranscript = store.state.clubPresident?.recentTranscript ?? [];
+    assert.ok(presidentTranscript.some((m) => m.text === 'Presidente, seguimos fortes.'));
+    assert.ok(presidentTranscript.some((m) => m.text === 'Excelente postura da comissão.'));
+  });
+});
+

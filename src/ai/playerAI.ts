@@ -1077,6 +1077,7 @@ export function applyPlayerDialogueTurn(
     modelUsed: GeminiModelId;
     usage?: AIUsageMetrics;
     fromCache?: boolean;
+    nowMs?: number;
   },
 ): {
   nextState: GameState;
@@ -1162,7 +1163,7 @@ export function applyPlayerDialogueTurn(
     }
   }
 
-  const nowTag = `${workingState.season}_${workingState.currentRound}_${Date.now().toString(36)}_${hashString(cleanUserMessage).toString(36).slice(0, 4)}`;
+  const nowTag = `${workingState.season}_${workingState.currentRound}_${(params.nowMs ?? 0).toString(36)}_${hashString(cleanUserMessage).toString(36).slice(0, 4)}`;
   const managerMsg: PlayerAIDialogueMessage = {
     id: `pmsg_mgr_${nowTag}`,
     season: workingState.season,
@@ -1323,6 +1324,7 @@ export interface PlayerDialogueTurnPayload {
   modelUsed: GeminiModelId;
   usage: AIUsageMetrics;
   fromCache: boolean;
+  nowMs?: number;
 }
 
 export type PlayerDialogueSendResult =
@@ -1417,6 +1419,7 @@ export async function sendPlayerDialogueMessage(
         modelUsed: cached.model,
         usage: zeroUsage,
         fromCache: true,
+        nowMs: now,
       };
       const applied = applyPlayerDialogueTurn(state, turnPayload);
       return {
@@ -1506,6 +1509,7 @@ export async function sendPlayerDialogueMessage(
       modelUsed: result.model,
       usage: result.usage,
       fromCache: false,
+      nowMs: now,
     };
     const applied = applyPlayerDialogueTurn(state, turnPayload);
 

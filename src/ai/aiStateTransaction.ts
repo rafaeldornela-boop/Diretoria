@@ -259,3 +259,37 @@ export function applyAIStateOperation(
     }
   }
 }
+
+export interface CommittedAIStateOutcome {
+  txId: number;
+  outcome: AIStateOperationOutcome;
+}
+
+export interface AIStateTransactionStore {
+  state: GameState;
+  committedOutcomes: ReadonlyArray<CommittedAIStateOutcome>;
+}
+
+const MAX_TRACKED_COMMITTED_OUTCOMES = 32;
+
+/**
+ * Pure React-safe state reducer for AI transactional operations.
+ * Contains ZERO side effects (no ref mutations, no Promise resolution, no callbacks),
+ * so React may safely invoke or re-evaluate the updater multiple times.
+ */
+export function reduceAIStateStore(
+  prevStore: AIStateTransactionStore,
+  operation: AIStateMutationOperation,
+  txId: number,
+  runtimeContext?: AIStateGuardRuntimeContext,
+): AIStateTransactionStore {
+  const outcome = applyAIStateOperation(prevStore.state, operation, runtimeContext);
+  const nextOutcomes = [
+    ...prevStore.committedOutcomes.slice(-(MAX_TRACKED_COMMITTED_OUTCOMES - 1)),
+    { txId, outcome },
+  ];
+  return {
+    state: outcome.applied ? outcome.nextState : prevStore.state,
+    committedOutcomes: nextOutcomes,
+  };
+}

@@ -1166,6 +1166,7 @@ export function applyPresidentDialogueTurn(
     response: PresidentDialogueStructuredOutput;
     modelUsed: GeminiModelId;
     usage?: AIUsageMetrics;
+    nowMs?: number;
   },
 ): {
   nextState: GameState;
@@ -1200,7 +1201,8 @@ export function applyPresidentDialogueTurn(
   const nextTrust = clamp(pres.relationship.trustLevel + trustDelta, 10, 98);
   const relMeta = deriveRelationshipStatus(nextTrust);
 
-  const nowTag = `${state.season}_${state.currentRound}_${Date.now().toString(36)}`;
+  const timestampTag = (params.nowMs ?? 0).toString(36);
+  const nowTag = `${state.season}_${state.currentRound}_${timestampTag}`;
   const managerMsg: PresidentDialogueMessage = {
     id: `pm_mgr_${nowTag}`,
     season: state.season,
@@ -1324,6 +1326,7 @@ export interface PresidentDialogueTurnPayload {
   response: PresidentDialogueStructuredOutput;
   modelUsed: GeminiModelId;
   usage: AIUsageMetrics;
+  nowMs?: number;
 }
 
 export type PresidentDialogueSendResult =
@@ -1350,8 +1353,9 @@ export async function sendPresidentDialogueMessage(
   state: GameState,
   userMessage: string,
   requester: typeof requestStructuredAI = requestStructuredAI,
-  options?: { careerSessionId?: number },
+  options?: { careerSessionId?: number; nowMs?: number },
 ): Promise<PresidentDialogueSendResult> {
+  const nowMs = options?.nowMs ?? Date.now();
   const trimmed = userMessage.trim();
   if (trimmed.length < 2) {
     return {
@@ -1392,6 +1396,7 @@ export async function sendPresidentDialogueMessage(
       response: result.data,
       modelUsed: result.model,
       usage: result.usage,
+      nowMs,
     };
     const applied = applyPresidentDialogueTurn(normalizedForGuard, turnPayload);
 
