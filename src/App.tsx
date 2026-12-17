@@ -160,6 +160,21 @@ import {
 } from './ai/pressAI';
 import { migrateGovernanceState } from './engine/governanceEngine';
 import {
+  approveAndStartStrategicProject,
+  cancelStrategicProject,
+  ensureFinancialGovernanceFields,
+  executeAuthorizedBudgetReallocation,
+  executeAuthorizedFacilityUpgrade,
+  executeAuthorizedYouthInvestment,
+  executeRoutineMaintenance,
+  proposeStrategicProject,
+  removeInstitutionalObjective,
+  submitProjectForApproval,
+  updateFinancialPolicy,
+  upsertInstitutionalObjective,
+} from './engine/financialGovernanceEngine';
+import { getYouthFacilityUpgradeCost } from './engine/youthAcademyEngine';
+import {
   reduceAIStateStore,
   type AIStateMutationOperation,
   type AIStateOperationOutcome,
@@ -217,7 +232,8 @@ function migrateParsedSave(parsed: GameState | null | undefined): GameState | nu
       if (!Array.isArray(parsed.newsFeed) || parsed.newsFeed.length === 0) {
         parsed.newsFeed = createInitialNewsFeed(parsed);
       }
-      return migrateGovernanceState(
+      return ensureFinancialGovernanceFields(
+        migrateGovernanceState(
         migratePressAIState(
           migrateStaffAIState(
             migratePlayerAIDialoguesState(
@@ -242,6 +258,7 @@ function migrateParsedSave(parsed: GameState | null | undefined): GameState | nu
               ),
             ),
           ),
+        ),
         ),
       );
     }
@@ -1134,18 +1151,21 @@ export default function App() {
     }));
   };
 
-  const handleReallocateBudget = (newTransfer: number, newWage: number) => {
-    setGameState((prev) => ({
-      ...prev,
-      clubs: {
-        ...prev.clubs,
-        [prev.userClubId]: {
-          ...prev.clubs[prev.userClubId],
-          transferBudget: newTransfer,
-          wageBudget: newWage,
-        },
-      },
-    }));
+  const handleReallocateBudget = (
+    newTransfer: number,
+    newWage: number,
+    ceoApproved = false,
+  ) => {
+    const res = executeAuthorizedBudgetReallocation(
+      latestGameStateRef.current,
+      newTransfer,
+      newWage,
+      ceoApproved,
+    );
+    setGameState(res.state);
+    if (!res.ok || ceoApproved) {
+      showToast(res.message);
+    }
   };
 
   const handleMoveYouthCategory = (
@@ -1198,8 +1218,21 @@ export default function App() {
     showToast(res.message);
   };
 
-  const handleUpgradeYouthInfrastructure = () => {
-    const res = upgradeClubYouthInfrastructure(gameState);
+  const handleUpgradeYouthInfrastructure = (ceoApproved = false) => {
+    const current = latestGameStateRef.current;
+    const cost = getYouthFacilityUpgradeCost(current.clubs[current.userClubId]);
+    const auth = executeAuthorizedYouthInvestment(
+      current,
+      'Expansão da Academia de Base',
+      cost,
+      ceoApproved,
+    );
+    if (!auth.ok) {
+      setGameState(auth.state);
+      showToast(auth.message);
+      return;
+    }
+    const res = upgradeClubYouthInfrastructure(auth.state);
     if (res.ok) {
       const upgradedUser = res.state.clubs[res.state.userClubId];
       const syncedUser = syncClubCaptureNetwork(upgradedUser, res.state.town, res.state.season);
@@ -1228,7 +1261,23 @@ export default function App() {
   };
 
   const handleInvestPartnership = (partnerId: string) => {
-    const res = investInGrassrootsPartnership(gameState, partnerId);
+    const current = latestGameStateRef.current;
+    const partner = current.clubs[current.userClubId]?.captureNetwork?.partnerships?.find(
+      (p) => p.id === partnerId,
+    );
+    const estCost = partner ? Math.max(25_000, partner.weeklyCost * 5) : 0;
+    const auth = executeAuthorizedYouthInvestment(
+      current,
+      `Investimento em parceria de captação (${partner?.name || partnerId})`,
+      estCost,
+      false,
+    );
+    if (!auth.ok) {
+      setGameState(auth.state);
+      showToast(auth.message);
+      return;
+    }
+    const res = investInGrassrootsPartnership(auth.state, partnerId);
     if (res.ok) setGameState(res.state);
     showToast(res.message);
   };
@@ -1303,41 +1352,97 @@ export default function App() {
     showToast(res.message);
   };
 
-  const handleUpgradeFacility = (key: keyof ClubFacilities, cost: number) => {
+  const handleUpgradeFacility = (
+    key: keyof ClubFacilities,
+    cost: number,
+    ceoApproved = true,
+  ) => {
     if (key === 'youth') {
-      handleUpgradeYouthInfrastructure();
+      handleUpgradeYouthInfrastructure(ceoApproved);
       return;
     }
-    setGameState((prev) => {
-      const c = prev.clubs[prev.userClubId];
-      if (c.balance < cost || c.facilities[key] >= 5) return prev;
-      return {
-        ...prev,
-        clubs: {
-          ...prev.clubs,
-          [c.id]: {
-            ...c,
-            balance: c.balance - cost,
-            facilities: {
-              ...c.facilities,
-              [key]: c.facilities[key] + 1,
-            },
-          },
-        },
-        finances: [
-          {
-            id: `fin_fac_${key}_${Date.now()}`,
-            round: prev.currentRound,
-            season: prev.season,
-            category: 'Infraestrutura',
-            description: `Expansão de instalação (${key}) para nível ${c.facilities[key] + 1}`,
-            amount: -cost,
-          },
-          ...prev.finances,
-        ],
-      };
-    });
-    showToast('Infraestrutura expandida com sucesso!');
+    const res = executeAuthorizedFacilityUpgrade(
+      latestGameStateRef.current,
+      key,
+      cost,
+      ceoApproved,
+    );
+    setGameState(res.state);
+    showToast(res.message);
+  };
+
+  const handleUpdateFinancialPolicy = (
+    policy: Partial<import('./types/game').FinancialPolicy>,
+  ) => {
+    const res = updateFinancialPolicy(latestGameStateRef.current, policy);
+    setGameState(res.state);
+    showToast(res.message);
+  };
+
+  const handleProposeStrategicProject = (
+    input: Parameters<typeof proposeStrategicProject>[1],
+  ) => {
+    setGameState((prev) => proposeStrategicProject(prev, input));
+    showToast(`Projeto "${input.name}" registrado e enviado para análise do CFO.`);
+  };
+
+  const handleSubmitProjectForApproval = (projectId: string) => {
+    setGameState((prev) => submitProjectForApproval(prev, projectId));
+    showToast('Projeto encaminhado para aprovação do CEO.');
+  };
+
+  const handleApproveStrategicProject = (projectId: string) => {
+    const res = approveAndStartStrategicProject(latestGameStateRef.current, projectId, true);
+    setGameState(res.state);
+    showToast(res.message);
+  };
+
+  const handleCancelStrategicProject = (projectId: string) => {
+    setGameState((prev) => cancelStrategicProject(prev, projectId));
+    showToast('Projeto estratégico cancelado.');
+  };
+
+  const handleExecuteRoutineMaintenance = (facilityKey: keyof ClubFacilities) => {
+    const res = executeRoutineMaintenance(latestGameStateRef.current, facilityKey);
+    setGameState(res.state);
+    showToast(res.message);
+  };
+
+  const handleUpsertObjective = (
+    input: Parameters<typeof upsertInstitutionalObjective>[1],
+  ) => {
+    setGameState((prev) => upsertInstitutionalObjective(prev, input));
+    showToast(`Objetivo institucional "${input.title}" salvo.`);
+  };
+
+  const handleRemoveObjective = (objectiveId: string) => {
+    setGameState((prev) => removeInstitutionalObjective(prev, objectiveId));
+    showToast('Objetivo institucional removido.');
+  };
+
+  const handleProposeYouthExpansion = () => {
+    const current = latestGameStateRef.current;
+    const c = current.clubs[current.userClubId];
+    const cost = getYouthFacilityUpgradeCost(c);
+    const nextLvl = Math.min(5, c.facilities.youth + 1);
+    setGameState((prev) =>
+      proposeStrategicProject(prev, {
+        name: `Expansão da Academia de Base (Nível ${nextLvl}/5)`,
+        description:
+          'Proposta do Diretor da Base para ampliação estrutural de campos, alojamentos e captação.',
+        proposerName: 'Diretor da Base',
+        proposerRole: 'Categorias de Base',
+        area: 'base',
+        estimatedCost: cost,
+        durationRounds: 3,
+        expectedBenefits: '+1 Nível na Academia de Base · Amplia vagas e qualidade de formação.',
+        targetEffect: { kind: 'youth_infrastructure_upgrade' },
+        submitImmediately: true,
+      }),
+    );
+    showToast(
+      'Proposta de expansão da Base enviada para análise do CFO e aprovação do CEO em Finanças.',
+    );
   };
 
   const handleStartNextSeason = () => {
@@ -1741,7 +1846,8 @@ export default function App() {
                 onPromotePlayer={handlePromoteYouth}
                 onReleasePlayer={handleReleaseYouth}
                 onOfferContract={handleOfferYouthContract}
-                onUpgradeInfrastructure={handleUpgradeYouthInfrastructure}
+                onUpgradeInfrastructure={() => handleUpgradeYouthInfrastructure(true)}
+                onProposeYouthExpansion={handleProposeYouthExpansion}
                 onUpdateStaffTier={handleUpdateYouthStaffTier}
                 onAssignTrainingPlan={handleAssignYouthTrainingPlan}
                 onStartSpecialProgram={handleStartYouthSpecialProgram}
@@ -1861,6 +1967,7 @@ export default function App() {
 
             {activeTab === 'finances' && (
               <FinancesView
+                state={gameState}
                 club={userClub}
                 squad={userSquad}
                 players={gameState.players}
@@ -1872,6 +1979,14 @@ export default function App() {
                 youthWeeklyCost={youthWeeklyCost}
                 onReallocateBudget={handleReallocateBudget}
                 onUpgradeFacility={handleUpgradeFacility}
+                onUpdateFinancialPolicy={handleUpdateFinancialPolicy}
+                onProposeStrategicProject={handleProposeStrategicProject}
+                onSubmitProjectForApproval={handleSubmitProjectForApproval}
+                onApproveStrategicProject={handleApproveStrategicProject}
+                onCancelStrategicProject={handleCancelStrategicProject}
+                onExecuteRoutineMaintenance={handleExecuteRoutineMaintenance}
+                onUpsertObjective={handleUpsertObjective}
+                onRemoveObjective={handleRemoveObjective}
               />
             )}
 

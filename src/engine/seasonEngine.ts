@@ -96,6 +96,10 @@ import { migratePlayerAIDialoguesState } from '../ai/playerAI';
 import { migrateStaffAIState } from '../ai/staffAI';
 import { migratePressAIState } from '../ai/pressAI';
 import { expireStaleProposals, migrateGovernanceState } from './governanceEngine';
+import {
+  advanceStrategicProjectsRound,
+  ensureFinancialGovernanceFields,
+} from './financialGovernanceEngine';
 import { formatMoney } from '../utils/format';
 
 export const TOTAL_SEASON_ROUNDS = 32;
@@ -556,13 +560,15 @@ export function createNewGameState(
   baseState.proposals = generateRoundProposals(baseState);
   baseState.conversations = createInitialConversations(baseState);
   baseState.newsFeed = createInitialNewsFeed(baseState);
-  return migrateGovernanceState(
-    migratePressAIState(
-      migrateStaffAIState(
-        migratePlayerAIDialoguesState(
-          migrateClubPresidentState(
-            initializeAutonomousMarketState(
-              initializeBehavioralSystem(initializeFootballEcosystem(baseState)),
+  return ensureFinancialGovernanceFields(
+    migrateGovernanceState(
+      migratePressAIState(
+        migrateStaffAIState(
+          migratePlayerAIDialoguesState(
+            migrateClubPresidentState(
+              initializeAutonomousMarketState(
+                initializeBehavioralSystem(initializeFootballEcosystem(baseState)),
+              ),
             ),
           ),
         ),
@@ -1295,7 +1301,7 @@ export function advanceRoundAndSimulateOthers(
     working.currentRound,
   );
 
-  return afterPress;
+  return advanceStrategicProjectsRound(afterPress);
 }
 
 export function sortLeagueStandings(
@@ -1679,12 +1685,14 @@ export function startNextSeason(state: GameState): GameState {
     userPromoted,
   });
   const afterBehaviorSeason = advanceBehavioralSeason(afterNegs, state.season, nextSeasonNum);
-  return migrateGovernanceState(
-    migratePressAIState(
-      migrateStaffAIState(
-        migratePlayerAIDialoguesState(
-          migrateClubPresidentState(
-            advanceAutonomousMarketSeason(afterBehaviorSeason, state.season, nextSeasonNum),
+  return ensureFinancialGovernanceFields(
+    migrateGovernanceState(
+      migratePressAIState(
+        migrateStaffAIState(
+          migratePlayerAIDialoguesState(
+            migrateClubPresidentState(
+              advanceAutonomousMarketSeason(afterBehaviorSeason, state.season, nextSeasonNum),
+            ),
           ),
         ),
       ),

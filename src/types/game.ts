@@ -3231,6 +3231,95 @@ export interface GovernanceCEODecisionRecord {
   financialImpact?: number;
 }
 
+export interface FinancialPolicy {
+  transferBudgetLimit: number;
+  wageCapLimit: number;
+  minCashReserve: number;
+  infrastructureBudgetCap: number;
+  youthBudgetCap: number;
+  lastUpdatedSeason: number;
+  lastUpdatedRound: number;
+}
+
+export type StrategicProjectStatus =
+  | 'proposto'
+  | 'aguardando_aprovacao'
+  | 'aprovado'
+  | 'em_execucao'
+  | 'concluido'
+  | 'cancelado';
+
+export type StrategicProjectArea = 'infraestrutura' | 'base' | 'cidade' | 'comercial';
+
+export type StrategicProjectEffect =
+  | { kind: 'facility_upgrade'; facilityKey: keyof ClubFacilities }
+  | { kind: 'youth_infrastructure_upgrade' }
+  | { kind: 'town_project_upgrade'; projectKey: keyof TownProjects }
+  | { kind: 'commercial_boost'; sponsorWeeklyDelta: number }
+  | { kind: 'routine_maintenance' };
+
+export interface StrategicProject {
+  id: string;
+  name: string;
+  description: string;
+  proposerName: string;
+  proposerRole: string;
+  area: StrategicProjectArea;
+  status: StrategicProjectStatus;
+  estimatedCost: number;
+  durationRounds: number;
+  startSeason?: number;
+  startRound?: number;
+  expectedCompletionSeason?: number;
+  expectedCompletionRound?: number;
+  completedSeason?: number;
+  completedRound?: number;
+  expectedBenefits: string;
+  isRoutineMaintenance: boolean;
+  cfoViabilityStatus: 'viavel' | 'atencao' | 'inviavel';
+  cfoViabilityNote: string;
+  chargedCost: number;
+  targetEffect: StrategicProjectEffect;
+}
+
+export type InstitutionalObjectiveCategory =
+  | 'esportivo'
+  | 'financeiro'
+  | 'base'
+  | 'infraestrutura'
+  | 'crescimento_institucional';
+
+export type InstitutionalObjectiveStatus =
+  | 'em_andamento'
+  | 'atingido'
+  | 'em_risco'
+  | 'nao_atingido';
+
+export type InstitutionalObjectiveMetricKey =
+  | 'league_position'
+  | 'club_balance'
+  | 'youth_promotions'
+  | 'youth_facility_level'
+  | 'avg_facility_level'
+  | 'club_reputation'
+  | 'fan_approval';
+
+export interface InstitutionalObjective {
+  id: string;
+  season: number;
+  category: InstitutionalObjectiveCategory;
+  title: string;
+  description: string;
+  metricKey: InstitutionalObjectiveMetricKey;
+  targetValue: number;
+  currentValue: number;
+  unit: 'posicao' | 'dinheiro' | 'nivel' | 'quantidade' | 'pontos';
+  lowerIsBetter?: boolean;
+  status: InstitutionalObjectiveStatus;
+  setBy: 'ceo';
+  counselorNote?: string;
+}
+
 export interface GovernanceState {
   version: number;
   ceoIdentity: {
@@ -3246,6 +3335,12 @@ export interface GovernanceState {
   executedProposalIds: string[];
   authorizationLog: AuthorizationAuditEntry[];
   recentCEODecisions: GovernanceCEODecisionRecord[];
+  financialPolicy?: FinancialPolicy;
+  projects?: StrategicProject[];
+  objectives?: InstitutionalObjective[];
+  infrastructureBudgetSpentSeason?: number;
+  youthBudgetSpentSeason?: number;
+  lastFinancialEvalSeason?: number;
 }
 
 export interface GameState {

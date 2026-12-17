@@ -1358,8 +1358,15 @@ export function offerYouthContract(
 
 export function upgradeClubYouthInfrastructure(
   state: GameState,
-  clubId = state.userClubId,
+  clubIdOrOptions: string | { clubId?: string; freeExecution?: boolean } = state.userClubId,
 ): { state: GameState; ok: boolean; message: string } {
+  const clubId =
+    typeof clubIdOrOptions === 'string'
+      ? clubIdOrOptions
+      : clubIdOrOptions.clubId ?? state.userClubId;
+  const freeExecution =
+    typeof clubIdOrOptions === 'object' && Boolean(clubIdOrOptions.freeExecution);
+
   const rawClub = state.clubs[clubId];
   if (!rawClub) return { state, ok: false, message: 'Clube não encontrado.' };
 
@@ -1368,8 +1375,8 @@ export function upgradeClubYouthInfrastructure(
     return { state, ok: false, message: 'A academia já está no nível máximo (5/5).' };
   }
 
-  const cost = getYouthFacilityUpgradeCost(rawClub);
-  if (rawClub.balance < cost) {
+  const cost = freeExecution ? 0 : getYouthFacilityUpgradeCost(rawClub);
+  if (!freeExecution && rawClub.balance < cost) {
     return {
       state,
       ok: false,
@@ -1388,17 +1395,19 @@ export function upgradeClubYouthInfrastructure(
   });
 
   const nextSpec = getYouthInfrastructureSpec(nextLvl);
-  const upgradeRecord: FinancialRecord = {
-    id: `fin_youth_infra_s${state.season}_r${state.currentRound}_l${nextLvl}`,
-    round: state.currentRound,
-    season: state.season,
-    category: 'Base & Formação',
-    description: `Expansão da Academia para Nível ${nextLvl}/5 (${nextSpec.name})`,
-    amount: -cost,
-  };
   const nextFinances: FinancialRecord[] =
-    clubId === state.userClubId
-      ? [upgradeRecord, ...state.finances].slice(0, 90)
+    !freeExecution && clubId === state.userClubId
+      ? [
+          {
+            id: `fin_youth_infra_s${state.season}_r${state.currentRound}_l${nextLvl}`,
+            round: state.currentRound,
+            season: state.season,
+            category: 'Base & Formação' as const,
+            description: `Expansão da Academia para Nível ${nextLvl}/5 (${nextSpec.name})`,
+            amount: -cost,
+          },
+          ...state.finances,
+        ].slice(0, 90)
       : state.finances;
 
   return {

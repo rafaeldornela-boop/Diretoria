@@ -60,6 +60,7 @@ interface YouthAcademyViewProps {
   onReleasePlayer: (playerId: string) => void;
   onOfferContract: (playerId: string, contractType: YouthContractType, years?: number) => void;
   onUpgradeInfrastructure: () => void;
+  onProposeYouthExpansion?: () => void;
   onUpdateStaffTier: (categoryId: YouthCategoryId, tier: YouthStaffTier) => void;
   onAssignTrainingPlan: (
     playerId: string,
@@ -117,6 +118,7 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
   onReleasePlayer,
   onOfferContract,
   onUpgradeInfrastructure,
+  onProposeYouthExpansion,
   onUpdateStaffTier,
   onAssignTrainingPlan,
   onStartSpecialProgram,
@@ -309,15 +311,27 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
         </div>
 
         {nextInfraSpec && (
-          <button
-            type="button"
-            disabled={club.balance < nextUpgradeCost}
-            onClick={onUpgradeInfrastructure}
-            className="px-4 py-2 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] disabled:bg-[#EDF2EF] disabled:text-slate-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-          >
-            <Building2 className="w-3.5 h-3.5" />
-            Expandir Base para Nível {infraLevel + 1}/5 ({formatMoney(nextUpgradeCost)})
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {onProposeYouthExpansion && (
+              <button
+                type="button"
+                onClick={onProposeYouthExpansion}
+                className="px-3.5 py-2 rounded-lg border border-emerald-700/30 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <Building2 className="w-3.5 h-3.5" />
+                Propor Expansão ao CEO/CFO
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={club.balance < nextUpgradeCost}
+              onClick={onUpgradeInfrastructure}
+              className="px-4 py-2 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] disabled:bg-[#EDF2EF] disabled:text-slate-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <Building2 className="w-3.5 h-3.5" />
+              Expandir Base para Nível {infraLevel + 1}/5 ({formatMoney(nextUpgradeCost)})
+            </button>
+          </div>
         )}
       </div>
 
