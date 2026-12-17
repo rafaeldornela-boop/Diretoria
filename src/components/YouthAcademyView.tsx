@@ -89,11 +89,11 @@ const CONTRACT_LABELS: Record<YouthContractType, string> = {
 };
 
 const TREND_STYLE: Record<YouthDevelopmentTrend, { label: string; className: string }> = {
-  surpresa: { label: 'Surpresa Positiva', className: 'text-emerald-300' },
-  acelerada: { label: 'Evolução Acelerada', className: 'text-emerald-400' },
-  constante: { label: 'Evolução Constante', className: 'text-sky-300' },
-  lenta: { label: 'Ritmo Lento', className: 'text-slate-400' },
-  estagnada: { label: 'Estagnada', className: 'text-amber-400' },
+  surpresa: { label: 'Surpresa Positiva', className: 'text-emerald-700' },
+  acelerada: { label: 'Evolução Acelerada', className: 'text-emerald-700' },
+  constante: { label: 'Evolução Constante', className: 'text-sky-700' },
+  lenta: { label: 'Ritmo Lento', className: 'text-slate-500' },
+  estagnada: { label: 'Estagnada', className: 'text-amber-700' },
 };
 
 type SectorFilter = 'ALL' | 'GOL' | 'DEF' | 'MEI' | 'ATA';
@@ -249,7 +249,7 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
 
   if (!academy) {
     return (
-      <div className="bg-[#121A22] border border-white/10 rounded-xl p-6 text-sm text-slate-300">
+      <div className="bg-white border border-[#E2E8E5] rounded-xl p-6 text-sm text-slate-700">
         Estrutura das categorias de base indisponível para este clube.
       </div>
     );
@@ -299,11 +299,11 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
       {/* Header */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="font-display text-2xl font-bold text-white flex items-center gap-2.5">
-            <GraduationCap className="w-6 h-6 text-emerald-400" />
+          <h1 className="font-display text-2xl font-bold text-slate-900 flex items-center gap-2.5">
+            <GraduationCap className="w-6 h-6 text-emerald-700" />
             Categorias de Base · {club.name}
           </h1>
-          <p className="text-xs text-slate-400 mt-1 max-w-2xl">
+          <p className="text-xs text-slate-500 mt-1 max-w-2xl">
             Gerencie a formação de atletas entre Sub-15 e Sub-20, ajuste comissões técnicas e decida promoções ou renovações. As projeções refletem a leitura estimada da comissão técnica — nenhum desenvolvimento é garantido.
           </p>
         </div>
@@ -313,7 +313,7 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
             type="button"
             disabled={club.balance < nextUpgradeCost}
             onClick={onUpgradeInfrastructure}
-            className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-800 disabled:text-slate-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            className="px-4 py-2 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] disabled:bg-[#EDF2EF] disabled:text-slate-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <Building2 className="w-3.5 h-3.5" />
             Expandir Base para Nível {infraLevel + 1}/5 ({formatMoney(nextUpgradeCost)})
@@ -322,14 +322,14 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
       </div>
 
       {/* Primary Section Switcher: Elencos & Estrutura vs Desenvolvimento Individual vs Rede de Captação */}
-      <div className="flex flex-wrap items-center gap-2 border-b border-white/10 pb-3">
+      <div className="flex flex-wrap items-center gap-2 border-b border-[#E2E8E5] pb-3">
         <button
           type="button"
           onClick={() => setActiveSection('academy')}
           className={`px-4 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-2 transition cursor-pointer ${
             activeSection === 'academy'
-              ? 'bg-emerald-600 text-white'
-              : 'bg-[#121A22] text-slate-300 hover:bg-[#19232E] border border-white/10'
+              ? 'bg-[#0F764A] text-white'
+              : 'bg-white text-slate-700 hover:bg-[#EDF2EF] border border-[#E2E8E5]'
           }`}
         >
           <GraduationCap className="w-4 h-4" />
@@ -340,14 +340,14 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
           onClick={() => setActiveSection('development')}
           className={`px-4 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-2 transition cursor-pointer ${
             activeSection === 'development'
-              ? 'bg-emerald-600 text-white'
-              : 'bg-[#121A22] text-slate-300 hover:bg-[#19232E] border border-white/10'
+              ? 'bg-[#0F764A] text-white'
+              : 'bg-white text-slate-700 hover:bg-[#EDF2EF] border border-[#E2E8E5]'
           }`}
         >
           <Target className="w-4 h-4" />
           Desenvolvimento Individual
           {devAlertCount > 0 && (
-            <span className="font-mono tabular-nums text-[11px] text-amber-300">
+            <span className="font-mono tabular-nums text-[11px] text-amber-700">
               ({devAlertCount})
             </span>
           )}
@@ -357,8 +357,8 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
           onClick={() => setActiveSection('capture')}
           className={`px-4 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-2 transition cursor-pointer ${
             activeSection === 'capture'
-              ? 'bg-emerald-600 text-white'
-              : 'bg-[#121A22] text-slate-300 hover:bg-[#19232E] border border-white/10'
+              ? 'bg-[#0F764A] text-white'
+              : 'bg-white text-slate-700 hover:bg-[#EDF2EF] border border-[#E2E8E5]'
           }`}
         >
           <Binoculars className="w-4 h-4" />
@@ -398,47 +398,47 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
         <>
           {/* 4 KPI Summary Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 font-mono tabular-nums">
-        <div className="bg-[#121A22] border border-white/10 rounded-xl p-4">
-          <div className="text-[11px] font-sans text-slate-400">Infraestrutura da Base</div>
-          <div className="text-lg sm:text-xl font-bold text-white mt-0.5">
+        <div className="bg-white border border-[#E2E8E5] rounded-xl p-4">
+          <div className="text-[11px] font-sans text-slate-500">Infraestrutura da Base</div>
+          <div className="text-lg sm:text-xl font-bold text-slate-900 mt-0.5">
             Nível {infraLevel}/5
           </div>
-          <div className="text-[11px] font-sans text-emerald-400 leading-snug mt-0.5">
+          <div className="text-[11px] font-sans text-emerald-700 leading-snug mt-0.5">
             {infraSpec.name}
           </div>
         </div>
 
-        <div className="bg-[#121A22] border border-white/10 rounded-xl p-4">
-          <div className="text-[11px] font-sans text-slate-400">Atletas em Formação</div>
-          <div className="text-lg sm:text-xl font-bold text-white mt-0.5">
+        <div className="bg-white border border-[#E2E8E5] rounded-xl p-4">
+          <div className="text-[11px] font-sans text-slate-500">Atletas em Formação</div>
+          <div className="text-lg sm:text-xl font-bold text-slate-900 mt-0.5">
             {allClubYouth.length}
-            <span className="text-xs text-slate-400 font-normal"> / {totalCapacity} vagas</span>
+            <span className="text-xs text-slate-500 font-normal"> / {totalCapacity} vagas</span>
           </div>
-          <div className="text-[11px] font-sans text-slate-400 mt-0.5">
+          <div className="text-[11px] font-sans text-slate-500 mt-0.5">
             {activeCategories.length} de 4 categorias ativas
           </div>
         </div>
 
-        <div className="bg-[#121A22] border border-white/10 rounded-xl p-4">
-          <div className="text-[11px] font-sans text-slate-400">Custo Semanal da Base</div>
-          <div className="text-lg sm:text-xl font-bold text-amber-300 mt-0.5">
+        <div className="bg-white border border-[#E2E8E5] rounded-xl p-4">
+          <div className="text-[11px] font-sans text-slate-500">Custo Semanal da Base</div>
+          <div className="text-lg sm:text-xl font-bold text-amber-700 mt-0.5">
             {formatMoney(costBreakdown.totalWeeklyCost)}
           </div>
-          <div className="text-[11px] font-sans text-slate-400 leading-snug mt-0.5">
+          <div className="text-[11px] font-sans text-slate-500 leading-snug mt-0.5">
             Estr./Op. {formatMoney(costBreakdown.infrastructureMaintenance + costBreakdown.categoriesOperational)} · Comissões{' '}
             {formatMoney(costBreakdown.staffWages)} · Folha {formatMoney(costBreakdown.youthPlayerWages)}
           </div>
         </div>
 
-        <div className="bg-[#121A22] border border-white/10 rounded-xl p-4">
-          <div className="text-[11px] font-sans text-slate-400">Decisões Pendentes</div>
-          <div className="text-lg sm:text-xl font-bold text-white mt-0.5">
-            <span className={readyCount > 0 ? 'text-emerald-400' : 'text-white'}>{readyCount}</span>
-            <span className="text-xs font-sans text-slate-400 font-normal"> prontos · </span>
-            <span className={ageLimitCount > 0 ? 'text-amber-400' : 'text-white'}>{ageLimitCount}</span>
-            <span className="text-xs font-sans text-slate-400 font-normal"> limite</span>
+        <div className="bg-white border border-[#E2E8E5] rounded-xl p-4">
+          <div className="text-[11px] font-sans text-slate-500">Decisões Pendentes</div>
+          <div className="text-lg sm:text-xl font-bold text-slate-900 mt-0.5">
+            <span className={readyCount > 0 ? 'text-emerald-700' : 'text-slate-900'}>{readyCount}</span>
+            <span className="text-xs font-sans text-slate-500 font-normal"> prontos · </span>
+            <span className={ageLimitCount > 0 ? 'text-amber-700' : 'text-slate-900'}>{ageLimitCount}</span>
+            <span className="text-xs font-sans text-slate-500 font-normal"> limite</span>
           </div>
-          <div className="text-[11px] font-sans text-slate-400 mt-0.5">
+          <div className="text-[11px] font-sans text-slate-500 mt-0.5">
             {YOUTH_CATEGORY_ORDER.reduce(
               (sum, cid) => sum + (academy.categories[cid]?.lastSeasonPromotions ?? 0),
               0,
@@ -455,22 +455,22 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
           .map((pid) => state.players[pid])
           .filter(Boolean);
         return (
-          <div className="bg-[#121A22] border border-white/10 rounded-xl p-4 space-y-3">
+          <div className="bg-white border border-[#E2E8E5] rounded-xl p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-xs font-bold text-white flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-emerald-400" />
+              <div className="text-xs font-bold text-slate-900 flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-emerald-700" />
                 Legado Formador & Revelações do {club.shortName}
               </div>
-              <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono tabular-nums text-slate-300">
+              <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono tabular-nums text-slate-700">
                 <span>
-                  Reputação Formadora: <strong className="text-emerald-400">{fStats.formativeReputation}/100</strong>
+                  Reputação Formadora: <strong className="text-emerald-700">{fStats.formativeReputation}/100</strong>
                 </span>
                 <span>
-                  Promovidos: <strong className="text-white">{fStats.graduatesPromoted}</strong>
+                  Promovidos: <strong className="text-slate-900">{fStats.graduatesPromoted}</strong>
                 </span>
                 <span>
                   Receita Base+Sol.:{' '}
-                  <strong className="text-amber-300">
+                  <strong className="text-amber-700">
                     {formatMoney(fStats.totalAcademySalesRevenue + fStats.totalSolidarityEarned + fStats.totalTrainingCompEarned)}
                   </strong>
                 </span>
@@ -483,12 +483,12 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
                     key={rp.id}
                     type="button"
                     onClick={() => onInspectPlayer(rp)}
-                    className="px-2.5 py-1.5 rounded-lg bg-[#0B1117] hover:bg-[#19232E] border border-white/10 text-[11px] text-slate-200 flex items-center gap-1.5 cursor-pointer"
+                    className="px-2.5 py-1.5 rounded-lg bg-[#F4F7F5] hover:bg-[#EDF2EF] border border-[#E2E8E5] text-[11px] text-slate-800 flex items-center gap-1.5 cursor-pointer"
                   >
-                    <span className="font-mono text-emerald-400 font-bold">{rp.position}</span>
-                    <span className="font-semibold text-white">{rp.name}</span>
+                    <span className="font-mono text-emerald-700 font-bold">{rp.position}</span>
+                    <span className="font-semibold text-slate-900">{rp.name}</span>
                     {rp.careerStatus === 'retired' && (
-                      <span className="text-[10px] text-slate-400">(Aposentado)</span>
+                      <span className="text-[10px] text-slate-500">(Aposentado)</span>
                     )}
                   </button>
                 ))}
@@ -523,32 +523,32 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
               }}
               className={`text-left p-3.5 rounded-xl border transition-colors cursor-pointer ${
                 isSelected
-                  ? 'bg-[#15222E] border-emerald-500'
+                  ? 'bg-[#E9F7F0] border-[#0F764A]'
                   : cat.active
-                    ? 'bg-[#121A22] border-white/10 hover:border-white/25'
-                    : 'bg-[#0E151D] border-white/6 opacity-75 hover:opacity-95'
+                    ? 'bg-white border-[#E2E8E5] hover:border-[#CBD5D0]'
+                    : 'bg-[#F8FAF9] border-[#E2E8E5] opacity-75 hover:opacity-95'
               }`}
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="font-display font-bold text-sm text-white flex items-center gap-1.5">
+                <span className="font-display font-bold text-sm text-slate-900 flex items-center gap-1.5">
                   {!cat.active && <Lock className="w-3.5 h-3.5 text-slate-500" />}
                   {spec.label}
                 </span>
-                <span className="font-mono text-xs tabular-nums text-slate-300">
+                <span className="font-mono text-xs tabular-nums text-slate-700">
                   {cat.active ? `${roster.length}/${cat.maxCapacity}` : `Nív. ${spec.unlockFacilityLevel}`}
                 </span>
               </div>
-              <div className="flex items-center justify-between gap-2 mt-1 text-[11px] text-slate-400">
+              <div className="flex items-center justify-between gap-2 mt-1 text-[11px] text-slate-500">
                 <span>
                   {spec.minAge}–{spec.maxAge} anos
                 </span>
                 {cat.active ? (
                   alertsInCat > 0 ? (
-                    <span className="text-amber-400 font-semibold">
+                    <span className="text-amber-700 font-semibold">
                       {alertsInCat} limite etário
                     </span>
                   ) : (
-                    <span className="font-mono tabular-nums text-emerald-400">
+                    <span className="font-mono tabular-nums text-emerald-700">
                       Treino {cat.trainingLevel}
                     </span>
                   )
@@ -563,21 +563,21 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
 
       {/* Selected Category Workspace */}
       {!currentCatState.active ? (
-        <div className="bg-[#121A22] border border-white/10 rounded-xl p-8 text-center space-y-3">
+        <div className="bg-white border border-[#E2E8E5] rounded-xl p-8 text-center space-y-3">
           <Lock className="w-8 h-8 text-slate-500 mx-auto" />
-          <h2 className="font-display text-lg font-bold text-white">
+          <h2 className="font-display text-lg font-bold text-slate-900">
             Categoria {currentCatSpec.label} ({currentCatSpec.minAge}–{currentCatSpec.maxAge} anos) bloqueada
           </h2>
-          <p className="text-xs text-slate-400 max-w-md mx-auto">
+          <p className="text-xs text-slate-500 max-w-md mx-auto">
             {currentCatSpec.description} Expanda a infraestrutura da base para o{' '}
-            <strong className="text-white">Nível {currentCatSpec.unlockFacilityLevel}/5</strong> para ativar esta categoria e receber novas gerações de atletas.
+            <strong className="text-slate-900">Nível {currentCatSpec.unlockFacilityLevel}/5</strong> para ativar esta categoria e receber novas gerações de atletas.
           </p>
           {nextInfraSpec && (
             <button
               type="button"
               disabled={club.balance < nextUpgradeCost}
               onClick={onUpgradeInfrastructure}
-              className="mt-2 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-800 disabled:text-slate-500 text-white text-xs font-semibold cursor-pointer"
+              className="mt-2 px-4 py-2 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] disabled:bg-[#EDF2EF] disabled:text-slate-500 text-white text-xs font-semibold cursor-pointer"
             >
               Expandir Infraestrutura para Nível {infraLevel + 1}/5 ({formatMoney(nextUpgradeCost)})
             </button>
@@ -586,68 +586,68 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
       ) : (
         <div className="space-y-4">
           {/* Category Overview + Coaching Staff Bar */}
-          <div className="bg-[#121A22] border border-white/10 rounded-xl p-4 sm:p-5 grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
+          <div className="bg-white border border-[#E2E8E5] rounded-xl p-4 sm:p-5 grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
             <div className="lg:col-span-6 space-y-2">
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="font-display text-lg font-bold text-white">
+                <h2 className="font-display text-lg font-bold text-slate-900">
                   Elenco {currentCatSpec.label}
                 </h2>
-                <span className="text-xs font-mono tabular-nums text-slate-400">
+                <span className="text-xs font-mono tabular-nums text-slate-500">
                   <span className="hidden sm:inline">· </span>
                   {currentRoster.length}/{currentCatState.maxCapacity} atletas · Faixa {currentCatSpec.minAge}–{currentCatSpec.maxAge} anos
                 </span>
               </div>
-              <p className="text-xs text-slate-400">{currentCatSpec.description}</p>
+              <p className="text-xs text-slate-500">{currentCatSpec.description}</p>
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-mono tabular-nums pt-1">
-                <span className="text-slate-300">
-                  GOL <strong className="text-white">{sectorCounts.GOL}</strong> · DEF{' '}
-                  <strong className="text-white">{sectorCounts.DEF}</strong> · MEI{' '}
-                  <strong className="text-white">{sectorCounts.MEI}</strong> · ATA{' '}
-                  <strong className="text-white">{sectorCounts.ATA}</strong>
+                <span className="text-slate-700">
+                  GOL <strong className="text-slate-900">{sectorCounts.GOL}</strong> · DEF{' '}
+                  <strong className="text-slate-900">{sectorCounts.DEF}</strong> · MEI{' '}
+                  <strong className="text-slate-900">{sectorCounts.MEI}</strong> · ATA{' '}
+                  <strong className="text-slate-900">{sectorCounts.ATA}</strong>
                 </span>
-                <span className="text-emerald-400">
+                <span className="text-emerald-700">
                   Treino {currentCatState.trainingLevel}/100
                 </span>
-                <span className="text-amber-300">
+                <span className="text-amber-700">
                   Operação {formatMoney(currentCatState.weeklyOperationalCost + currentCatState.staff.weeklyCost)}/sem
                 </span>
               </div>
             </div>
 
             {/* Coaching Staff Selector (Clean 3-tier control) */}
-            <div className="lg:col-span-6 lg:border-l lg:border-white/10 lg:pl-5 space-y-2.5">
+            <div className="lg:col-span-6 lg:border-l lg:border-[#E2E8E5] lg:pl-5 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <div className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
+                  <div className="text-[11px] uppercase tracking-wider text-slate-500 font-semibold">
                     Comissão Técnica · {currentCatSpec.label}
                   </div>
-                  <div className="text-sm font-semibold text-white">
+                  <div className="text-sm font-semibold text-slate-900">
                     {currentCatState.staff.headName}
-                    <span className="text-xs font-normal text-slate-400 ml-2">
+                    <span className="text-xs font-normal text-slate-500 ml-2">
                       · {YOUTH_STAFF_TIERS[currentCatState.staff.tier].label}
                     </span>
                   </div>
                 </div>
-                <div className="text-right font-mono text-xs tabular-nums text-amber-300">
+                <div className="text-right font-mono text-xs tabular-nums text-amber-700">
                   {formatMoney(currentCatState.staff.weeklyCost)}/sem
                 </div>
               </div>
 
-              <div className="text-[11px] font-mono tabular-nums text-slate-300">
+              <div className="text-[11px] font-mono tabular-nums text-slate-700">
                 Técnico{' '}
-                <strong className="text-white">
+                <strong className="text-slate-900">
                   {(currentCatState.staff.technicalQuality / 10).toFixed(1).replace('.', ',')}
                 </strong>{' '}
                 · Físico{' '}
-                <strong className="text-white">
+                <strong className="text-slate-900">
                   {(currentCatState.staff.physicalPrep / 10).toFixed(1).replace('.', ',')}
                 </strong>{' '}
                 · Individual{' '}
-                <strong className="text-white">
+                <strong className="text-slate-900">
                   {(currentCatState.staff.individualDevelopment / 10).toFixed(1).replace('.', ',')}
                 </strong>{' '}
                 · Jovens{' '}
-                <strong className="text-emerald-400">
+                <strong className="text-emerald-700">
                   {(currentCatState.staff.workingWithYouth / 10).toFixed(1).replace('.', ',')}
                 </strong>
               </div>
@@ -666,8 +666,8 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
                       onClick={() => onUpdateStaffTier(selectedCat, tier)}
                       className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
                         active
-                          ? 'bg-emerald-600 border-emerald-500 text-white'
-                          : 'bg-[#0B1117] border-white/10 text-slate-300 hover:border-white/25'
+                          ? 'bg-[#0F764A] border-emerald-500 text-white'
+                          : 'bg-[#F4F7F5] border-[#E2E8E5] text-slate-700 hover:border-[#CBD5D0]'
                       }`}
                     >
                       {tSpec.label} ({formatMoney(previewCost)}/sem)
@@ -679,9 +679,9 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
           </div>
 
           {/* Roster Table & Mobile Cards */}
-          <div className="bg-[#121A22] border border-white/10 rounded-xl overflow-hidden">
+          <div className="bg-white border border-[#E2E8E5] rounded-xl overflow-hidden">
             {/* Filters */}
-            <div className="px-4 py-3 border-b border-white/10 flex flex-wrap items-center justify-between gap-3">
+            <div className="px-4 py-3 border-b border-[#E2E8E5] flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-1.5">
                 {(['ALL', 'GOL', 'DEF', 'MEI', 'ATA'] as SectorFilter[]).map((sec) => (
                   <button
@@ -690,8 +690,8 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
                     onClick={() => setSectorFilter(sec)}
                     className={`px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer ${
                       sectorFilter === sec
-                        ? 'bg-emerald-600 text-white'
-                        : 'bg-[#0B1117] text-slate-300 hover:text-white'
+                        ? 'bg-[#0F764A] text-white'
+                        : 'bg-[#F4F7F5] text-slate-700 hover:text-slate-900'
                     }`}
                   >
                     {sec === 'ALL' ? `Todos (${currentRoster.length})` : `${sec} (${sectorCounts[sec]})`}
@@ -703,7 +703,7 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
                   className={`px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer ${
                     onlyAlerts
                       ? 'bg-amber-600 text-white'
-                      : 'bg-[#0B1117] text-slate-300 hover:text-white'
+                      : 'bg-[#F4F7F5] text-slate-700 hover:text-slate-900'
                   }`}
                 >
                   Destaques & Limite
@@ -711,20 +711,20 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
               </div>
 
               <div className="relative w-full sm:w-56">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="Buscar jovem ou perfil..."
                   aria-label="Buscar atleta na categoria"
-                  className="w-full bg-[#0B1117] border border-white/12 rounded-lg pl-8 pr-3 py-1.5 text-xs text-white placeholder:text-slate-500"
+                  className="w-full bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-500"
                 />
               </div>
             </div>
 
             {filteredRoster.length === 0 ? (
-              <div className="p-8 text-center text-xs text-slate-400">
+              <div className="p-8 text-center text-xs text-slate-500">
                 Nenhum jovem encontrado nesta seleção.
               </div>
             ) : (
@@ -732,7 +732,7 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
                 {/* Desktop Compact Table */}
                 <div className="hidden md:block overflow-x-auto">
                   <table className="w-full text-xs text-left">
-                    <thead className="bg-[#0B1117] text-slate-400 border-b border-white/10">
+                    <thead className="bg-[#F4F7F5] text-slate-500 border-b border-[#E2E8E5]">
                       <tr>
                         <th className="py-2.5 px-4 font-semibold">Atleta</th>
                         <th className="py-2.5 px-3 font-semibold">Pos / Perfil</th>
@@ -743,7 +743,7 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
                         <th className="py-2.5 px-4 font-semibold text-right">Gestão</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-white/6">
+                    <tbody className="divide-y divide-[#EDF2EF]">
                       {filteredRoster.map((p) => {
                         const obs = assessmentsById[p.id];
                         const lastDev = p.youthDevelopmentHistory?.[p.youthDevelopmentHistory.length - 1];
@@ -770,19 +770,19 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => onInspectPlayer(p)}
-                                    className="font-semibold text-white hover:text-emerald-400 cursor-pointer text-left truncate block"
+                                    className="font-semibold text-slate-900 hover:text-emerald-700 cursor-pointer text-left truncate block"
                                   >
                                     {p.name}
                                   </button>
-                                  <div className="text-[11px] text-slate-400 font-mono tabular-nums flex flex-wrap items-center gap-x-1.5">
+                                  <div className="text-[11px] text-slate-500 font-mono tabular-nums flex flex-wrap items-center gap-x-1.5">
                                     <span className="whitespace-nowrap">{p.age} anos</span>
                                     {p.ageLimitWarning && (
-                                      <span className="text-amber-400 font-sans font-semibold whitespace-nowrap">
+                                      <span className="text-amber-700 font-sans font-semibold whitespace-nowrap">
                                         · Limite etário
                                       </span>
                                     )}
                                     {!p.ageLimitWarning && obs.readyForPromotion && (
-                                      <span className="text-emerald-400 font-sans font-semibold whitespace-nowrap">
+                                      <span className="text-emerald-700 font-sans font-semibold whitespace-nowrap">
                                         · Pronto p/ subir
                                       </span>
                                     )}
@@ -792,7 +792,7 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
                             </td>
 
                             <td className="py-2.5 px-3">
-                              <div className="font-mono font-semibold text-white">
+                              <div className="font-mono font-semibold text-slate-900">
                                 {p.position}
                                 {p.secondaryPositions?.[0] && (
                                   <span className="text-slate-500 font-normal">
@@ -800,12 +800,12 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
                                   </span>
                                 )}
                               </div>
-                              <div className="text-[11px] text-slate-400 truncate max-w-[165px]">
+                              <div className="text-[11px] text-slate-500 truncate max-w-[165px]">
                                 {p.playingProfile}
                               </div>
                             </td>
 
-                            <td className="py-2.5 px-3 font-mono tabular-nums text-[11px] text-sky-300">
+                            <td className="py-2.5 px-3 font-mono tabular-nums text-[11px] text-sky-700">
                               <div>{obs.strengths.slice(0, 2).join(' · ')}</div>
                               <div className="text-slate-500 font-sans">
                                 {p.personality.archetype}
@@ -813,7 +813,7 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
                             </td>
 
                             <td className="py-2.5 px-3 whitespace-nowrap">
-                              <div className="font-semibold text-emerald-300">
+                              <div className="font-semibold text-emerald-700">
                                 {obs.estimatedPotentialBand}
                               </div>
                               <div className="text-[11px] text-slate-500 font-mono tabular-nums">
@@ -826,11 +826,11 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
                                 const diag = devDiagnosticsById[p.id];
                                 return (
                                   <div>
-                                    <div className="text-[11px] text-slate-200 font-medium truncate max-w-[175px]">
+                                    <div className="text-[11px] text-slate-800 font-medium truncate max-w-[175px]">
                                       {diag.planShortLabel} · {diag.intensityLabel}
                                       {(diag.conditionLabel === 'Sobrecarga' ||
                                         diag.conditionLabel === 'Lesionado') && (
-                                        <span className="text-rose-400 font-semibold">
+                                        <span className="text-rose-700 font-semibold">
                                           {' '}
                                           · {diag.conditionLabel}
                                         </span>
@@ -841,7 +841,7 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
                                         {trendMeta.label}
                                       </div>
                                     ) : (
-                                      <div className="text-[11px] text-slate-400">
+                                      <div className="text-[11px] text-slate-500">
                                         {diag.recentEvolutionLabel}
                                       </div>
                                     )}
@@ -851,10 +851,10 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
                             </td>
 
                             <td className="py-2.5 px-3 whitespace-nowrap font-mono tabular-nums">
-                              <div className="text-slate-200 font-sans">
+                              <div className="text-slate-800 font-sans">
                                 {CONTRACT_LABELS[p.youthContractType ?? 'formacao']} · {p.contractYears}a
                               </div>
-                              <div className="text-[11px] text-slate-400">
+                              <div className="text-[11px] text-slate-500">
                                 {formatMoney(p.wage, false)}/sem
                               </div>
                             </td>
@@ -869,7 +869,7 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
                                   }}
                                   aria-label={`Plano individual de ${p.name}`}
                                   title="Gerenciar plano de desenvolvimento individual"
-                                  className="px-2 py-1.5 rounded-md bg-[#19232E] hover:bg-[#233140] border border-white/10 text-slate-200 text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                                  className="px-2 py-1.5 rounded-md bg-[#EDF2EF] hover:bg-[#E2E8E5] border border-[#E2E8E5] text-slate-800 text-[11px] font-semibold cursor-pointer whitespace-nowrap"
                                 >
                                   Plano
                                 </button>
@@ -881,7 +881,7 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
                                       const val = e.target.value as YouthCategoryId;
                                       if (val) onMoveCategory(p.id, val);
                                     }}
-                                    className="bg-[#0B1117] border border-white/12 rounded-md px-2 py-1 text-[11px] text-slate-200 cursor-pointer"
+                                    className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-md px-2 py-1 text-[11px] text-slate-800 cursor-pointer"
                                   >
                                     <option value="">Mover...</option>
                                     {compatibleCats.map((cid) => (
@@ -897,7 +897,7 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
                                     type="button"
                                     onClick={() => onPromotePlayer(p.id)}
                                     title="Promover definitivamente ao elenco profissional"
-                                    className="px-2.5 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                    className="px-2.5 py-1.5 rounded-md bg-[#0F764A] hover:bg-[#0B5E3A] text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                                   >
                                     <ArrowUpRight className="w-3 h-3" />
                                     Promover
@@ -926,7 +926,7 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
                                           ? 'Assinar vínculo profissional de base (4 anos)'
                                           : 'Renovar vínculo de formação (3 anos)'
                                     }
-                                    className="p-1.5 rounded-md bg-[#19232E] hover:bg-[#233140] border border-white/10 text-sky-300 cursor-pointer"
+                                    className="p-1.5 rounded-md bg-[#EDF2EF] hover:bg-[#E2E8E5] border border-[#E2E8E5] text-sky-700 cursor-pointer"
                                   >
                                     <FileSignature className="w-3.5 h-3.5" />
                                   </button>
@@ -949,7 +949,7 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
                                     onClick={() => setConfirmReleaseId(p.id)}
                                     aria-label={`Dispensar ${p.name}`}
                                     title="Dispensar atleta da base"
-                                    className="p-1.5 rounded-md bg-[#0B1117] hover:bg-rose-950/60 border border-white/10 text-slate-400 hover:text-rose-300 cursor-pointer"
+                                    className="p-1.5 rounded-md bg-[#F4F7F5] hover:bg-rose-50 border border-[#E2E8E5] text-slate-500 hover:text-rose-700 cursor-pointer"
                                   >
                                     <UserMinus className="w-3.5 h-3.5" />
                                   </button>
@@ -964,7 +964,7 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
                 </div>
 
                 {/* Mobile Cards (Zero Horizontal Overflow) */}
-                <div className="md:hidden divide-y divide-white/8">
+                <div className="md:hidden divide-y divide-[#EDF2EF]">
                   {filteredRoster.map((p) => {
                     const obs = assessmentsById[p.id];
                     const lastDev = p.youthDevelopmentHistory?.[p.youthDevelopmentHistory.length - 1];
@@ -992,16 +992,16 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
                               age={p.age}
                             />
                             <div className="min-w-0">
-                              <div className="font-semibold text-sm text-white truncate">
+                              <div className="font-semibold text-sm text-slate-900 truncate">
                                 {p.name}
                               </div>
-                              <div className="text-[11px] text-slate-400">
+                              <div className="text-[11px] text-slate-500">
                                 {p.position} · {p.age}a · {p.playingProfile}
                               </div>
                             </div>
                           </button>
                           <div className="text-right shrink-0">
-                            <div className="text-xs font-semibold text-emerald-300">
+                            <div className="text-xs font-semibold text-emerald-700">
                               {obs.estimatedPotentialBand}
                             </div>
                             <div className="text-[10px] text-slate-500 font-mono">
@@ -1010,17 +1010,17 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
                           </div>
                         </div>
 
-                        <div className="text-[11px] font-mono tabular-nums text-sky-300">
+                        <div className="text-[11px] font-mono tabular-nums text-sky-700">
                           {obs.strengths.slice(0, 2).join(' · ')}
                         </div>
 
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
                           <span>
                             {CONTRACT_LABELS[p.youthContractType ?? 'formacao']} ({p.contractYears}a) ·{' '}
                             {formatMoney(p.wage, false)}/sem
                           </span>
                           {p.ageLimitWarning ? (
-                            <span className="text-amber-400 font-semibold">Limite etário</span>
+                            <span className="text-amber-700 font-semibold">Limite etário</span>
                           ) : trendMeta ? (
                             <span className={`font-semibold ${trendMeta.className}`}>
                               {trendMeta.label}
@@ -1035,14 +1035,14 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
                               setDevSelectedPlayerId(p.id);
                               setActiveSection('development');
                             }}
-                            className="px-2.5 py-1.5 rounded-md bg-[#19232E] border border-white/10 text-emerald-300 text-[11px] font-semibold cursor-pointer"
+                            className="px-2.5 py-1.5 rounded-md bg-[#EDF2EF] border border-[#E2E8E5] text-emerald-700 text-[11px] font-semibold cursor-pointer"
                           >
                             Plano
                           </button>
                           <button
                             type="button"
                             onClick={() => onInspectPlayer(p)}
-                            className="px-2.5 py-1.5 rounded-md bg-[#19232E] text-slate-200 text-[11px] font-semibold cursor-pointer"
+                            className="px-2.5 py-1.5 rounded-md bg-[#EDF2EF] text-slate-800 text-[11px] font-semibold cursor-pointer"
                           >
                             Dossiê
                           </button>
@@ -1050,7 +1050,7 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
                             <button
                               type="button"
                               onClick={() => onPromotePlayer(p.id)}
-                              className="px-2.5 py-1.5 rounded-md bg-emerald-600 text-white text-[11px] font-semibold cursor-pointer"
+                              className="px-2.5 py-1.5 rounded-md bg-[#0F764A] text-white text-[11px] font-semibold cursor-pointer"
                             >
                               Promover
                             </button>
@@ -1065,7 +1065,7 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
                                   p.age >= 16 ? 4 : 3,
                                 )
                               }
-                              className="px-2.5 py-1.5 rounded-md bg-[#19232E] border border-white/10 text-sky-300 text-[11px] font-semibold cursor-pointer"
+                              className="px-2.5 py-1.5 rounded-md bg-[#EDF2EF] border border-[#E2E8E5] text-sky-700 text-[11px] font-semibold cursor-pointer"
                             >
                               {p.youthContractType === 'profissional' ? 'Renovar' : 'Contrato'}
                             </button>
@@ -1078,7 +1078,7 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
                                 const val = e.target.value as YouthCategoryId;
                                 if (val) onMoveCategory(p.id, val);
                               }}
-                              className="bg-[#0B1117] border border-white/12 rounded-md px-2 py-1.5 text-[11px] text-slate-200"
+                              className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-md px-2 py-1.5 text-[11px] text-slate-800"
                             >
                               <option value="">Mover...</option>
                               {compatibleCats.map((cid) => (
@@ -1103,7 +1103,7 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
                             <button
                               type="button"
                               onClick={() => setConfirmReleaseId(p.id)}
-                              className="px-2.5 py-1.5 rounded-md bg-[#0B1117] border border-white/10 text-slate-400 text-[11px] font-semibold cursor-pointer"
+                              className="px-2.5 py-1.5 rounded-md bg-[#F4F7F5] border border-[#E2E8E5] text-slate-500 text-[11px] font-semibold cursor-pointer"
                             >
                               Dispensar
                             </button>
@@ -1122,18 +1122,18 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
       {/* Bottom 2-Column Executive Section: Alerts/Highlights + Infrastructure Progression */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left: Alerts & Standouts */}
-        <div className="lg:col-span-5 bg-[#121A22] border border-white/10 rounded-xl overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-white/10 flex items-center justify-between">
-            <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-emerald-400" />
+        <div className="lg:col-span-5 bg-white border border-[#E2E8E5] rounded-xl overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-[#E2E8E5] flex items-center justify-between">
+            <h2 className="font-display text-base font-bold text-slate-900 flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-emerald-700" />
               Radar da Diretoria ({alertPlayers.length})
             </h2>
-            <span className="text-[11px] text-slate-400">Promoção & Limite Etário</span>
+            <span className="text-[11px] text-slate-500">Promoção & Limite Etário</span>
           </div>
 
-          <div className="divide-y divide-white/8 max-h-[340px] overflow-y-auto">
+          <div className="divide-y divide-[#EDF2EF] max-h-[340px] overflow-y-auto">
             {alertPlayers.length === 0 ? (
-              <div className="p-6 text-xs text-slate-400 text-center">
+              <div className="p-6 text-xs text-slate-500 text-center">
                 Nenhum jovem atingiu o limite de idade ou sinalização imediata de promoção nesta temporada.
               </div>
             ) : (
@@ -1149,18 +1149,18 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
                       <button
                         type="button"
                         onClick={() => onInspectPlayer(p)}
-                        className="text-xs font-semibold text-white hover:text-emerald-400 cursor-pointer truncate block text-left"
+                        className="text-xs font-semibold text-slate-900 hover:text-emerald-700 cursor-pointer truncate block text-left"
                       >
                         {p.name} ({p.position})
                       </button>
-                      <div className="text-[11px] text-slate-400 flex items-center gap-1.5 flex-wrap">
+                      <div className="text-[11px] text-slate-500 flex items-center gap-1.5 flex-wrap">
                         <span>
                           {catLabel} · {p.age} anos · {obs.estimatedPotentialBand}
                         </span>
                       </div>
                       <div
                         className={`text-[11px] mt-0.5 flex items-center gap-1 ${
-                          p.ageLimitWarning ? 'text-amber-400' : 'text-emerald-400'
+                          p.ageLimitWarning ? 'text-amber-700' : 'text-emerald-700'
                         }`}
                       >
                         {p.ageLimitWarning ? (
@@ -1181,7 +1181,7 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
                       <button
                         type="button"
                         onClick={() => onPromotePlayer(p.id)}
-                        className="px-2.5 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                        className="px-2.5 py-1.5 rounded-md bg-[#0F764A] hover:bg-[#0B5E3A] text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap"
                       >
                         Promover
                       </button>
@@ -1194,23 +1194,23 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
         </div>
 
         {/* Right: Progressive Youth Infrastructure (Levels 1-5) */}
-        <div className="lg:col-span-7 bg-[#121A22] border border-white/10 rounded-xl overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-white/10 flex flex-wrap items-center justify-between gap-2">
+        <div className="lg:col-span-7 bg-white border border-[#E2E8E5] rounded-xl overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-[#E2E8E5] flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
-                <Building2 className="w-4 h-4 text-emerald-400" />
+              <h2 className="font-display text-base font-bold text-slate-900 flex items-center gap-2">
+                <Building2 className="w-4 h-4 text-emerald-700" />
                 Infraestrutura da Academia de Base
               </h2>
-              <p className="text-[11px] text-slate-400 mt-0.5">
+              <p className="text-[11px] text-slate-500 mt-0.5">
                 Eleva capacidade, desbloqueia categorias e melhora treino, recuperação e retenção de talentos — com custo semanal recorrente.
               </p>
             </div>
-            <span className="font-mono text-xs font-bold text-emerald-400 tabular-nums">
+            <span className="font-mono text-xs font-bold text-emerald-700 tabular-nums">
               Nível {infraLevel}/5
             </span>
           </div>
 
-          <div className="divide-y divide-white/8">
+          <div className="divide-y divide-[#EDF2EF]">
             {[1, 2, 3, 4, 5].map((lvl) => {
               const tier = YOUTH_INFRASTRUCTURE_TIERS[lvl];
               const unlocked = lvl <= infraLevel;
@@ -1219,20 +1219,20 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
                 <div
                   key={lvl}
                   className={`px-5 py-3 flex flex-wrap items-center justify-between gap-3 ${
-                    lvl === infraLevel ? 'bg-emerald-950/25' : ''
+                    lvl === infraLevel ? 'bg-[#E9F7F0]' : ''
                   }`}
                 >
                   <div className="min-w-0">
-                    <div className="text-xs font-bold text-white flex items-center gap-2">
-                      <span className="font-mono text-emerald-400">N{lvl}</span>
+                    <div className="text-xs font-bold text-slate-900 flex items-center gap-2">
+                      <span className="font-mono text-emerald-700">N{lvl}</span>
                       <span>{tier.name}</span>
                       {lvl === infraLevel && (
-                        <span className="text-[10px] font-semibold text-emerald-300 uppercase tracking-wider">
+                        <span className="text-[10px] font-semibold text-emerald-700 uppercase tracking-wider">
                           · Atual
                         </span>
                       )}
                     </div>
-                    <div className="text-[11px] text-slate-400 mt-0.5">
+                    <div className="text-[11px] text-slate-500 mt-0.5">
                       {tier.unlockedCategories.map((c) => YOUTH_CATEGORY_SPECS[c].label).join(', ')} ·{' '}
                       {tier.capacityPerCategory} vagas/cat. · Retenção +{tier.retentionBonus}% ·{' '}
                       {lvl === infraLevel
@@ -1243,7 +1243,7 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
 
                   <div className="shrink-0">
                     {unlocked ? (
-                      <span className="text-[11px] font-semibold text-emerald-400 inline-flex items-center gap-1">
+                      <span className="text-[11px] font-semibold text-emerald-700 inline-flex items-center gap-1">
                         <Users className="w-3.5 h-3.5" />
                         Ativa
                       </span>
@@ -1252,7 +1252,7 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
                         type="button"
                         disabled={club.balance < nextUpgradeCost}
                         onClick={onUpgradeInfrastructure}
-                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-800 disabled:text-slate-500 text-white text-[11px] font-semibold font-mono tabular-nums cursor-pointer whitespace-nowrap"
+                        className="px-3 py-1.5 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] disabled:bg-[#EDF2EF] disabled:text-slate-500 text-white text-[11px] font-semibold font-mono tabular-nums cursor-pointer whitespace-nowrap"
                       >
                         Expandir ({formatMoney(nextUpgradeCost)})
                       </button>

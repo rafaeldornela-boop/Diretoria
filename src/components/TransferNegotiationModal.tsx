@@ -82,30 +82,30 @@ interface TransferNegotiationModalProps {
 function signalClasses(tone: 'red' | 'amber' | 'sky' | 'emerald' | 'slate'): string {
   switch (tone) {
     case 'emerald':
-      return 'bg-emerald-950/60 border-emerald-500/40 text-emerald-200';
+      return 'bg-[#E9F7F0] border-emerald-200 text-emerald-700';
     case 'sky':
-      return 'bg-sky-950/60 border-sky-500/40 text-sky-200';
+      return 'bg-sky-50 border-sky-200 text-sky-700';
     case 'amber':
-      return 'bg-amber-950/60 border-amber-500/40 text-amber-200';
+      return 'bg-amber-50 border-amber-200 text-amber-700';
     case 'red':
-      return 'bg-red-950/60 border-red-500/40 text-red-200';
+      return 'bg-rose-50 border-rose-200 text-rose-700';
     default:
-      return 'bg-slate-900/80 border-white/15 text-slate-300';
+      return 'bg-[#F8FAF9] border-[#CBD5D0] text-slate-700';
   }
 }
 
 function relationTextTone(tone: 'emerald' | 'sky' | 'slate' | 'amber' | 'red'): string {
   switch (tone) {
     case 'emerald':
-      return 'text-emerald-300';
+      return 'text-emerald-700';
     case 'sky':
-      return 'text-sky-300';
+      return 'text-sky-700';
     case 'amber':
-      return 'text-amber-300';
+      return 'text-amber-700';
     case 'red':
-      return 'text-red-300';
+      return 'text-rose-700';
     default:
-      return 'text-slate-300';
+      return 'text-slate-700';
   }
 }
 
@@ -374,16 +374,16 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 sm:p-4"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/45 backdrop-blur-[2px] p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label={`Negociação por ${player.name}`}
     >
-      <div className="w-full max-w-4xl bg-[#121A22] border border-white/15 rounded-xl shadow-2xl overflow-hidden max-h-[93vh] flex flex-col">
+      <div className="w-full max-w-4xl bg-white border border-[#CBD5D0] rounded-t-2xl sm:rounded-2xl shadow-2xl overflow-hidden max-h-[94dvh] sm:max-h-[92vh] flex flex-col pb-safe">
         {/* Header */}
-        <div className="flex items-start justify-between gap-4 px-5 sm:px-6 py-4 border-b border-white/10 bg-[#0F161E] shrink-0">
+        <div className="flex items-start justify-between gap-4 px-5 sm:px-6 py-4 border-b border-[#E2E8E5] bg-[#F8FAF9] shrink-0">
           <div className="min-w-0">
-            <div className="text-xs text-slate-400 flex flex-wrap items-center gap-2">
+            <div className="text-xs text-slate-500 flex flex-wrap items-center gap-2">
               <span>
                 {canLoanOut
                   ? `Empréstimo de Saída · ${buyingClub.name}`
@@ -396,7 +396,7 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                         : `Fase 2 · Contrato com ${player.name} & ${agent.name}`}
               </span>
             </div>
-            <h2 className="font-display text-lg sm:text-xl font-bold text-white truncate mt-0.5">
+            <h2 className="font-display text-lg sm:text-xl font-bold text-slate-900 truncate mt-0.5">
               {canLoanOut || mode === 'loan' ? 'Empréstimo:' : 'Mesa de Negociação:'}{' '}
               {player.name} ({player.position} · {player.age} anos)
             </h2>
@@ -405,7 +405,7 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
             type="button"
             onClick={onClose}
             aria-label="Fechar negociação"
-            className="p-2 rounded-lg bg-[#19232E] hover:bg-[#233140] text-slate-300 cursor-pointer shrink-0"
+            className="p-2 rounded-lg bg-[#EDF2EF] hover:bg-[#E2E8E5] text-slate-700 cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
@@ -414,14 +414,14 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
         {/* Mode Switch (preserves existing loan entry point without altering loan logic) */}
         {canLoanIn && !canLoanOut && !isCompleted && (
           <div className="px-5 sm:px-6 pt-3 shrink-0">
-            <div className="grid grid-cols-2 gap-2 p-1 rounded-lg bg-[#0B1117] border border-white/10 max-w-md">
+            <div className="grid grid-cols-2 gap-2 p-1 rounded-lg bg-[#F4F7F5] border border-[#E2E8E5] max-w-md">
               <button
                 type="button"
                 onClick={() => setMode('transfer')}
                 className={`py-1.5 px-3 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
                   mode === 'transfer'
-                    ? 'bg-emerald-600 text-white'
-                    : 'text-slate-300 hover:text-white'
+                    ? 'bg-[#0F764A] text-white'
+                    : 'text-slate-700 hover:text-slate-900'
                 }`}
               >
                 Negociação Definitiva
@@ -432,7 +432,7 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                 className={`py-1.5 px-3 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
                   mode === 'loan'
                     ? 'bg-sky-600 text-white'
-                    : 'text-slate-300 hover:text-white'
+                    : 'text-slate-700 hover:text-slate-900'
                 }`}
               >
                 Proposta de Empréstimo
@@ -448,17 +448,21 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
               {/* Stage Progress & Qualitative Relationships Strip */}
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
                 {/* Stepper */}
-                <div className="lg:col-span-5 bg-[#0B1117] border border-white/10 rounded-lg p-3 flex items-center gap-3 text-xs">
+                <div className="lg:col-span-5 bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg p-3 flex items-center gap-3 text-xs">
                   {!isFreeAgent ? (
                     <>
                       <div
                         className={`flex-1 rounded-md px-2.5 py-2 border ${
                           effectiveStage === 'clube'
-                            ? 'bg-emerald-600/15 border-emerald-500/40 text-white'
-                            : 'bg-emerald-950/30 border-emerald-500/20 text-emerald-300'
+                            ? 'bg-[#0F764A] border-[#0F764A] text-white'
+                            : 'bg-[#E9F7F0] border-emerald-200 text-emerald-800'
                         }`}
                       >
-                        <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                        <div
+                          className={`text-[10px] uppercase tracking-wider ${
+                            effectiveStage === 'clube' ? 'text-emerald-100' : 'text-emerald-700'
+                          }`}
+                        >
                           Fase 1
                         </div>
                         <div className="font-semibold flex items-center gap-1.5 mt-0.5">
@@ -469,13 +473,17 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                       <div
                         className={`flex-1 rounded-md px-2.5 py-2 border ${
                           effectiveStage === 'pessoal'
-                            ? 'bg-emerald-600/15 border-emerald-500/40 text-white'
+                            ? 'bg-[#0F764A] border-[#0F764A] text-white'
                             : effectiveStage === 'concluida'
-                              ? 'bg-emerald-950/30 border-emerald-500/20 text-emerald-300'
-                              : 'bg-[#121A22] border-white/8 text-slate-500'
+                              ? 'bg-[#E9F7F0] border-emerald-200 text-emerald-800'
+                              : 'bg-white border-[#E2E8E5] text-slate-600'
                         }`}
                       >
-                        <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                        <div
+                          className={`text-[10px] uppercase tracking-wider ${
+                            effectiveStage === 'pessoal' ? 'text-emerald-100' : 'text-slate-500'
+                          }`}
+                        >
                           Fase 2
                         </div>
                         <div className="font-semibold flex items-center gap-1.5 mt-0.5">
@@ -485,8 +493,8 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                       </div>
                     </>
                   ) : (
-                    <div className="flex-1 rounded-md px-3 py-2 bg-emerald-600/15 border border-emerald-500/40 text-emerald-100">
-                      <div className="text-[10px] uppercase tracking-wider text-emerald-300">
+                    <div className="flex-1 rounded-md px-3 py-2 bg-[#E9F7F0] border border-emerald-300 text-emerald-950">
+                      <div className="text-[10px] uppercase tracking-wider text-emerald-700 font-semibold">
                         Agente Livre · Sem Taxa entre Clubes
                       </div>
                       <div className="font-semibold mt-0.5">
@@ -497,10 +505,10 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                 </div>
 
                 {/* 3 Independent Qualitative Relationships (NO raw numbers!) */}
-                <div className="lg:col-span-7 bg-[#0B1117] border border-white/10 rounded-lg p-3 grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                <div className="lg:col-span-7 bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg p-3 grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
                   {clubRelStatus && sellingClub ? (
                     <div className="min-w-0">
-                      <div className="text-[10px] uppercase tracking-wider text-slate-400 truncate">
+                      <div className="text-[10px] uppercase tracking-wider text-slate-500 truncate">
                         Relação c/ {sellingClub.shortName}
                       </div>
                       <div className={`font-semibold mt-0.5 ${relationTextTone(clubRelStatus.tone)}`}>
@@ -509,14 +517,14 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                     </div>
                   ) : (
                     <div className="min-w-0">
-                      <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                      <div className="text-[10px] uppercase tracking-wider text-slate-500">
                         Vínculo Atual
                       </div>
-                      <div className="font-semibold text-emerald-300 mt-0.5">Livre no Mercado</div>
+                      <div className="font-semibold text-emerald-700 mt-0.5">Livre no Mercado</div>
                     </div>
                   )}
                   <div className="min-w-0">
-                    <div className="text-[10px] uppercase tracking-wider text-slate-400 truncate">
+                    <div className="text-[10px] uppercase tracking-wider text-slate-500 truncate">
                       Relação c/ Atleta
                     </div>
                     <div className={`font-semibold mt-0.5 ${relationTextTone(playerRelStatus.tone)}`}>
@@ -524,7 +532,7 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                     </div>
                   </div>
                   <div className="min-w-0">
-                    <div className="text-[10px] uppercase tracking-wider text-slate-400 truncate">
+                    <div className="text-[10px] uppercase tracking-wider text-slate-500 truncate">
                       Agente · {agent.name}
                     </div>
                     <div className={`font-semibold mt-0.5 ${relationTextTone(agentRelStatus.tone)}`}>
@@ -558,14 +566,14 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
 
               {/* Completed or Closed Terminal State */}
               {isTransferCompleted ? (
-                <div className="bg-emerald-950/35 border border-emerald-500/35 rounded-xl p-5 space-y-4 text-xs">
+                <div className="bg-[#E9F7F0] border border-emerald-200 rounded-xl p-5 space-y-4 text-xs">
                   <div className="flex items-start gap-3">
-                    <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
+                    <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
                     <div className="space-y-1">
-                      <div className="text-sm font-bold text-white">
+                      <div className="text-sm font-bold text-slate-900">
                         Contratação concluída: {player.name} é o novo reforço do {buyingClub.name}!
                       </div>
-                      <p className="text-emerald-200/90">
+                      <p className="text-emerald-700/90">
                         Todos os compromissos financeiros (entrada, luvas, comissão, parcelas futuras e bônus condicionais) foram registrados no departamento financeiro e a promessa de função foi vinculada ao contrato.
                       </p>
                     </div>
@@ -574,24 +582,24 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                     <button
                       type="button"
                       onClick={onClose}
-                      className="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer"
+                      className="px-5 py-2 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] text-white font-semibold cursor-pointer"
                     >
                       Concluir
                     </button>
                   </div>
                 </div>
               ) : isTransferClosed ? (
-                <div className="bg-red-950/35 border border-red-500/35 rounded-xl p-5 space-y-3 text-xs">
+                <div className="bg-rose-50 border border-rose-200 rounded-xl p-5 space-y-3 text-xs">
                   <div className="flex items-start gap-3">
-                    <AlertTriangle className="w-5 h-5 text-red-400 shrink-0 mt-0.5" />
+                    <AlertTriangle className="w-5 h-5 text-rose-700 shrink-0 mt-0.5" />
                     <div className="space-y-1">
-                      <div className="text-sm font-bold text-white">Negociação encerrada</div>
-                      <p className="text-red-200/90">
+                      <div className="text-sm font-bold text-slate-900">Negociação encerrada</div>
+                      <p className="text-rose-700/90">
                         {session?.closedReason ||
                           'A outra parte decidiu encerrar as conversas após a falta de convergência nas propostas.'}
                       </p>
                       {session?.cooldownUntilSeason && session?.cooldownUntilRound && (
-                        <p className="text-[11px] text-slate-300">
+                        <p className="text-[11px] text-slate-700">
                           Nova abordagem liberada a partir de T{session.cooldownUntilSeason} · S
                           {session.cooldownUntilRound}.
                         </p>
@@ -602,7 +610,7 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                     <button
                       type="button"
                       onClick={onClose}
-                      className="px-4 py-2 rounded-lg bg-[#19232E] hover:bg-[#233140] text-slate-200 font-semibold cursor-pointer"
+                      className="px-4 py-2 rounded-lg bg-[#EDF2EF] hover:bg-[#E2E8E5] text-slate-800 font-semibold cursor-pointer"
                     >
                       Fechar Mesa
                     </button>
@@ -614,13 +622,13 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                   <div className="lg:col-span-7 space-y-4">
                     {effectiveStage === 'clube' && sellingClub ? (
                       <form onSubmit={handleClubOfferSubmit} className="space-y-4">
-                        <div className="bg-[#0B1117] border border-white/10 rounded-xl p-4 space-y-4">
-                          <div className="flex items-center justify-between border-b border-white/8 pb-2.5">
-                            <h3 className="text-sm font-bold text-white flex items-center gap-2 min-w-0">
-                              <Building2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                        <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-xl p-4 space-y-4">
+                          <div className="flex items-center justify-between border-b border-[#E2E8E5] pb-2.5">
+                            <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2 min-w-0">
+                              <Building2 className="w-4 h-4 text-emerald-700 shrink-0" />
                               <span className="truncate">Condições para {sellingClub.name}</span>
                             </h3>
-                            <span className="text-[11px] font-mono text-slate-400 whitespace-nowrap shrink-0">
+                            <span className="text-[11px] font-mono text-slate-500 whitespace-nowrap shrink-0">
                               Ref. Mercado: {formatMoney(player.marketValue)} · {player.contractYears}a
                             </span>
                           </div>
@@ -628,10 +636,10 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                           {/* Upfront Fee */}
                           <div>
                             <div className="flex justify-between text-xs mb-1">
-                              <label htmlFor="club-upfront-input" className="text-slate-300 font-medium">
+                              <label htmlFor="club-upfront-input" className="text-slate-700 font-medium">
                                 Pagamento à Vista (R$)
                               </label>
-                              <span className="font-mono font-bold text-emerald-400 tabular-nums">
+                              <span className="font-mono font-bold text-emerald-700 tabular-nums">
                                 {formatMoney(clubOffer.upfrontFee)}
                               </span>
                             </div>
@@ -658,11 +666,11 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                               <div className="flex justify-between text-xs mb-1">
                                 <label
                                   htmlFor="club-installments-input"
-                                  className="text-slate-300 font-medium"
+                                  className="text-slate-700 font-medium"
                                 >
                                   Parcelas Futuras (Total)
                                 </label>
-                                <span className="font-mono font-bold text-sky-300 tabular-nums">
+                                <span className="font-mono font-bold text-sky-700 tabular-nums">
                                   {formatMoney(clubOffer.installmentsTotal)}
                                 </span>
                               </div>
@@ -685,7 +693,7 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                             <div>
                               <label
                                 htmlFor="club-inst-seasons"
-                                className="block text-[11px] text-slate-400 mb-1"
+                                className="block text-[11px] text-slate-500 mb-1"
                               >
                                 Prazo
                               </label>
@@ -698,7 +706,7 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                                     installmentSeasons: Number(e.target.value) as 1 | 2 | 3,
                                   }))
                                 }
-                                className="w-full bg-[#121A22] border border-white/12 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                                className="w-full bg-white border border-[#E2E8E5] rounded-lg px-2.5 py-1.5 text-xs text-slate-900"
                               >
                                 <option value={1}>1 temporada</option>
                                 <option value={2}>2 temporadas</option>
@@ -711,10 +719,10 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                             <div>
                               <div className="flex justify-between text-xs mb-1">
-                                <label htmlFor="club-addons-input" className="text-slate-300 font-medium">
+                                <label htmlFor="club-addons-input" className="text-slate-700 font-medium">
                                   Bônus por Metas (18 jogos)
                                 </label>
-                                <span className="font-mono text-amber-300 font-semibold tabular-nums">
+                                <span className="font-mono text-amber-700 font-semibold tabular-nums">
                                   {formatMoney(clubOffer.performanceAddOns)}
                                 </span>
                               </div>
@@ -737,10 +745,10 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
 
                             <div>
                               <div className="flex justify-between text-xs mb-1">
-                                <label htmlFor="club-sellon-input" className="text-slate-300 font-medium">
+                                <label htmlFor="club-sellon-input" className="text-slate-700 font-medium">
                                   % de Futura Venda
                                 </label>
-                                <span className="font-mono text-white font-semibold tabular-nums">
+                                <span className="font-mono text-slate-900 font-semibold tabular-nums">
                                   {clubOffer.sellOnPct}%
                                 </span>
                               </div>
@@ -766,7 +774,7 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                           <div>
                             <label
                               htmlFor="club-swap-select"
-                              className="block text-xs text-slate-300 font-medium mb-1"
+                              className="block text-xs text-slate-700 font-medium mb-1"
                             >
                               Incluir Jogador na Negociação (Opcional)
                             </label>
@@ -779,7 +787,7 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                                   includedPlayerId: e.target.value || null,
                                 }))
                               }
-                              className="w-full bg-[#121A22] border border-white/12 rounded-lg px-3 py-2 text-xs text-white"
+                              className="w-full bg-white border border-[#E2E8E5] rounded-lg px-3 py-2 text-xs text-slate-900"
                             >
                               <option value="">Nenhum jogador envolvido</option>
                               {eligibleSwaps.map((sp) => (
@@ -792,8 +800,8 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                         </div>
 
                         {formError && (
-                          <div className="p-3 rounded-lg bg-red-950/50 border border-red-500/40 text-xs text-red-200 flex items-start gap-2">
-                            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-400" />
+                          <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700 flex items-start gap-2">
+                            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-700" />
                             <span>{formError}</span>
                           </div>
                         )}
@@ -805,7 +813,7 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                               onCancelNegotiation(player.id);
                               onClose();
                             }}
-                            className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-[#19232E] hover:bg-red-950/60 border border-white/10 text-slate-300 hover:text-red-200 cursor-pointer"
+                            className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-[#EDF2EF] hover:bg-rose-50 border border-[#E2E8E5] text-slate-700 hover:text-rose-700 cursor-pointer"
                           >
                             Encerrar Conversa
                           </button>
@@ -813,13 +821,13 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                             <button
                               type="button"
                               onClick={onClose}
-                              className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-[#19232E] hover:bg-[#233140] text-slate-200 cursor-pointer"
+                              className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-[#EDF2EF] hover:bg-[#E2E8E5] text-slate-800 cursor-pointer"
                             >
                               Pausar
                             </button>
                             <button
                               type="submit"
-                              className="px-5 py-2 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
+                              className="px-5 py-2 text-xs font-semibold rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] text-white cursor-pointer"
                             >
                               Enviar Proposta ao Clube
                             </button>
@@ -829,13 +837,13 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                     ) : (
                       /* STAGE 2: PERSONAL CONTRACT NEGOTIATION (PLAYER & AGENT) */
                       <form onSubmit={handlePersonalOfferSubmit} className="space-y-4">
-                        <div className="bg-[#0B1117] border border-white/10 rounded-xl p-4 space-y-4">
-                          <div className="flex items-center justify-between border-b border-white/8 pb-2.5">
-                            <h3 className="text-sm font-bold text-white flex items-center gap-2 min-w-0">
-                              <Briefcase className="w-4 h-4 text-emerald-400 shrink-0" />
+                        <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-xl p-4 space-y-4">
+                          <div className="flex items-center justify-between border-b border-[#E2E8E5] pb-2.5">
+                            <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2 min-w-0">
+                              <Briefcase className="w-4 h-4 text-emerald-700 shrink-0" />
                               <span className="truncate">Proposta Contratual · {player.name}</span>
                             </h3>
-                            <span className="text-[11px] font-mono text-slate-400 whitespace-nowrap shrink-0">
+                            <span className="text-[11px] font-mono text-slate-500 whitespace-nowrap shrink-0">
                               {isFreeAgent ? 'Passe Livre' : 'Clubes acordados'}
                             </span>
                           </div>
@@ -846,11 +854,11 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                               <div className="flex justify-between text-xs mb-1">
                                 <label
                                   htmlFor="personal-wage-input"
-                                  className="text-slate-300 font-medium"
+                                  className="text-slate-700 font-medium"
                                 >
                                   Salário Semanal Recorrente
                                 </label>
-                                <span className="font-mono font-bold text-emerald-400 tabular-nums">
+                                <span className="font-mono font-bold text-emerald-700 tabular-nums">
                                   {formatMoney(personalOffer.weeklyWage, false)}/sem
                                 </span>
                               </div>
@@ -873,7 +881,7 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                             <div>
                               <label
                                 htmlFor="personal-years-select"
-                                className="block text-[11px] text-slate-400 mb-1"
+                                className="block text-[11px] text-slate-500 mb-1"
                               >
                                 Duração
                               </label>
@@ -886,7 +894,7 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                                     contractYears: Number(e.target.value),
                                   }))
                                 }
-                                className="w-full bg-[#121A22] border border-white/12 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                                className="w-full bg-white border border-[#E2E8E5] rounded-lg px-2.5 py-1.5 text-xs text-slate-900"
                               >
                                 {[1, 2, 3, 4, 5].map((y) => (
                                   <option key={y} value={y}>
@@ -903,11 +911,11 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                               <div className="flex justify-between text-xs mb-1">
                                 <label
                                   htmlFor="personal-luvas-input"
-                                  className="text-slate-300 font-medium"
+                                  className="text-slate-700 font-medium"
                                 >
                                   Luvas (Pagamento Único)
                                 </label>
-                                <span className="font-mono font-bold text-amber-300 tabular-nums">
+                                <span className="font-mono font-bold text-amber-700 tabular-nums">
                                   {formatMoney(personalOffer.signingBonus)}
                                 </span>
                               </div>
@@ -935,11 +943,11 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                               <div className="flex justify-between text-xs mb-1">
                                 <label
                                   htmlFor="personal-commission-input"
-                                  className="text-slate-300 font-medium"
+                                  className="text-slate-700 font-medium"
                                 >
                                   Comissão do Agente
                                 </label>
-                                <span className="font-mono font-bold text-sky-300 tabular-nums">
+                                <span className="font-mono font-bold text-sky-700 tabular-nums">
                                   {formatMoney(personalOffer.agentCommission)}
                                 </span>
                               </div>
@@ -969,7 +977,7 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                             <div>
                               <label
                                 htmlFor="personal-role-select"
-                                className="block text-xs text-slate-300 font-medium mb-1"
+                                className="block text-xs text-slate-700 font-medium mb-1"
                               >
                                 Função Prometida no Elenco
                               </label>
@@ -984,7 +992,7 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                                     squadImportance: PROMISED_ROLE_META[nextRole].importance,
                                   }));
                                 }}
-                                className="w-full bg-[#121A22] border border-white/12 rounded-lg px-3 py-2 text-xs text-white"
+                                className="w-full bg-white border border-[#E2E8E5] rounded-lg px-3 py-2 text-xs text-slate-900"
                               >
                                 {PROMISED_ROLE_ORDER.map((r) => (
                                   <option key={r} value={r}>
@@ -993,26 +1001,26 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                                 ))}
                               </select>
                             </div>
-                            <div className="bg-[#121A22] border border-white/8 rounded-lg px-3 py-2">
-                              <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                            <div className="bg-white border border-[#E2E8E5] rounded-lg px-3 py-2">
+                              <div className="text-[10px] uppercase tracking-wider text-slate-500">
                                 Importância no Elenco
                               </div>
-                              <div className="text-xs font-semibold text-emerald-300 mt-0.5">
+                              <div className="text-xs font-semibold text-emerald-700 mt-0.5">
                                 {PROMISED_ROLE_META[personalOffer.promisedRole].importance}
                               </div>
-                              <div className="text-[10px] text-slate-400 leading-snug mt-0.5">
+                              <div className="text-[10px] text-slate-500 leading-snug mt-0.5">
                                 {PROMISED_ROLE_META[personalOffer.promisedRole].description}
                               </div>
                             </div>
                           </div>
 
                           {/* Conditional Bonuses & Clauses Disclosure (keeps UI clean, not a spreadsheet) */}
-                          <div className="border-t border-white/8 pt-3">
+                          <div className="border-t border-[#E2E8E5] pt-3">
                             <button
                               type="button"
                               onClick={() => setShowClausesSection((v) => !v)}
                               aria-expanded={showClausesSection}
-                              className="w-full flex items-center justify-between text-xs font-semibold text-slate-200 hover:text-white cursor-pointer"
+                              className="w-full flex items-center justify-between text-xs font-semibold text-slate-800 hover:text-slate-900 cursor-pointer"
                             >
                               <span>
                                 Bônus Condicionais & Cláusulas (
@@ -1025,20 +1033,20 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                                 em metas)
                               </span>
                               {showClausesSection ? (
-                                <ChevronUp className="w-4 h-4 text-slate-400" />
+                                <ChevronUp className="w-4 h-4 text-slate-500" />
                               ) : (
-                                <ChevronDown className="w-4 h-4 text-slate-400" />
+                                <ChevronDown className="w-4 h-4 text-slate-500" />
                               )}
                             </button>
 
                             {showClausesSection && (
-                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-3 pt-3 border-t border-white/6">
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-3 pt-3 border-t border-[#E2E8E5]">
                                 <div>
                                   <div className="flex justify-between text-[11px] mb-1">
-                                    <label htmlFor="bonus-app-input" className="text-slate-300">
+                                    <label htmlFor="bonus-app-input" className="text-slate-700">
                                       Bônus por Jogos (15 partidas)
                                     </label>
-                                    <span className="font-mono text-white">
+                                    <span className="font-mono text-slate-900">
                                       {formatMoney(personalOffer.appearanceBonus)}
                                     </span>
                                   </div>
@@ -1061,10 +1069,10 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
 
                                 <div>
                                   <div className="flex justify-between text-[11px] mb-1">
-                                    <label htmlFor="bonus-ga-input" className="text-slate-300">
+                                    <label htmlFor="bonus-ga-input" className="text-slate-700">
                                       Bônus Gols & Assistências
                                     </label>
-                                    <span className="font-mono text-white">
+                                    <span className="font-mono text-slate-900">
                                       {formatMoney(personalOffer.goalAssistBonus)}
                                     </span>
                                   </div>
@@ -1087,10 +1095,10 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
 
                                 <div>
                                   <div className="flex justify-between text-[11px] mb-1">
-                                    <label htmlFor="bonus-title-input" className="text-slate-300">
+                                    <label htmlFor="bonus-title-input" className="text-slate-700">
                                       Bônus por Títulos Coletivos
                                     </label>
-                                    <span className="font-mono text-white">
+                                    <span className="font-mono text-slate-900">
                                       {formatMoney(personalOffer.titleBonus)}
                                     </span>
                                   </div>
@@ -1113,10 +1121,10 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
 
                                 <div>
                                   <div className="flex justify-between text-[11px] mb-1">
-                                    <label htmlFor="bonus-perf-input" className="text-slate-300">
+                                    <label htmlFor="bonus-perf-input" className="text-slate-700">
                                       Bônus Desempenho (Nota ≥ 7,2)
                                     </label>
-                                    <span className="font-mono text-white">
+                                    <span className="font-mono text-slate-900">
                                       {formatMoney(personalOffer.performanceBonus)}
                                     </span>
                                   </div>
@@ -1140,7 +1148,7 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                                 <div>
                                   <label
                                     htmlFor="clause-release-select"
-                                    className="block text-[11px] text-slate-300 mb-1"
+                                    className="block text-[11px] text-slate-700 mb-1"
                                   >
                                     Multa Rescisória
                                   </label>
@@ -1153,7 +1161,7 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                                         releaseClause: Number(e.target.value),
                                       }))
                                     }
-                                    className="w-full bg-[#121A22] border border-white/12 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                                    className="w-full bg-white border border-[#E2E8E5] rounded-lg px-2.5 py-1.5 text-xs text-slate-900"
                                   >
                                     <option value={0}>Sem multa fixada</option>
                                     <option value={Math.round(player.marketValue * 1.6)}>
@@ -1168,7 +1176,7 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                                 <div>
                                   <label
                                     htmlFor="clause-promo-select"
-                                    className="block text-[11px] text-slate-300 mb-1"
+                                    className="block text-[11px] text-slate-700 mb-1"
                                   >
                                     Reajuste Salarial por Acesso
                                   </label>
@@ -1181,7 +1189,7 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                                         promotionWageRisePct: Number(e.target.value),
                                       }))
                                     }
-                                    className="w-full bg-[#121A22] border border-white/12 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                                    className="w-full bg-white border border-[#E2E8E5] rounded-lg px-2.5 py-1.5 text-xs text-slate-900"
                                   >
                                     <option value={0}>Sem cláusula de acesso</option>
                                     <option value={10}>+10% em caso de acesso</option>
@@ -1194,8 +1202,8 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                         </div>
 
                         {formError && (
-                          <div className="p-3 rounded-lg bg-red-950/50 border border-red-500/40 text-xs text-red-200 flex items-start gap-2">
-                            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-400" />
+                          <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700 flex items-start gap-2">
+                            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-700" />
                             <span>{formError}</span>
                           </div>
                         )}
@@ -1207,7 +1215,7 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                               onCancelNegotiation(player.id);
                               onClose();
                             }}
-                            className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-[#19232E] hover:bg-red-950/60 border border-white/10 text-slate-300 hover:text-red-200 cursor-pointer"
+                            className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-[#EDF2EF] hover:bg-rose-50 border border-[#E2E8E5] text-slate-700 hover:text-rose-700 cursor-pointer"
                           >
                             Encerrar Conversa
                           </button>
@@ -1215,13 +1223,13 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                             <button
                               type="button"
                               onClick={onClose}
-                              className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-[#19232E] hover:bg-[#233140] text-slate-200 cursor-pointer"
+                              className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-[#EDF2EF] hover:bg-[#E2E8E5] text-slate-800 cursor-pointer"
                             >
                               Pausar
                             </button>
                             <button
                               type="submit"
-                              className="px-5 py-2 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
+                              className="px-5 py-2 text-xs font-semibold rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] text-white cursor-pointer"
                             >
                               Enviar Proposta Contratual
                             </button>
@@ -1234,34 +1242,34 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                   {/* RIGHT COLUMN: REACTIONS, COUNTEROFFER & TOTAL FINANCIAL COMMITMENT */}
                   <div className="lg:col-span-5 space-y-4">
                     {/* Reactions Card */}
-                    <div className="bg-[#0B1117] border border-white/10 rounded-xl p-4 space-y-3 text-xs">
-                      <h3 className="font-semibold text-white">Reação na Mesa</h3>
+                    <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-xl p-4 space-y-3 text-xs">
+                      <h3 className="font-semibold text-slate-900">Reação na Mesa</h3>
                       {effectiveStage === 'clube' && sellingClub ? (
                         <div className="space-y-1">
-                          <div className="text-[11px] text-slate-400 font-semibold">
+                          <div className="text-[11px] text-slate-500 font-semibold">
                             {sellingClub.name}
                           </div>
-                          <p className="text-slate-200 leading-relaxed">
+                          <p className="text-slate-800 leading-relaxed">
                             {session?.clubReaction ||
                               `${sellingClub.name} aguarda sua proposta inicial pelos direitos de ${player.name}.`}
                           </p>
                         </div>
                       ) : (
                         <div className="space-y-2.5">
-                          <div className="bg-[#121A22] border border-white/8 rounded-lg p-2.5 space-y-1">
-                            <div className="text-[10px] uppercase tracking-wider text-emerald-400 font-semibold">
+                          <div className="bg-white border border-[#E2E8E5] rounded-lg p-2.5 space-y-1">
+                            <div className="text-[10px] uppercase tracking-wider text-emerald-700 font-semibold">
                               Jogador · {player.name}
                             </div>
-                            <p className="text-slate-200 leading-relaxed">
+                            <p className="text-slate-800 leading-relaxed">
                               {session?.playerReaction ||
                                 `${player.name} avalia projeto esportivo, função prometida e salário.`}
                             </p>
                           </div>
-                          <div className="bg-[#121A22] border border-white/8 rounded-lg p-2.5 space-y-1">
-                            <div className="text-[10px] uppercase tracking-wider text-sky-400 font-semibold">
+                          <div className="bg-white border border-[#E2E8E5] rounded-lg p-2.5 space-y-1">
+                            <div className="text-[10px] uppercase tracking-wider text-sky-700 font-semibold">
                               Empresário · {agent.name} ({agent.agencyName})
                             </div>
-                            <p className="text-slate-200 leading-relaxed">
+                            <p className="text-slate-800 leading-relaxed">
                               {session?.agentReaction ||
                                 `${agent.name} analisa luvas, comissão e segurança contratual do atleta.`}
                             </p>
@@ -1271,11 +1279,11 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
 
                       {/* Counteroffer Box */}
                       {effectiveStage === 'clube' && session?.clubCounterOffer && (
-                        <div className="bg-amber-950/35 border border-amber-500/35 rounded-lg p-3 space-y-2">
-                          <div className="text-[11px] font-bold text-amber-300">
+                        <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 space-y-2">
+                          <div className="text-[11px] font-bold text-amber-700">
                             Contraproposta Recebida ({sellingClub?.shortName})
                           </div>
-                          <div className="font-mono tabular-nums text-[11px] text-amber-100 space-y-0.5">
+                          <div className="font-mono tabular-nums text-[11px] text-amber-700 space-y-0.5">
                             <div>À vista: {formatMoney(session.clubCounterOffer.upfrontFee)}</div>
                             {session.clubCounterOffer.installmentsTotal > 0 && (
                               <div>
@@ -1295,7 +1303,7 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                           <button
                             type="button"
                             onClick={handleApplyClubCounter}
-                            className="w-full py-1.5 rounded-md bg-amber-600/30 hover:bg-amber-600/45 border border-amber-400/40 text-amber-100 font-semibold cursor-pointer"
+                            className="w-full py-1.5 rounded-md bg-amber-600/30 hover:bg-amber-600/45 border border-amber-400/40 text-amber-700 font-semibold cursor-pointer"
                           >
                             Aplicar Contraproposta
                           </button>
@@ -1303,11 +1311,11 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                       )}
 
                       {effectiveStage === 'pessoal' && session?.personalCounterOffer && (
-                        <div className="bg-amber-950/35 border border-amber-500/35 rounded-lg p-3 space-y-2">
-                          <div className="text-[11px] font-bold text-amber-300">
+                        <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 space-y-2">
+                          <div className="text-[11px] font-bold text-amber-700">
                             Contraproposta de Jogador & Agente
                           </div>
-                          <div className="font-mono tabular-nums text-[11px] text-amber-100 space-y-0.5">
+                          <div className="font-mono tabular-nums text-[11px] text-amber-700 space-y-0.5">
                             <div>
                               Salário:{' '}
                               {formatMoney(session.personalCounterOffer.weeklyWage, false)}/sem ·{' '}
@@ -1327,7 +1335,7 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                           <button
                             type="button"
                             onClick={handleApplyPersonalCounter}
-                            className="w-full py-1.5 rounded-md bg-amber-600/30 hover:bg-amber-600/45 border border-amber-400/40 text-amber-100 font-semibold cursor-pointer"
+                            className="w-full py-1.5 rounded-md bg-amber-600/30 hover:bg-amber-600/45 border border-amber-400/40 text-amber-700 font-semibold cursor-pointer"
                           >
                             Aplicar Contraproposta
                           </button>
@@ -1336,22 +1344,22 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                     </div>
 
                     {/* Financial Commitment Breakdown */}
-                    <div className="bg-[#0B1117] border border-white/10 rounded-xl p-4 space-y-2.5 text-xs">
-                      <h3 className="font-semibold text-white">Compromisso Financeiro Total</h3>
+                    <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-xl p-4 space-y-2.5 text-xs">
+                      <h3 className="font-semibold text-slate-900">Compromisso Financeiro Total</h3>
                       <div className="space-y-1.5 font-mono tabular-nums text-[11px]">
                         {!isFreeAgent && (
                           <>
                             <div className="flex justify-between">
-                              <span className="font-sans text-slate-400">Transferência à vista</span>
-                              <span className="text-white">
+                              <span className="font-sans text-slate-500">Transferência à vista</span>
+                              <span className="text-slate-900">
                                 {formatMoney(commitment.upfrontTransferFee)}
                               </span>
                             </div>
                             <div className="flex justify-between">
-                              <span className="font-sans text-slate-400">
+                              <span className="font-sans text-slate-500">
                                 Parcelas futuras ({commitment.installmentSeasons}a)
                               </span>
-                              <span className="text-sky-300">
+                              <span className="text-sky-700">
                                 {formatMoney(commitment.futureInstallmentsTotal)}
                               </span>
                             </div>
@@ -1360,59 +1368,59 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                         {effectiveStage !== 'clube' && (
                           <>
                             <div className="flex justify-between">
-                              <span className="font-sans text-slate-400">Luvas (único)</span>
-                              <span className="text-amber-300">
+                              <span className="font-sans text-slate-500">Luvas (único)</span>
+                              <span className="text-amber-700">
                                 {formatMoney(commitment.signingBonus)}
                               </span>
                             </div>
                             <div className="flex justify-between">
-                              <span className="font-sans text-slate-400">Comissão agente</span>
-                              <span className="text-sky-300">
+                              <span className="font-sans text-slate-500">Comissão agente</span>
+                              <span className="text-sky-700">
                                 {formatMoney(commitment.agentCommission)}
                               </span>
                             </div>
                             <div className="flex justify-between">
-                              <span className="font-sans text-slate-400">
+                              <span className="font-sans text-slate-500">
                                 Salários ({commitment.contractYears}a ·{' '}
                                 {formatMoney(commitment.weeklyWage, false)}/sem)
                               </span>
-                              <span className="text-white">
+                              <span className="text-slate-900">
                                 {formatMoney(commitment.totalGuaranteedWages)}
                               </span>
                             </div>
                           </>
                         )}
                         <div className="flex justify-between">
-                          <span className="font-sans text-slate-400">Bônus condicionais (máx.)</span>
-                          <span className="text-slate-300">
+                          <span className="font-sans text-slate-500">Bônus condicionais (máx.)</span>
+                          <span className="text-slate-700">
                             {formatMoney(commitment.conditionalBonusesMax)}
                           </span>
                         </div>
                         {commitment.includedPlayerName && (
                           <div className="flex justify-between">
-                            <span className="font-sans text-slate-400">Jogador envolvido</span>
-                            <span className="font-sans text-emerald-300 font-semibold">
+                            <span className="font-sans text-slate-500">Jogador envolvido</span>
+                            <span className="font-sans text-emerald-700 font-semibold">
                               {commitment.includedPlayerName}
                             </span>
                           </div>
                         )}
-                        <div className="border-t border-white/10 pt-2 mt-2 flex justify-between text-xs font-bold">
-                          <span className="font-sans text-slate-200">Desembolso Imediato</span>
-                          <span className="text-emerald-400">
+                        <div className="border-t border-[#E2E8E5] pt-2 mt-2 flex justify-between text-xs font-bold">
+                          <span className="font-sans text-slate-800">Desembolso Imediato</span>
+                          <span className="text-emerald-700">
                             {formatMoney(commitment.totalImmediateCashOut)}
                           </span>
                         </div>
                         <div className="flex justify-between text-[11px]">
-                          <span className="font-sans text-slate-400">Compromisso Garantido</span>
-                          <span className="text-white font-semibold">
+                          <span className="font-sans text-slate-500">Compromisso Garantido</span>
+                          <span className="text-slate-900 font-semibold">
                             {formatMoney(commitment.totalGuaranteedCommitment)}
                           </span>
                         </div>
                       </div>
 
                       {solidarityPreview.totalCompensation > 0 && solidarityPreview.shares.length > 0 && (
-                        <div className="bg-emerald-950/25 border border-emerald-500/25 rounded-lg p-2.5 text-[11px] space-y-1 mt-2">
-                          <div className="flex items-center justify-between text-emerald-300 font-semibold">
+                        <div className="bg-[#E9F7F0] border border-emerald-200 rounded-lg p-2.5 text-[11px] space-y-1 mt-2">
+                          <div className="flex items-center justify-between text-emerald-700 font-semibold">
                             <span className="flex items-center gap-1">
                               <Landmark className="w-3 h-3" />
                               Solidariedade ({solidarityPreview.isInternational ? 'Int.' : 'Nac.'})
@@ -1421,7 +1429,7 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                               {formatMoney(solidarityPreview.totalCompensation)}
                             </span>
                           </div>
-                          <div className="text-slate-400 text-[10px]">
+                          <div className="text-slate-500 text-[10px]">
                             Inclusa na taxa à vista (sem custo extra ao comprador).
                           </div>
                         </div>
@@ -1439,7 +1447,7 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                 <div className="lg:col-span-7 space-y-4">
                   {/* Modality Selector */}
                   <div>
-                    <div className="text-xs font-semibold text-slate-300 mb-2">
+                    <div className="text-xs font-semibold text-slate-700 mb-2">
                       Modalidade de Empréstimo
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -1452,14 +1460,14 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                             onClick={() => handleChangeLoanType(t)}
                             className={`px-3 py-2.5 rounded-lg border text-left transition-colors cursor-pointer ${
                               active
-                                ? 'bg-sky-600/25 border-sky-400 text-white'
-                                : 'bg-[#0B1117] border-white/10 text-slate-300 hover:border-white/25'
+                                ? 'bg-sky-50 border-sky-400 text-slate-900'
+                                : 'bg-[#F4F7F5] border-[#E2E8E5] text-slate-700 hover:border-[#CBD5D0]'
                             }`}
                           >
                             <div className="text-xs font-bold leading-tight">
                               {LOAN_TYPE_LABELS[t]}
                             </div>
-                            <div className="text-[10px] text-slate-400 mt-0.5">
+                            <div className="text-[10px] text-slate-500 mt-0.5">
                               {t === 'simples'
                                 ? 'Retorno automático ao fim'
                                 : t === 'opcao_compra'
@@ -1477,12 +1485,12 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                     <div>
                       <label
                         htmlFor="loan-dest-select"
-                        className="block text-xs text-slate-300 font-medium mb-1.5"
+                        className="block text-xs text-slate-700 font-medium mb-1.5"
                       >
                         Clube Interessado / Destino
                       </label>
                       {eligibleDestinations.length === 0 ? (
-                        <div className="p-3 rounded-lg bg-amber-950/40 border border-amber-500/30 text-xs text-amber-200">
+                        <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-700">
                           Nenhum clube elegível disponível no momento (verifique se o elenco principal mantém ao menos 15 atletas e 2 goleiros).
                         </div>
                       ) : (
@@ -1502,7 +1510,7 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                               }
                               setLoanFeedback(null);
                             }}
-                            className="w-full bg-[#0B1117] border border-white/12 rounded-lg px-3 py-2 text-xs text-white"
+                            className="w-full bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg px-3 py-2 text-xs text-slate-900"
                           >
                             {eligibleDestinations.map((d) => (
                               <option key={d.club.id} value={d.club.id}>
@@ -1511,8 +1519,8 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                             ))}
                           </select>
                           {selectedDestination && (
-                            <div className="text-[11px] text-slate-400">
-                              Motivo: <span className="text-sky-300">{selectedDestination.interestReason}</span>
+                            <div className="text-[11px] text-slate-500">
+                              Motivo: <span className="text-sky-700">{selectedDestination.interestReason}</span>
                             </div>
                           )}
                         </div>
@@ -1525,7 +1533,7 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                     <div>
                       <label
                         htmlFor="loan-duration-select"
-                        className="block text-xs text-slate-300 font-medium mb-1.5"
+                        className="block text-xs text-slate-700 font-medium mb-1.5"
                       >
                         Duração do Empréstimo
                       </label>
@@ -1539,24 +1547,24 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                           }));
                           setLoanFeedback(null);
                         }}
-                        className="w-full bg-[#0B1117] border border-white/12 rounded-lg px-3 py-2 text-xs text-white"
+                        className="w-full bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg px-3 py-2 text-xs text-slate-900"
                       >
                         <option value={1}>1 temporada (até fim da T{currentSeason})</option>
                         {maxDuration >= 2 && (
                           <option value={2}>2 temporadas (até fim da T{currentSeason + 1})</option>
                         )}
                       </select>
-                      <div className="text-[10px] text-slate-400 mt-1">
+                      <div className="text-[10px] text-slate-500 mt-1">
                         Vínculo atual do atleta: {player.contractYears} temporada(s) restante(s)
                       </div>
                     </div>
 
                     <div>
                       <div className="flex justify-between text-xs mb-1.5">
-                        <label htmlFor="loan-fee-input" className="text-slate-300 font-medium">
+                        <label htmlFor="loan-fee-input" className="text-slate-700 font-medium">
                           Taxa de Empréstimo
                         </label>
-                        <span className="font-mono font-bold text-emerald-300 tabular-nums">
+                        <span className="font-mono font-bold text-emerald-700 tabular-nums">
                           {loanTerms.loanFee > 0 ? formatMoney(loanTerms.loanFee) : 'Sem taxa'}
                         </span>
                       </div>
@@ -1581,12 +1589,12 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                   </div>
 
                   {/* Wage Split Slider */}
-                  <div className="bg-[#0B1117] border border-white/10 rounded-lg p-3.5 space-y-2">
+                  <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg p-3.5 space-y-2">
                     <div className="flex justify-between text-xs">
-                      <label htmlFor="loan-wage-share-input" className="text-slate-300 font-medium">
+                      <label htmlFor="loan-wage-share-input" className="text-slate-700 font-medium">
                         Divisão Salarial (Clube Destino)
                       </label>
-                      <span className="font-mono font-bold text-sky-400 tabular-nums">
+                      <span className="font-mono font-bold text-sky-700 tabular-nums">
                         {Math.round(loanTerms.wageSharePct * 100)}% ({formatMoney(weeklyCoveredAmount, false)}/sem)
                       </span>
                     </div>
@@ -1606,7 +1614,7 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                       }}
                       className="w-full accent-sky-500"
                     />
-                    <div className="flex justify-between text-[11px] text-slate-400 font-mono tabular-nums">
+                    <div className="flex justify-between text-[11px] text-slate-500 font-mono tabular-nums">
                       <span>
                         {canLoanOut ? buyingClub.shortName : effectiveSellingClub?.shortName}:{' '}
                         {Math.round((1 - loanTerms.wageSharePct) * 100)}% ({formatMoney(weeklyOriginResidual, false)}/sem)
@@ -1620,8 +1628,8 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
 
                   {/* Buy Option / Buy Obligation Clause Controls */}
                   {loanTerms.type !== 'simples' && (
-                    <div className="bg-[#0B1117] border border-sky-500/25 rounded-lg p-4 space-y-3.5">
-                      <div className="text-xs font-bold text-sky-300">
+                    <div className="bg-[#F4F7F5] border border-sky-200 rounded-lg p-4 space-y-3.5">
+                      <div className="text-xs font-bold text-sky-700">
                         {loanTerms.type === 'opcao_compra'
                           ? 'Condições da Opção de Compra'
                           : 'Condições da Obrigação de Compra'}
@@ -1629,10 +1637,10 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
 
                       <div>
                         <div className="flex justify-between text-xs mb-1">
-                          <label htmlFor="loan-buy-fee-input" className="text-slate-300 font-medium">
+                          <label htmlFor="loan-buy-fee-input" className="text-slate-700 font-medium">
                             Valor de Compra Acordado
                           </label>
-                          <span className="font-mono font-bold text-white tabular-nums">
+                          <span className="font-mono font-bold text-slate-900 tabular-nums">
                             {formatMoney(loanTerms.buyFee ?? 0)}
                           </span>
                         </div>
@@ -1659,7 +1667,7 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                         <div>
                           <label
                             htmlFor="loan-buy-installments"
-                            className="block text-[11px] text-slate-400 mb-1"
+                            className="block text-[11px] text-slate-500 mb-1"
                           >
                             Pagamento na Conversão
                           </label>
@@ -1673,7 +1681,7 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                               }));
                               setLoanFeedback(null);
                             }}
-                            className="w-full bg-[#121A22] border border-white/12 rounded-lg px-2.5 py-2 text-xs text-white"
+                            className="w-full bg-white border border-[#E2E8E5] rounded-lg px-2.5 py-2 text-xs text-slate-900"
                           >
                             <option value={1}>À vista (1x)</option>
                             <option value={2}>Parcelado em 2 temporadas</option>
@@ -1684,7 +1692,7 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                         <div>
                           <label
                             htmlFor="loan-sellon-select"
-                            className="block text-[11px] text-slate-400 mb-1"
+                            className="block text-[11px] text-slate-500 mb-1"
                           >
                             Percentual de Futura Venda
                           </label>
@@ -1698,7 +1706,7 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                               }));
                               setLoanFeedback(null);
                             }}
-                            className="w-full bg-[#121A22] border border-white/12 rounded-lg px-2.5 py-2 text-xs text-white"
+                            className="w-full bg-white border border-[#E2E8E5] rounded-lg px-2.5 py-2 text-xs text-slate-900"
                           >
                             <option value={0}>Sem cláusula (0%)</option>
                             <option value={5}>5% de futura venda</option>
@@ -1713,7 +1721,7 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                         <div>
                           <label
                             htmlFor="loan-option-deadline"
-                            className="block text-[11px] text-slate-400 mb-1"
+                            className="block text-[11px] text-slate-500 mb-1"
                           >
                             Prazo Limite para Exercer a Opção (Temp. {currentSeason + loanTerms.durationSeasons - 1})
                           </label>
@@ -1727,7 +1735,7 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                               }));
                               setLoanFeedback(null);
                             }}
-                            className="w-full bg-[#121A22] border border-white/12 rounded-lg px-2.5 py-2 text-xs text-white"
+                            className="w-full bg-white border border-[#E2E8E5] rounded-lg px-2.5 py-2 text-xs text-slate-900"
                           >
                             <option value={24}>Até a Rodada 24</option>
                             <option value={28}>Até a Rodada 28</option>
@@ -1744,7 +1752,7 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                           <div>
                             <label
                               htmlFor="loan-obligation-type"
-                              className="block text-[11px] text-slate-400 mb-1"
+                              className="block text-[11px] text-slate-500 mb-1"
                             >
                               Condição de Ativação da Obrigação
                             </label>
@@ -1766,7 +1774,7 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                                 }));
                                 setLoanFeedback(null);
                               }}
-                              className="w-full bg-[#121A22] border border-white/12 rounded-lg px-2.5 py-2 text-xs text-white"
+                              className="w-full bg-white border border-[#E2E8E5] rounded-lg px-2.5 py-2 text-xs text-slate-900"
                             >
                               {(Object.keys(OBLIGATION_CONDITION_LABELS) as LoanObligationConditionType[]).map(
                                 (key) => (
@@ -1781,8 +1789,8 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                           {(loanTerms.obligationConditionType || 'jogos') === 'jogos' && (
                             <div>
                               <div className="flex justify-between text-[11px] mb-1">
-                                <span className="text-slate-300">Mínimo de partidas disputadas</span>
-                                <span className="font-mono font-bold text-amber-300">
+                                <span className="text-slate-700">Mínimo de partidas disputadas</span>
+                                <span className="font-mono font-bold text-amber-700">
                                   {loanTerms.obligationTargetValue ?? 12} jogos
                                 </span>
                               </div>
@@ -1808,8 +1816,8 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                           {loanTerms.obligationConditionType === 'participacao_pct' && (
                             <div>
                               <div className="flex justify-between text-[11px] mb-1">
-                                <span className="text-slate-300">Percentual mínimo de jogos do clube</span>
-                                <span className="font-mono font-bold text-amber-300">
+                                <span className="text-slate-700">Percentual mínimo de jogos do clube</span>
+                                <span className="font-mono font-bold text-amber-700">
                                   {loanTerms.obligationTargetValue ?? 55}%
                                 </span>
                               </div>
@@ -1840,24 +1848,24 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                 {/* Right Column: Relationship, Summary & Response */}
                 <div className="lg:col-span-5 space-y-4">
                   {/* Club Relationship & Legal Ownership */}
-                  <div className="bg-[#0B1117] border border-white/10 rounded-xl p-4 space-y-2.5 text-xs">
+                  <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-xl p-4 space-y-2.5 text-xs">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-slate-400">Relação entre Clubes</span>
+                      <span className="text-slate-500">Relação entre Clubes</span>
                       <span
                         className={`font-semibold ${
                           loanPartnerRelStatus
                             ? relationTextTone(loanPartnerRelStatus.tone)
-                            : 'text-slate-300'
+                            : 'text-slate-700'
                         }`}
                       >
                         {loanPartnerRelStatus?.label || 'Neutra'}
                       </span>
                     </div>
-                    <div className="flex items-start gap-2 text-[11px] text-slate-300 pt-1 border-t border-white/8">
-                      <ArrowLeftRight className="w-3.5 h-3.5 text-sky-400 shrink-0 mt-0.5" />
+                    <div className="flex items-start gap-2 text-[11px] text-slate-700 pt-1 border-t border-[#E2E8E5]">
+                      <ArrowLeftRight className="w-3.5 h-3.5 text-sky-700 shrink-0 mt-0.5" />
                       <span>
                         Direitos federativos permanecem com{' '}
-                        <strong className="text-white">
+                        <strong className="text-slate-900">
                           {canLoanOut ? buyingClub.shortName : effectiveSellingClub?.shortName}
                         </strong>{' '}
                         durante o empréstimo.
@@ -1866,40 +1874,40 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                   </div>
 
                   {/* Financial Impact Summary */}
-                  <div className="bg-[#0B1117] border border-white/10 rounded-xl p-4 space-y-2 text-xs">
-                    <h3 className="font-semibold text-white">Resumo Financeiro do Empréstimo</h3>
+                  <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-xl p-4 space-y-2 text-xs">
+                    <h3 className="font-semibold text-slate-900">Resumo Financeiro do Empréstimo</h3>
                     <div className="space-y-1.5 font-mono tabular-nums text-[11px]">
                       <div className="flex justify-between">
-                        <span className="font-sans text-slate-400">
+                        <span className="font-sans text-slate-500">
                           {canLoanOut ? 'Taxa recebida à vista' : 'Taxa paga à vista'}
                         </span>
-                        <span className="text-emerald-300 font-semibold">
+                        <span className="text-emerald-700 font-semibold">
                           {loanTerms.loanFee > 0 ? formatMoney(loanTerms.loanFee) : 'R$ 0'}
                         </span>
                       </div>
                       <div className="flex justify-between">
-                        <span className="font-sans text-slate-400">
+                        <span className="font-sans text-slate-500">
                           {canLoanOut ? 'Alívio semanal na folha' : 'Custo salarial semanal'}
                         </span>
-                        <span className="text-sky-300">
+                        <span className="text-sky-700">
                           {formatMoney(weeklyCoveredAmount, false)}/sem
                         </span>
                       </div>
                       <div className="flex justify-between">
-                        <span className="font-sans text-slate-400">Encerramento previsto</span>
-                        <span className="text-white">
+                        <span className="font-sans text-slate-500">Encerramento previsto</span>
+                        <span className="text-slate-900">
                           Fim da Temp. {currentSeason + loanTerms.durationSeasons - 1}
                         </span>
                       </div>
                       {loanTerms.type !== 'simples' && (
                         <>
-                          <div className="border-t border-white/10 pt-2 mt-1 flex justify-between">
-                            <span className="font-sans text-slate-300">
+                          <div className="border-t border-[#E2E8E5] pt-2 mt-1 flex justify-between">
+                            <span className="font-sans text-slate-700">
                               {loanTerms.type === 'opcao_compra'
                                 ? 'Opção de compra'
                                 : 'Obrigação de compra'}
                             </span>
-                            <span className="text-amber-300 font-bold">
+                            <span className="text-amber-700 font-bold">
                               {formatMoney(loanTerms.buyFee ?? 0)}
                               {(loanTerms.buyInstallmentSeasons ?? 1) > 1
                                 ? ` (${loanTerms.buyInstallmentSeasons}x)`
@@ -1908,11 +1916,11 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                           </div>
                           {(loanTerms.sellOnPct ?? 0) > 0 && (
                             <div className="flex justify-between">
-                              <span className="font-sans text-slate-400">Cláusula de revenda</span>
-                              <span className="text-slate-200">{loanTerms.sellOnPct}%</span>
+                              <span className="font-sans text-slate-500">Cláusula de revenda</span>
+                              <span className="text-slate-800">{loanTerms.sellOnPct}%</span>
                             </div>
                           )}
-                          <p className="font-sans text-[10px] text-slate-400 pt-1 leading-relaxed">
+                          <p className="font-sans text-[10px] text-slate-500 pt-1 leading-relaxed">
                             O valor da compra não é contabilizado agora — só entra no financeiro se a opção for exercida ou a obrigação ativada.
                           </p>
                         </>
@@ -1925,14 +1933,14 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                     <div
                       className={`p-3.5 rounded-xl border text-xs flex items-start gap-2.5 ${
                         loanFeedback.accepted
-                          ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-200'
-                          : 'bg-amber-950/60 border-amber-500/40 text-amber-200'
+                          ? 'bg-[#E9F7F0] border-emerald-200 text-emerald-700'
+                          : 'bg-amber-50 border-amber-200 text-amber-700'
                       }`}
                     >
                       {loanFeedback.accepted ? (
-                        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                        <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
                       ) : (
-                        <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                        <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
                       )}
                       <div className="space-y-2 flex-1">
                         <div>{loanFeedback.message}</div>
@@ -1943,7 +1951,7 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                               setLoanTerms(loanFeedback.counterTerms!);
                               setLoanFeedback(null);
                             }}
-                            className="w-full py-1.5 rounded-md bg-amber-600/30 hover:bg-amber-600/45 border border-amber-400/40 text-amber-100 font-semibold cursor-pointer"
+                            className="w-full py-1.5 rounded-md bg-amber-600/30 hover:bg-amber-600/45 border border-amber-400/40 text-amber-700 font-semibold cursor-pointer"
                           >
                             Aplicar Contraproposta
                           </button>
@@ -1957,7 +1965,7 @@ export const TransferNegotiationModal: React.FC<TransferNegotiationModalProps> =
                     <button
                       type="button"
                       onClick={onClose}
-                      className="px-4 py-2 text-xs font-semibold rounded-lg bg-[#19232E] hover:bg-[#233140] text-slate-200 cursor-pointer"
+                      className="px-4 py-2 text-xs font-semibold rounded-lg bg-[#EDF2EF] hover:bg-[#E2E8E5] text-slate-800 cursor-pointer"
                     >
                       {loanFeedback?.accepted ? 'Concluir' : 'Cancelar'}
                     </button>

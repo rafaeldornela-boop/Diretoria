@@ -1,16 +1,40 @@
 @import "tailwindcss";
 
+@theme {
+  --font-display: 'Outfit', system-ui, sans-serif;
+  --font-sans: 'Plus Jakarta Sans', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', monospace;
+
+  --color-canvas: #F4F7F5;
+  --color-surface: #FFFFFF;
+  --color-subtle: #EDF2EF;
+  --color-ink: #0F172A;
+  --color-ink-muted: #475569;
+  --color-ink-soft: #64748B;
+  --color-pitch: #0F764A;
+  --color-pitch-hover: #0B5E3A;
+  --color-pitch-soft: #E9F7F0;
+  --color-line: #E2E8E5;
+  --color-line-strong: #CBD5D0;
+}
+
 @layer base {
   :root {
     --font-display: 'Outfit', system-ui, sans-serif;
     --font-sans: 'Plus Jakarta Sans', system-ui, sans-serif;
     --font-mono: 'JetBrains Mono', monospace;
+    --radius-sm: 8px;
+    --radius-md: 12px;
+    --radius-lg: 16px;
+    --radius-xl: 20px;
+    --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 1px 1px rgba(15, 23, 42, 0.02);
+    --shadow-float: 0 12px 30px -10px rgba(15, 23, 42, 0.14);
   }
 
   html, body {
     font-family: var(--font-sans);
-    background-color: #0B1117;
-    color: #F1F5F9;
+    background-color: #F4F7F5;
+    color: #0F172A;
     -webkit-tap-highlight-color: transparent;
     overscroll-behavior-y: contain;
   }
@@ -28,6 +52,10 @@
   }
 }
 
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
@@ -36,21 +64,21 @@
   scrollbar-width: none;
 }
 
-/* Custom sleek dark scrollbars for dense tables */
+/* Light, unobtrusive scrollbars for tables and modals */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #0B1117;
+  background: #EDF2EF;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #253342;
-  border-radius: 3px;
+  background: #C4D0CA;
+  border-radius: 4px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #36495E;
+  background: #9AAEA4;
 }

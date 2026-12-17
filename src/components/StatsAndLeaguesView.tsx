@@ -105,10 +105,10 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="font-display text-2xl font-bold text-white">
+          <h1 className="font-display text-2xl font-bold text-slate-900">
             Ligas, Copas & Memória Histórica (Temporada {season})
           </h1>
-          <p className="text-xs text-slate-400 mt-0.5">
+          <p className="text-xs text-slate-500 mt-0.5">
             Pirâmide brasileira completa, competições internacionais, estatísticas individuais e memória histórica dos clubes e regiões.
           </p>
         </div>
@@ -119,8 +119,8 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
             onClick={() => setSection('leagues')}
             className={`px-4 py-2 rounded-lg text-xs font-bold border cursor-pointer transition-colors ${
               section === 'leagues'
-                ? 'bg-emerald-600 border-emerald-500 text-white'
-                : 'bg-[#121A22] border-white/10 text-slate-300 hover:bg-[#19232E]'
+                ? 'bg-[#0F764A] border-emerald-500 text-white'
+                : 'bg-white border-[#E2E8E5] text-slate-700 hover:bg-[#EDF2EF]'
             }`}
           >
             Tabelas das Ligas ({leagues.length})
@@ -131,7 +131,7 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
             className={`px-4 py-2 rounded-lg text-xs font-bold border cursor-pointer transition-colors flex items-center gap-1.5 ${
               section === 'cups'
                 ? 'bg-amber-600 border-amber-500 text-white'
-                : 'bg-[#121A22] border-white/10 text-slate-300 hover:bg-[#19232E]'
+                : 'bg-white border-[#E2E8E5] text-slate-700 hover:bg-[#EDF2EF]'
             }`}
           >
             <Trophy className="w-3.5 h-3.5" />
@@ -143,7 +143,7 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
             className={`px-4 py-2 rounded-lg text-xs font-bold border cursor-pointer transition-colors flex items-center gap-1.5 ${
               section === 'memory'
                 ? 'bg-sky-600 border-sky-500 text-white'
-                : 'bg-[#121A22] border-white/10 text-slate-300 hover:bg-[#19232E]'
+                : 'bg-white border-[#E2E8E5] text-slate-700 hover:bg-[#EDF2EF]'
             }`}
           >
             <BookOpen className="w-3.5 h-3.5" />
@@ -162,10 +162,10 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
                 onClick={() => setSelectedLeagueId(lg.id)}
                 className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer whitespace-nowrap ${
                   selectedLeagueId === lg.id
-                    ? 'bg-emerald-600 border-emerald-500 text-white'
+                    ? 'bg-[#0F764A] border-emerald-500 text-white'
                     : lg.country === 'Brasil'
-                      ? 'bg-[#13202B] border-emerald-500/25 text-emerald-200 hover:bg-[#192A38]'
-                      : 'bg-[#121A22] border-white/10 text-slate-300 hover:bg-[#19232E]'
+                      ? 'bg-[#E9F7F0] border-emerald-200 text-emerald-700 hover:bg-[#D9F0E4]'
+                      : 'bg-white border-[#E2E8E5] text-slate-700 hover:bg-[#EDF2EF]'
                 }`}
               >
                 {lg.name}
@@ -174,14 +174,14 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
           </div>
 
           {/* Standings Table */}
-          <div className="bg-[#121A22] border border-white/10 rounded-xl overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-white/10 flex flex-wrap items-center justify-between gap-2">
-              <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
-                <Award className="w-4 h-4 text-emerald-400" />
+          <div className="bg-white border border-[#E2E8E5] rounded-xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[#E2E8E5] flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-display text-base font-bold text-slate-900 flex items-center gap-2">
+                <Award className="w-4 h-4 text-emerald-700" />
                 Classificação — {selectedLeague?.name}
               </h2>
 
-              <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400">
+              <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500">
                 {selectedLeague?.id === 'br_a' && (
                   <>
                     <span className="flex items-center gap-1.5">
@@ -207,22 +207,22 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
 
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-left">
-                <thead className="bg-[#0B1117] text-slate-400 border-b border-white/10">
+                <thead className="bg-[#F4F7F5] text-slate-500 border-b border-[#E2E8E5]">
                   <tr>
-                    <th className="py-2.5 px-4 font-semibold w-12">#</th>
-                    <th className="py-2.5 px-3 font-semibold">Clube</th>
-                    <th className="py-2.5 px-2.5 font-semibold text-right">J</th>
-                    <th className="py-2.5 px-2.5 font-semibold text-right">V</th>
-                    <th className="py-2.5 px-2.5 font-semibold text-right">E</th>
-                    <th className="py-2.5 px-2.5 font-semibold text-right">D</th>
-                    <th className="py-2.5 px-2.5 font-semibold text-right">GP</th>
-                    <th className="py-2.5 px-2.5 font-semibold text-right">GC</th>
-                    <th className="py-2.5 px-2.5 font-semibold text-right">SG</th>
+                    <th className="py-2.5 px-3 sm:px-4 font-semibold w-10">#</th>
+                    <th className="py-2.5 px-2.5 sm:px-3 font-semibold">Clube</th>
+                    <th className="py-2.5 px-2 font-semibold text-right">J</th>
+                    <th className="hidden md:table-cell py-2.5 px-2.5 font-semibold text-right">V</th>
+                    <th className="hidden md:table-cell py-2.5 px-2.5 font-semibold text-right">E</th>
+                    <th className="hidden md:table-cell py-2.5 px-2.5 font-semibold text-right">D</th>
+                    <th className="hidden md:table-cell py-2.5 px-2.5 font-semibold text-right">GP</th>
+                    <th className="hidden md:table-cell py-2.5 px-2.5 font-semibold text-right">GC</th>
+                    <th className="py-2.5 px-2 font-semibold text-right">SG</th>
                     <th className="py-2.5 px-3 font-semibold text-right">PTS</th>
-                    <th className="py-2.5 px-4 font-semibold text-right">Forma</th>
+                    <th className="hidden lg:table-cell py-2.5 px-4 font-semibold text-right">Forma</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-white/6 font-mono tabular-nums">
+                <tbody className="divide-y divide-[#EDF2EF] font-mono tabular-nums">
                   {leagueTable.map((row, idx) => {
                     const club = clubs[row.clubId];
                     if (!club) return null;
@@ -237,59 +237,65 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
                       selectedLeague?.relegationSpots &&
                       rank > leagueTable.length - selectedLeague.relegationSpots;
 
-                    const zoneBorder = isPromo
-                      ? 'border-l-4 border-l-emerald-500'
+                    const rankBadgeTone = isPromo
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
                       : isSula
-                        ? 'border-l-4 border-l-sky-500'
+                        ? 'bg-sky-50 text-sky-800 border-sky-200'
                         : isRel
-                          ? 'border-l-4 border-l-rose-500'
-                          : 'border-l-4 border-l-transparent';
+                          ? 'bg-rose-50 text-rose-800 border-rose-200'
+                          : 'bg-transparent text-slate-600 border-transparent';
 
                     return (
                       <tr
                         key={row.clubId}
-                        className={`${zoneBorder} ${isUser ? 'bg-emerald-950/35' : 'hover:bg-white/[0.03]'}`}
+                        className={isUser ? 'bg-[#E9F7F0]' : 'hover:bg-[#F8FAF9]'}
                       >
-                        <td className="py-2.5 px-4 font-bold text-slate-300">{rank}</td>
-                        <td className="py-2.5 px-3 font-sans">
-                          <div className="flex items-center gap-2.5">
+                        <td className="py-2.5 px-3 sm:px-4 font-bold">
+                          <span
+                            className={`inline-flex items-center justify-center w-6 h-6 rounded-md border text-[11px] ${rankBadgeTone}`}
+                          >
+                            {rank}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-2.5 sm:px-3 font-sans">
+                          <div className="flex items-center gap-2 min-w-0">
                             <ClubCrest
                               shortName={club.shortName}
                               primaryColor={club.primaryColor}
                               secondaryColor={club.secondaryColor}
                               size={24}
                             />
-                            <div>
-                              <span className={`font-semibold whitespace-nowrap ${isUser ? 'text-emerald-300' : 'text-white'}`}>
+                            <div className="min-w-0 truncate">
+                              <span className={`font-semibold truncate ${isUser ? 'text-[#0F764A]' : 'text-slate-900'}`}>
                                 {club.name}
                               </span>
                               {club.stateCode && (
-                                <span className="ml-1.5 text-[10px] text-slate-500 font-mono">
+                                <span className="hidden sm:inline ml-1.5 text-[11px] text-slate-500 font-mono">
                                   {club.stateCode}
                                 </span>
                               )}
                             </div>
                           </div>
                         </td>
-                        <td className="py-2.5 px-2.5 text-right">{row.played}</td>
-                        <td className="py-2.5 px-2.5 text-right">{row.won}</td>
-                        <td className="py-2.5 px-2.5 text-right">{row.drawn}</td>
-                        <td className="py-2.5 px-2.5 text-right">{row.lost}</td>
-                        <td className="py-2.5 px-2.5 text-right">{row.goalsFor}</td>
-                        <td className="py-2.5 px-2.5 text-right">{row.goalsAgainst}</td>
-                        <td className="py-2.5 px-2.5 text-right">{gd >= 0 ? `+${gd}` : gd}</td>
-                        <td className="py-2.5 px-3 text-right font-bold text-white">{row.points}</td>
-                        <td className="py-2.5 px-4 text-right">
+                        <td className="py-2.5 px-2 text-right">{row.played}</td>
+                        <td className="hidden md:table-cell py-2.5 px-2.5 text-right">{row.won}</td>
+                        <td className="hidden md:table-cell py-2.5 px-2.5 text-right">{row.drawn}</td>
+                        <td className="hidden md:table-cell py-2.5 px-2.5 text-right">{row.lost}</td>
+                        <td className="hidden md:table-cell py-2.5 px-2.5 text-right">{row.goalsFor}</td>
+                        <td className="hidden md:table-cell py-2.5 px-2.5 text-right">{row.goalsAgainst}</td>
+                        <td className="py-2.5 px-2 text-right">{gd >= 0 ? `+${gd}` : gd}</td>
+                        <td className="py-2.5 px-3 text-right font-bold text-slate-900">{row.points}</td>
+                        <td className="hidden lg:table-cell py-2.5 px-4 text-right">
                           <div className="inline-flex gap-1">
                             {row.form.map((f, fi) => (
                               <span
                                 key={fi}
                                 className={`w-4 h-4 rounded text-[10px] font-bold inline-flex items-center justify-center ${
                                   f === 'V'
-                                    ? 'bg-emerald-600 text-white'
+                                    ? 'bg-[#0F764A] text-white'
                                     : f === 'E'
-                                      ? 'bg-slate-600 text-white'
-                                      : 'bg-red-600 text-white'
+                                      ? 'bg-slate-500 text-white'
+                                      : 'bg-rose-600 text-white'
                                 }`}
                               >
                                 {f}
@@ -317,7 +323,7 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
                 className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer whitespace-nowrap ${
                   selectedCup?.id === cup.id
                     ? 'bg-amber-600 border-amber-500 text-white'
-                    : 'bg-[#121A22] border-white/10 text-slate-300 hover:bg-[#19232E]'
+                    : 'bg-white border-[#E2E8E5] text-slate-700 hover:bg-[#EDF2EF]'
                 }`}
               >
                 {cup.shortName}
@@ -327,39 +333,39 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
           </div>
 
           {selectedCup && (
-            <div className="bg-[#121A22] border border-white/10 rounded-xl p-5 space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
+            <div className="bg-white border border-[#E2E8E5] rounded-xl p-5 space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8E5] pb-4">
                 <div>
-                  <div className="text-[11px] uppercase tracking-wider font-bold text-amber-400">
+                  <div className="text-[11px] uppercase tracking-wider font-bold text-amber-700">
                     {selectedCup.category === 'continental'
                       ? 'Torneio Continental · CONMEBOL'
                       : selectedCup.category === 'nacional'
                         ? 'Copa Nacional · CBF'
                         : 'Campeonato Estadual / Regional'}
                   </div>
-                  <h2 className="font-display text-xl font-bold text-white mt-0.5">
+                  <h2 className="font-display text-xl font-bold text-slate-900 mt-0.5">
                     {selectedCup.name} — Temporada {season}
                   </h2>
                 </div>
 
                 <div className="text-right text-xs font-mono tabular-nums space-y-0.5">
-                  <div className="text-slate-400 font-sans">
-                    Prêmio por vitória: <span className="text-emerald-400 font-mono font-bold">{formatMoney(selectedCup.prizePerWin)}</span>
+                  <div className="text-slate-500 font-sans">
+                    Prêmio por vitória: <span className="text-emerald-700 font-mono font-bold">{formatMoney(selectedCup.prizePerWin)}</span>
                   </div>
-                  <div className="text-slate-400 font-sans">
-                    Prêmio do Campeão: <span className="text-amber-300 font-mono font-bold">{formatMoney(selectedCup.prizeChampion)}</span>
+                  <div className="text-slate-500 font-sans">
+                    Prêmio do Campeão: <span className="text-amber-700 font-mono font-bold">{formatMoney(selectedCup.prizeChampion)}</span>
                   </div>
                 </div>
               </div>
 
               {selectedCup.championClubId && clubs[selectedCup.championClubId] && (
-                <div className="bg-amber-500/10 border border-amber-500/40 rounded-xl p-4 flex items-center gap-3">
-                  <Trophy className="w-6 h-6 text-amber-400 shrink-0" />
+                <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 flex items-center gap-3">
+                  <Trophy className="w-6 h-6 text-amber-700 shrink-0" />
                   <div>
-                    <div className="text-[11px] uppercase tracking-wider text-amber-300 font-bold">
+                    <div className="text-[11px] uppercase tracking-wider text-amber-700 font-bold">
                       Campeão da Temporada {season}
                     </div>
-                    <div className="font-display text-lg font-extrabold text-white">
+                    <div className="font-display text-lg font-extrabold text-slate-900">
                       {clubs[selectedCup.championClubId].name}
                     </div>
                   </div>
@@ -373,13 +379,13 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
                     .filter(Boolean);
                   return (
                     <div key={stage.stageName} className="space-y-2.5">
-                      <div className="flex items-center justify-between text-xs font-bold text-slate-300 border-b border-white/10 pb-1.5">
+                      <div className="flex items-center justify-between text-xs font-bold text-slate-700 border-b border-[#E2E8E5] pb-1.5">
                         <span>{stage.stageName}</span>
                         <span className="text-[11px] text-slate-500 font-mono">Sem. {stage.calendarRound}</span>
                       </div>
 
                       {stageFixtures.length === 0 ? (
-                        <div className="bg-[#0B1117] border border-white/6 rounded-lg p-3 text-xs text-slate-500">
+                        <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg p-3 text-xs text-slate-500">
                           Aguardando definição da fase anterior.
                         </div>
                       ) : (
@@ -391,21 +397,21 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
                           return (
                             <div
                               key={fx.id}
-                              className={`bg-[#0B1117] border rounded-lg p-3 space-y-1.5 text-xs ${
-                                involvesUser ? 'border-emerald-500/50' : 'border-white/8'
+                              className={`bg-[#F4F7F5] border rounded-lg p-3 space-y-1.5 text-xs ${
+                                involvesUser ? 'border-emerald-200' : 'border-[#E2E8E5]'
                               }`}
                             >
                               <div className="flex items-center justify-between gap-2">
                                 <span
                                   className={`truncate ${
                                     fx.winnerClubId === fx.homeClubId
-                                      ? 'text-emerald-300 font-bold'
-                                      : 'text-slate-200'
+                                      ? 'text-emerald-700 font-bold'
+                                      : 'text-slate-800'
                                   }`}
                                 >
                                   {h?.name || fx.homeClubId}
                                 </span>
-                                <span className="font-mono font-bold text-white tabular-nums">
+                                <span className="font-mono font-bold text-slate-900 tabular-nums">
                                   {fx.played ? fx.homeGoals : '-'}
                                 </span>
                               </div>
@@ -413,18 +419,18 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
                                 <span
                                   className={`truncate ${
                                     fx.winnerClubId === fx.awayClubId
-                                      ? 'text-emerald-300 font-bold'
-                                      : 'text-slate-200'
+                                      ? 'text-emerald-700 font-bold'
+                                      : 'text-slate-800'
                                   }`}
                                 >
                                   {a?.name || fx.awayClubId}
                                 </span>
-                                <span className="font-mono font-bold text-white tabular-nums">
+                                <span className="font-mono font-bold text-slate-900 tabular-nums">
                                   {fx.played ? fx.awayGoals : '-'}
                                 </span>
                               </div>
                               {fx.penaltiesScore && (
-                                <div className="text-[10px] font-mono text-amber-300 pt-1 border-t border-white/6">
+                                <div className="text-[10px] font-mono text-amber-700 pt-1 border-t border-[#E2E8E5]">
                                   Pênaltis: {fx.penaltiesScore}
                                 </div>
                               )}
@@ -459,7 +465,7 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
                 className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer whitespace-nowrap ${
                   memorySubTab === sub.id
                     ? 'bg-sky-600 border-sky-500 text-white'
-                    : 'bg-[#121A22] border-white/10 text-slate-300 hover:bg-[#19232E]'
+                    : 'bg-white border-[#E2E8E5] text-slate-700 hover:bg-[#EDF2EF]'
                 }`}
               >
                 {sub.label}
@@ -468,26 +474,26 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
           </div>
 
           {!ecosystem ? (
-            <div className="bg-[#121A22] border border-white/10 rounded-xl p-5 text-xs text-slate-400">
+            <div className="bg-white border border-[#E2E8E5] rounded-xl p-5 text-xs text-slate-500">
               Os registros históricos serão acumulados automaticamente conforme as temporadas avançarem.
             </div>
           ) : memorySubTab === 'hof' ? (
-            <div className="bg-[#121A22] border border-white/10 rounded-xl overflow-hidden">
-              <div className="px-5 py-3.5 border-b border-white/10 flex flex-wrap items-center justify-between gap-2">
-                <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
-                  <Award className="w-4 h-4 text-amber-400" />
+            <div className="bg-white border border-[#E2E8E5] rounded-xl overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-[#E2E8E5] flex flex-wrap items-center justify-between gap-2">
+                <h2 className="font-display text-base font-bold text-slate-900 flex items-center gap-2">
+                  <Award className="w-4 h-4 text-amber-700" />
                   Jogadores Históricos & Ídolos Aposentados ({ecosystem.history.hallOfFame.length})
                 </h2>
-                <span className="text-[11px] text-slate-400">
+                <span className="text-[11px] text-slate-500">
                   Lendas, ídolos e estrelas saídas de projetos pequenos
                 </span>
               </div>
               {ecosystem.history.hallOfFame.length === 0 ? (
-                <div className="p-5 text-xs text-slate-400">
+                <div className="p-5 text-xs text-slate-500">
                   Ainda não há veteranos históricos aposentados nesta linha do tempo. Avance as temporadas para eternizar lendas e ídolos do mundo todo.
                 </div>
               ) : (
-                <div className="divide-y divide-white/8">
+                <div className="divide-y divide-[#EDF2EF]">
                   {ecosystem.history.hallOfFame.slice(0, 30).map((entry) => {
                     const pObj = players[entry.playerId];
                     return (
@@ -497,27 +503,27 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
                       >
                         <div className="space-y-1">
                           <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-mono text-xs text-emerald-400 font-bold">
+                            <span className="font-mono text-xs text-emerald-700 font-bold">
                               {entry.position}
                             </span>
                             {pObj ? (
                               <button
                                 type="button"
                                 onClick={() => onInspectPlayer(pObj)}
-                                className="text-sm font-bold text-white hover:text-emerald-400 cursor-pointer text-left"
+                                className="text-sm font-bold text-slate-900 hover:text-emerald-700 cursor-pointer text-left"
                               >
                                 {entry.playerName}
                               </button>
                             ) : (
-                              <span className="text-sm font-bold text-white">{entry.playerName}</span>
+                              <span className="text-sm font-bold text-slate-900">{entry.playerName}</span>
                             )}
                             <span
                               className={`text-[10px] px-2 py-0.5 rounded font-semibold ${
                                 entry.category === 'lenda'
-                                  ? 'bg-amber-500/20 text-amber-300'
+                                  ? 'bg-amber-50 text-amber-700'
                                   : entry.category === 'origem_modesta'
-                                    ? 'bg-emerald-500/20 text-emerald-300'
-                                    : 'bg-sky-500/20 text-sky-300'
+                                    ? 'bg-emerald-50 text-emerald-700'
+                                    : 'bg-sky-50 text-sky-700'
                               }`}
                             >
                               {entry.category === 'lenda'
@@ -527,22 +533,22 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
                                   : 'Ídolo de Clube'}
                             </span>
                             {entry.retiredSeason && (
-                              <span className="text-[11px] font-mono text-slate-400">
+                              <span className="text-[11px] font-mono text-slate-500">
                                 Aposentado T{entry.retiredSeason}
                               </span>
                             )}
                           </div>
-                          <p className="text-xs text-slate-300">{entry.summary}</p>
-                          <div className="text-[11px] text-slate-400">
+                          <p className="text-xs text-slate-700">{entry.summary}</p>
+                          <div className="text-[11px] text-slate-500">
                             Origem: {entry.originCity} ({ORIGIN_TIER_LABELS[entry.originTier]}) · Formadores:{' '}
                             {entry.formativeClubNames.join(', ') || entry.primaryClubName}
                           </div>
                         </div>
                         <div className="flex sm:flex-col items-center sm:items-end gap-3 sm:gap-1 font-mono tabular-nums text-xs shrink-0">
-                          <span className="text-white font-bold">
+                          <span className="text-slate-900 font-bold">
                             {entry.totalMatches}J · {entry.totalGoals}G · {entry.totalAssists}A
                           </span>
-                          <span className="text-amber-300">
+                          <span className="text-amber-700">
                             {entry.titlesWon} título(s)
                           </span>
                         </div>
@@ -554,31 +560,31 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
             </div>
           ) : memorySubTab === 'transfers' ? (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              <div className="bg-[#121A22] border border-white/10 rounded-xl overflow-hidden">
-                <div className="px-4 py-3 border-b border-white/10 text-xs font-bold text-white">
+              <div className="bg-white border border-[#E2E8E5] rounded-xl overflow-hidden">
+                <div className="px-4 py-3 border-b border-[#E2E8E5] text-xs font-bold text-slate-900">
                   Recordes Globais de Transferências
                 </div>
                 {ecosystem.history.transferRecords.length === 0 ? (
-                  <div className="p-4 text-xs text-slate-400">Nenhuma grande transferência registrada ainda.</div>
+                  <div className="p-4 text-xs text-slate-500">Nenhuma grande transferência registrada ainda.</div>
                 ) : (
-                  <div className="divide-y divide-white/8">
+                  <div className="divide-y divide-[#EDF2EF]">
                     {ecosystem.history.transferRecords.slice(0, 15).map((tr, idx) => (
                       <div key={tr.id} className="px-4 py-2.5 flex items-center justify-between gap-2 text-xs">
                         <div>
-                          <div className="font-semibold text-white">
+                          <div className="font-semibold text-slate-900">
                             #{idx + 1} {tr.playerName}{' '}
-                            <span className="text-slate-400 font-normal">({tr.position} · {tr.playerAge}a · T{tr.season})</span>
+                            <span className="text-slate-500 font-normal">({tr.position} · {tr.playerAge}a · T{tr.season})</span>
                           </div>
-                          <div className="text-[11px] text-slate-400">
+                          <div className="text-[11px] text-slate-500">
                             {tr.fromClubName} → {tr.toClubName}
                             {tr.solidarityTotal > 0 && (
-                              <span className="text-emerald-400 ml-1">
+                              <span className="text-emerald-700 ml-1">
                                 · {formatMoney(tr.solidarityTotal)} form.
                               </span>
                             )}
                           </div>
                         </div>
-                        <span className="font-mono font-bold text-amber-300 tabular-nums shrink-0">
+                        <span className="font-mono font-bold text-amber-700 tabular-nums shrink-0">
                           {formatMoney(tr.fee)}
                         </span>
                       </div>
@@ -587,27 +593,27 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
                 )}
               </div>
 
-              <div className="bg-[#121A22] border border-white/10 rounded-xl overflow-hidden">
-                <div className="px-4 py-3 border-b border-white/10 text-xs font-bold text-white">
+              <div className="bg-white border border-[#E2E8E5] rounded-xl overflow-hidden">
+                <div className="px-4 py-3 border-b border-[#E2E8E5] text-xs font-bold text-slate-900">
                   Maiores Vendas de Jogadores Formados
                 </div>
                 {ecosystem.history.topAcademySales.length === 0 ? (
-                  <div className="p-4 text-xs text-slate-400">Nenhuma venda de atleta formado registrada ainda.</div>
+                  <div className="p-4 text-xs text-slate-500">Nenhuma venda de atleta formado registrada ainda.</div>
                 ) : (
-                  <div className="divide-y divide-white/8">
+                  <div className="divide-y divide-[#EDF2EF]">
                     {ecosystem.history.topAcademySales.slice(0, 15).map((tr, idx) => (
                       <div key={tr.id} className="px-4 py-2.5 flex items-center justify-between gap-2 text-xs">
                         <div>
-                          <div className="font-semibold text-white">
+                          <div className="font-semibold text-slate-900">
                             #{idx + 1} {tr.playerName}{' '}
-                            <span className="text-slate-400 font-normal">(T{tr.season})</span>
+                            <span className="text-slate-500 font-normal">(T{tr.season})</span>
                           </div>
-                          <div className="text-[11px] text-slate-400">
+                          <div className="text-[11px] text-slate-500">
                             {tr.fromClubName} → {tr.toClubName}
                             {tr.formativeClubNames.length > 0 && ` · Base: ${tr.formativeClubNames[0]}`}
                           </div>
                         </div>
-                        <span className="font-mono font-bold text-emerald-400 tabular-nums shrink-0">
+                        <span className="font-mono font-bold text-emerald-700 tabular-nums shrink-0">
                           {formatMoney(tr.fee)}
                         </span>
                       </div>
@@ -617,16 +623,16 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
               </div>
             </div>
           ) : memorySubTab === 'formers' ? (
-            <div className="bg-[#121A22] border border-white/10 rounded-xl overflow-hidden">
-              <div className="px-5 py-3.5 border-b border-white/10 flex items-center justify-between">
-                <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
-                  <GraduationCap className="w-4 h-4 text-emerald-400" />
+            <div className="bg-white border border-[#E2E8E5] rounded-xl overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-[#E2E8E5] flex items-center justify-between">
+                <h2 className="font-display text-base font-bold text-slate-900 flex items-center gap-2">
+                  <GraduationCap className="w-4 h-4 text-emerald-700" />
                   Ranking de Clubes Formadores
                 </h2>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-xs text-left font-mono tabular-nums">
-                  <thead className="bg-[#0B1117] text-slate-400 border-b border-white/10 font-sans">
+                  <thead className="bg-[#F4F7F5] text-slate-500 border-b border-[#E2E8E5] font-sans">
                     <tr>
                       <th className="py-2.5 px-4">#</th>
                       <th className="py-2.5 px-3">Clube</th>
@@ -636,7 +642,7 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
                       <th className="py-2.5 px-4 text-right">Receita Base + Sol.</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-white/6">
+                  <tbody className="divide-y divide-[#EDF2EF]">
                     {Object.values(ecosystem.clubFormationStats)
                       .sort(
                         (a, b) =>
@@ -654,17 +660,17 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
                           st.totalSolidarityEarned +
                           st.totalTrainingCompEarned;
                         return (
-                          <tr key={st.clubId} className={c.id === userClubId ? 'bg-emerald-950/30' : 'hover:bg-white/[0.02]'}>
-                            <td className="py-2 px-4 text-slate-400">{idx + 1}</td>
-                            <td className="py-2 px-3 font-sans font-semibold text-white">
+                          <tr key={st.clubId} className={c.id === userClubId ? 'bg-[#E9F7F0]' : 'hover:bg-white/[0.02]'}>
+                            <td className="py-2 px-4 text-slate-500">{idx + 1}</td>
+                            <td className="py-2 px-3 font-sans font-semibold text-slate-900">
                               {c.name}
                             </td>
-                            <td className="py-2 px-3 text-right font-bold text-emerald-400">
+                            <td className="py-2 px-3 text-right font-bold text-emerald-700">
                               {st.formativeReputation}/100
                             </td>
                             <td className="py-2 px-3 text-right">{st.graduatesPromoted}</td>
                             <td className="py-2 px-3 text-right">{st.graduatesSold}</td>
-                            <td className="py-2 px-4 text-right font-bold text-amber-300">
+                            <td className="py-2 px-4 text-right font-bold text-amber-700">
                               {formatMoney(totalEarned)}
                             </td>
                           </tr>
@@ -675,9 +681,9 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
               </div>
             </div>
           ) : memorySubTab === 'highlights' ? (
-            <div className="bg-[#121A22] border border-white/10 rounded-xl p-4 space-y-2.5">
+            <div className="bg-white border border-[#E2E8E5] rounded-xl p-4 space-y-2.5">
               {ecosystem.history.notableHighlights.length === 0 ? (
-                <div className="text-xs text-slate-400">
+                <div className="text-xs text-slate-500">
                   Marcos marcantes (grandes revelações, origens pequenas e promessas estagnadas) surgem ao longo das temporadas.
                 </div>
               ) : (
@@ -686,17 +692,17 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
                   return (
                     <div
                       key={hl.id}
-                      className="bg-[#0B1117] border border-white/8 rounded-lg p-3 flex flex-wrap items-start justify-between gap-2 text-xs"
+                      className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg p-3 flex flex-wrap items-start justify-between gap-2 text-xs"
                     >
                       <div className="space-y-0.5">
                         <div className="flex flex-wrap items-center gap-2">
                           <span
                             className={`text-[10px] px-2 py-0.5 rounded font-semibold ${
                               hl.kind === 'grande_fracasso'
-                                ? 'bg-rose-500/20 text-rose-300'
+                                ? 'bg-rose-50 text-rose-700'
                                 : hl.kind === 'origem_pequena'
-                                  ? 'bg-emerald-500/20 text-emerald-300'
-                                  : 'bg-sky-500/20 text-sky-300'
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : 'bg-sky-50 text-sky-700'
                             }`}
                           >
                             {hl.kind === 'grande_fracasso'
@@ -705,20 +711,20 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
                                 ? 'Raiz Pequena'
                                 : 'Grande Revelação'}
                           </span>
-                          <span className="font-mono text-slate-400">T{hl.season}</span>
+                          <span className="font-mono text-slate-500">T{hl.season}</span>
                           {pObj ? (
                             <button
                               type="button"
                               onClick={() => onInspectPlayer(pObj)}
-                              className="font-bold text-white hover:text-emerald-400 cursor-pointer text-left"
+                              className="font-bold text-slate-900 hover:text-emerald-700 cursor-pointer text-left"
                             >
                               {hl.headline}
                             </button>
                           ) : (
-                            <span className="font-bold text-white">{hl.headline}</span>
+                            <span className="font-bold text-slate-900">{hl.headline}</span>
                           )}
                         </div>
-                        <p className="text-slate-300">{hl.detail}</p>
+                        <p className="text-slate-700">{hl.detail}</p>
                       </div>
                     </div>
                   );
@@ -726,16 +732,16 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
               )}
             </div>
           ) : (
-            <div className="bg-[#121A22] border border-white/10 rounded-xl overflow-hidden">
-              <div className="px-5 py-3.5 border-b border-white/10 flex items-center justify-between">
-                <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
-                  <Globe2 className="w-4 h-4 text-sky-400" />
+            <div className="bg-white border border-[#E2E8E5] rounded-xl overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-[#E2E8E5] flex items-center justify-between">
+                <h2 className="font-display text-base font-bold text-slate-900 flex items-center gap-2">
+                  <Globe2 className="w-4 h-4 text-sky-700" />
                   Cidades & Polos Formadores em Destaque
                 </h2>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-xs text-left font-mono tabular-nums">
-                  <thead className="bg-[#0B1117] text-slate-400 border-b border-white/10 font-sans">
+                  <thead className="bg-[#F4F7F5] text-slate-500 border-b border-[#E2E8E5] font-sans">
                     <tr>
                       <th className="py-2.5 px-4">Cidade / País</th>
                       <th className="py-2.5 px-3">Região</th>
@@ -745,7 +751,7 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
                       <th className="py-2.5 px-4 text-right">Solidariedade Gerada</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-white/6">
+                  <tbody className="divide-y divide-[#EDF2EF]">
                     {Object.values(ecosystem.regionalMemory)
                       .sort(
                         (a, b) =>
@@ -755,17 +761,17 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
                       .slice(0, 30)
                       .map((reg) => (
                         <tr key={reg.key} className="hover:bg-white/[0.02]">
-                          <td className="py-2 px-4 font-sans font-semibold text-white">
+                          <td className="py-2 px-4 font-sans font-semibold text-slate-900">
                             {reg.cityName}{' '}
-                            <span className="text-[10px] font-normal text-slate-400">({reg.country})</span>
+                            <span className="text-[10px] font-normal text-slate-500">({reg.country})</span>
                           </td>
-                          <td className="py-2 px-3 font-sans text-slate-300">{reg.region}</td>
-                          <td className="py-2 px-3 text-right font-bold text-emerald-400">
+                          <td className="py-2 px-3 font-sans text-slate-700">{reg.region}</td>
+                          <td className="py-2 px-3 text-right font-bold text-emerald-700">
                             {reg.reputationScore}/100
                           </td>
                           <td className="py-2 px-3 text-right">{reg.revealedProCount}</td>
-                          <td className="py-2 px-3 text-right text-sky-300">{reg.topTierProCount}</td>
-                          <td className="py-2 px-4 text-right font-bold text-amber-300">
+                          <td className="py-2 px-3 text-right text-sky-700">{reg.topTierProCount}</td>
+                          <td className="py-2 px-4 text-right font-bold text-amber-700">
                             {formatMoney(reg.totalSolidarityGenerated)}
                           </td>
                         </tr>
@@ -779,10 +785,10 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
       )}
 
       {/* Detailed Player Season Stats */}
-      <div className="bg-[#121A22] border border-white/10 rounded-xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-white/10 flex flex-wrap items-center justify-between gap-3">
-          <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
-            <BarChart3 className="w-4 h-4 text-emerald-400" />
+      <div className="bg-white border border-[#E2E8E5] rounded-xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-[#E2E8E5] flex flex-wrap items-center justify-between gap-3">
+          <h2 className="font-display text-base font-bold text-slate-900 flex items-center gap-2">
+            <BarChart3 className="w-4 h-4 text-emerald-700" />
             Estatísticas Individuais da Temporada
           </h2>
 
@@ -800,8 +806,8 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
                 onClick={() => setScope(sc.id)}
                 className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
                   scope === sc.id
-                    ? 'bg-emerald-600 text-white'
-                    : 'bg-[#0B1117] text-slate-300 hover:bg-[#19232E]'
+                    ? 'bg-[#0F764A] text-white'
+                    : 'bg-[#F4F7F5] text-slate-700 hover:bg-[#EDF2EF]'
                 }`}
               >
                 {sc.label}
@@ -812,7 +818,7 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value as SortKey)}
               aria-label="Ordenar estatísticas por"
-              className="bg-[#0B1117] border border-white/12 rounded-lg px-3 py-1.5 text-xs text-white"
+              className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg px-3 py-1.5 text-xs text-slate-900"
             >
               <option value="goals">Ordenar: Gols</option>
               <option value="assists">Ordenar: Assistências</option>
@@ -827,7 +833,7 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
 
         <div className="overflow-x-auto">
           <table className="w-full text-xs text-left">
-            <thead className="bg-[#0B1117] text-slate-400 border-b border-white/10">
+            <thead className="bg-[#F4F7F5] text-slate-500 border-b border-[#E2E8E5]">
               <tr>
                 <th className="py-2.5 px-4 font-semibold">Jogador</th>
                 <th className="py-2.5 px-2.5 font-semibold">Pos</th>
@@ -844,7 +850,7 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
                 <th className="py-2.5 px-4 font-semibold text-right">NOTA</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-white/6 font-mono tabular-nums">
+            <tbody className="divide-y divide-[#EDF2EF] font-mono tabular-nums">
               {playerStatsList.map((p) => {
                 const s = p.seasonStats;
                 const club = p.clubId ? clubs[p.clubId] : null;
@@ -856,30 +862,30 @@ export const StatsAndLeaguesView: React.FC<StatsAndLeaguesViewProps> = ({
                   s.ratingCount > 0 ? (s.ratingSum / s.ratingCount).toFixed(2) : '—';
 
                 return (
-                  <tr key={p.id} className="hover:bg-white/[0.03]">
+                  <tr key={p.id} className="hover:bg-[#F8FAF9]">
                     <td className="py-2.5 px-4 font-sans">
                       <button
                         type="button"
                         onClick={() => onInspectPlayer(p)}
-                        className="font-semibold text-white hover:text-emerald-400 cursor-pointer text-left"
+                        className="font-semibold text-slate-900 hover:text-emerald-700 cursor-pointer text-left"
                       >
                         {p.name}
                       </button>
                     </td>
-                    <td className="py-2.5 px-2.5 text-slate-400">{p.position}</td>
-                    <td className="py-2.5 px-2.5 font-sans text-slate-300">
+                    <td className="py-2.5 px-2.5 text-slate-500">{p.position}</td>
+                    <td className="py-2.5 px-2.5 font-sans text-slate-700">
                       {club?.shortName || '—'}
                     </td>
                     <td className="py-2.5 px-2.5 text-right">{s.matches}</td>
-                    <td className="py-2.5 px-2.5 text-right text-slate-400">{s.minutes}</td>
-                    <td className="py-2.5 px-2.5 text-right font-bold text-emerald-400">{s.goals}</td>
-                    <td className="py-2.5 px-2.5 text-right font-bold text-sky-400">{s.assists}</td>
+                    <td className="py-2.5 px-2.5 text-right text-slate-500">{s.minutes}</td>
+                    <td className="py-2.5 px-2.5 text-right font-bold text-emerald-700">{s.goals}</td>
+                    <td className="py-2.5 px-2.5 text-right font-bold text-sky-700">{s.assists}</td>
                     <td className="py-2.5 px-2.5 text-right">{s.xg.toFixed(1)}</td>
                     <td className="py-2.5 px-2.5 text-right">{s.xa.toFixed(1)}</td>
                     <td className="py-2.5 px-2.5 text-right">{passPct}</td>
                     <td className="py-2.5 px-2.5 text-right">{s.tackles}</td>
                     <td className="py-2.5 px-2.5 text-right">{s.saves}</td>
-                    <td className="py-2.5 px-4 text-right font-bold text-amber-400">{avg}</td>
+                    <td className="py-2.5 px-4 text-right font-bold text-amber-700">{avg}</td>
                   </tr>
                 );
               })}

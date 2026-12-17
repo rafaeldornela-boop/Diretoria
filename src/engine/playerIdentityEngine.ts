@@ -823,6 +823,79 @@ export function generateCoherentPersonalityAndTraits(params: {
     ambition = 'Quer ser titular';
   }
 
+  // Extended behavioral dimensions derived coherently from core axes & traits
+  const leadership = Math.round(
+    clamp(
+      34 +
+        rng() * 34 +
+        (traits.includes('Líder nato') ? 24 : 0) +
+        (age >= 27 ? 10 : age <= 19 ? -10 : 0) +
+        (professionalism - 55) * 0.25 +
+        (composure - 55) * 0.2,
+      18,
+      97,
+    ),
+  );
+  const vanity = Math.round(
+    clamp(
+      30 +
+        rng() * 44 +
+        (traits.includes('Individualista') ? 16 : 0) +
+        (ambitionScore >= 76 ? 10 : 0) +
+        (hiddenLevel >= 78 ? 8 : 0) -
+        (traits.includes('Profissional exemplar') ? 12 : 0) -
+        (loyalty >= 80 ? 8 : 0),
+      15,
+      95,
+    ),
+  );
+  const resilience = Math.round(
+    clamp(
+      40 +
+        rng() * 36 +
+        (traits.includes('Forte mentalmente') ? 18 : 0) +
+        (composure - 55) * 0.28 +
+        (professionalism - 55) * 0.22 -
+        (traits.includes('Treme em grandes jogos') ? 14 : 0),
+      20,
+      96,
+    ),
+  );
+  const sociability = Math.round(
+    clamp(
+      42 +
+        rng() * 42 +
+        (traits.includes('Líder nato') ? 12 : 0) +
+        (loyalty >= 72 ? 8 : 0) -
+        (traits.includes('Temperamental') ? 12 : 0) -
+        (traits.includes('Individualista') ? 8 : 0),
+      20,
+      96,
+    ),
+  );
+  const discipline = Math.round(
+    clamp(
+      42 +
+        rng() * 34 +
+        (professionalism - 55) * 0.42 +
+        (temperament - 55) * 0.28 -
+        (traits.includes('Temperamental') ? 16 : 0),
+      18,
+      97,
+    ),
+  );
+  const competitiveness = Math.round(
+    clamp(
+      44 +
+        rng() * 38 +
+        (ambitionScore - 55) * 0.38 +
+        (traits.includes('Decisivo') || traits.includes('Ambicioso') ? 10 : 0) +
+        (age <= 26 ? 5 : -3),
+      22,
+      98,
+    ),
+  );
+
   return {
     personality: {
       archetype,
@@ -832,9 +905,184 @@ export function generateCoherentPersonalityAndTraits(params: {
       composure,
       loyalty,
       consistency,
+      leadership,
+      vanity,
+      resilience,
+      sociability,
+      discipline,
+      competitiveness,
     },
     specialTraits: traits,
     ambition,
+  };
+}
+
+/**
+ * Ensures all 10 behavioral personality dimensions exist on a PlayerPersonality record
+ * (used for deterministic legacy save hydration without changing existing values).
+ */
+export function hydrateExtendedPersonalityAxes(
+  personality: PlayerPersonality,
+  age: number,
+  overall: number,
+  specialTraits: PlayerSpecialTrait[],
+  rng: () => number,
+): PlayerPersonality {
+  const leadership =
+    personality.leadership ??
+    Math.round(
+      clamp(
+        34 +
+          rng() * 32 +
+          (specialTraits.includes('Líder nato') ? 24 : 0) +
+          (age >= 27 ? 10 : age <= 19 ? -10 : 0) +
+          (personality.professionalism - 55) * 0.25 +
+          (personality.composure - 55) * 0.2,
+        18,
+        97,
+      ),
+    );
+  const vanity =
+    personality.vanity ??
+    Math.round(
+      clamp(
+        30 +
+          rng() * 42 +
+          (specialTraits.includes('Individualista') ? 16 : 0) +
+          (personality.ambition >= 76 ? 10 : 0) +
+          (overall >= 78 ? 8 : 0) -
+          (specialTraits.includes('Profissional exemplar') ? 12 : 0) -
+          (personality.loyalty >= 80 ? 8 : 0),
+        15,
+        95,
+      ),
+    );
+  const resilience =
+    personality.resilience ??
+    Math.round(
+      clamp(
+        40 +
+          rng() * 34 +
+          (specialTraits.includes('Forte mentalmente') ? 18 : 0) +
+          (personality.composure - 55) * 0.28 +
+          (personality.professionalism - 55) * 0.22 -
+          (specialTraits.includes('Treme em grandes jogos') ? 14 : 0),
+        20,
+        96,
+      ),
+    );
+  const sociability =
+    personality.sociability ??
+    Math.round(
+      clamp(
+        42 +
+          rng() * 40 +
+          (specialTraits.includes('Líder nato') ? 12 : 0) +
+          (personality.loyalty >= 72 ? 8 : 0) -
+          (specialTraits.includes('Temperamental') ? 12 : 0) -
+          (specialTraits.includes('Individualista') ? 8 : 0),
+        20,
+        96,
+      ),
+    );
+  const discipline =
+    personality.discipline ??
+    Math.round(
+      clamp(
+        42 +
+          rng() * 32 +
+          (personality.professionalism - 55) * 0.42 +
+          (personality.temperament - 55) * 0.28 -
+          (specialTraits.includes('Temperamental') ? 16 : 0),
+        18,
+        97,
+      ),
+    );
+  const competitiveness =
+    personality.competitiveness ??
+    Math.round(
+      clamp(
+        44 +
+          rng() * 36 +
+          (personality.ambition - 55) * 0.38 +
+          (specialTraits.includes('Decisivo') || specialTraits.includes('Ambicioso') ? 10 : 0) +
+          (age <= 26 ? 5 : -3),
+        22,
+        98,
+      ),
+    );
+
+  return {
+    ...personality,
+    leadership,
+    vanity,
+    resilience,
+    sociability,
+    discipline,
+    competitiveness,
+  };
+}
+
+/**
+ * Qualitative human-readable summary of a player's personality (without dumping raw numbers).
+ */
+export function describePlayerPersonalityQualitative(player: Player): {
+  headline: string;
+  summary: string;
+  tendencies: string[];
+} {
+  const p = player.personality;
+  if (!p) {
+    return {
+      headline: 'Perfil equilibrado',
+      summary: 'Comportamento ainda em observação no dia a dia do CT.',
+      tendencies: ['Rotina estável'],
+    };
+  }
+
+  const leadership = p.leadership ?? 55;
+  const vanity = p.vanity ?? 45;
+  const resilience = p.resilience ?? 60;
+  const sociability = p.sociability ?? 60;
+  const discipline = p.discipline ?? p.professionalism;
+  const competitiveness = p.competitiveness ?? p.ambition;
+
+  const tendencies: string[] = [];
+  if (leadership >= 76) tendencies.push('Voz ativa no vestiário');
+  if (p.professionalism >= 78 && discipline >= 74) tendencies.push('Treina com alto rigor');
+  if (p.loyalty >= 76) tendencies.push('Forte identificação com o clube');
+  if (p.ambition >= 78) tendencies.push('Cobrança constante por protagonismo');
+  if (p.temperament <= 42) tendencies.push('Reage de forma intensa sob frustração');
+  else if (p.temperament >= 76) tendencies.push('Mantém a calma sob pressão');
+  if (vanity >= 72) tendencies.push('Valoriza reconhecimento e status');
+  if (resilience >= 76) tendencies.push('Recupera-se rápido de fases ruins');
+  if (sociability >= 76) tendencies.push('Facilita a integração do grupo');
+  else if (sociability <= 40) tendencies.push('Mais reservado no convívio diário');
+  if (competitiveness >= 80) tendencies.push('Extremamente competitivo por vaga');
+
+  if (tendencies.length === 0) {
+    tendencies.push('Postura profissional no cotidiano', 'Convívio equilibrado com o elenco');
+  }
+
+  let summary = 'Mantém postura profissional no cotidiano e responde bem à clareza de objetivos.';
+  if (leadership >= 78 && p.professionalism >= 72) {
+    summary = 'Referência natural no CT; ajuda a estabilizar o ambiente e orienta atletas mais jovens.';
+  } else if (p.temperament <= 42 && vanity >= 66) {
+    summary = 'Personalidade forte e orgulhosa; precisa sentir respaldo e respeito nas decisões técnicas.';
+  } else if (p.ambition >= 78 && competitiveness >= 74) {
+    summary = 'Fome alta de minutos e protagonismo; perde paciência rapidamente quando sente estagnação.';
+  } else if (p.loyalty >= 76 && sociability >= 66) {
+    summary = 'Muito ligado ao clube e querido pelos colegas; prioriza estabilidade e pertencimento.';
+  } else if (p.professionalism >= 78 && resilience >= 72) {
+    summary = 'Muito confiável em momentos difíceis; mantém foco nos treinos mesmo quando o time oscila.';
+  } else if (discipline <= 45) {
+    summary = 'Exige acompanhamento próximo na rotina; tende a oscilar emocionalmente sem cobrança firme.';
+  }
+
+  return {
+    headline: p.archetype,
+    summary,
+    tendencies: tendencies.slice(0, 3),
   };
 }
 
@@ -960,6 +1208,25 @@ export function ensurePlayerIdentity(
     personality = personality ?? generated.personality;
     specialTraits = specialTraits && specialTraits.length > 0 ? specialTraits : generated.specialTraits;
     ambition = ambition ?? generated.ambition;
+  }
+
+  // Backfill extended behavioral personality dimensions for older saves deterministically
+  if (
+    personality.leadership == null ||
+    personality.vanity == null ||
+    personality.resilience == null ||
+    personality.sociability == null ||
+    personality.discipline == null ||
+    personality.competitiveness == null
+  ) {
+    const extRng = createSeededRng(`${player.id}_ext_pers_${player.age}`);
+    personality = hydrateExtendedPersonalityAxes(
+      personality,
+      player.age,
+      player.overall,
+      specialTraits,
+      extRng,
+    );
   }
 
   return {

@@ -148,10 +148,10 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
       {/* Header & Sub-Navigation */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="font-display text-2xl font-bold text-white">
+          <h1 className="font-display text-2xl font-bold text-slate-900">
             Inteligência de Mercado & Observação
           </h1>
-          <p className="text-xs text-slate-400 mt-0.5">
+          <p className="text-xs text-slate-500 mt-0.5">
             Combine a leitura dos Olheiros, o acompanhamento individual do Observador e o parecer estratégico do Diretor de Futebol.
           </p>
         </div>
@@ -189,8 +189,8 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                 onClick={() => setSubTab(t.id)}
                 className={`px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 border cursor-pointer transition-colors whitespace-nowrap ${
                   subTab === t.id
-                    ? 'bg-emerald-600 border-emerald-500 text-white'
-                    : 'bg-[#121A22] border-white/10 text-slate-300 hover:bg-[#19232E]'
+                    ? 'bg-[#0F764A] border-emerald-500 text-white'
+                    : 'bg-white border-[#E2E8E5] text-slate-700 hover:bg-[#EDF2EF]'
                 }`}
               >
                 <Icon className="w-3.5 h-3.5" />
@@ -235,21 +235,21 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                   }
                   className={`text-left p-4 rounded-xl border transition-colors cursor-pointer ${
                     regionFilter === reg.name
-                      ? 'bg-[#17232E] border-emerald-500'
-                      : 'bg-[#121A22] border-white/10 hover:border-white/20'
+                      ? 'bg-[#E9F7F0] border-[#0F764A]'
+                      : 'bg-white border-[#E2E8E5] hover:border-[#CBD5D0]'
                   }`}
                 >
                   <div className="flex items-center justify-between mb-1">
-                    <span className="font-display font-bold text-sm text-white flex items-center gap-1.5">
-                      <Compass className="w-3.5 h-3.5 text-emerald-400" />
+                    <span className="font-display font-bold text-sm text-slate-900 flex items-center gap-1.5">
+                      <Compass className="w-3.5 h-3.5 text-emerald-700" />
                       {reg.name}
                     </span>
-                    <span className="font-mono text-xs text-emerald-400 tabular-nums">
+                    <span className="font-mono text-xs text-emerald-700 tabular-nums">
                       {countReports} relatórios
                     </span>
                   </div>
-                  <p className="text-[11px] text-slate-400 leading-relaxed mb-2">{reg.profile}</p>
-                  <div className="text-[11px] text-slate-300">
+                  <p className="text-[11px] text-slate-500 leading-relaxed mb-2">{reg.profile}</p>
+                  <div className="text-[11px] text-slate-700">
                     {activeScoutsInRegion.length > 0
                       ? `Em missão: ${activeScoutsInRegion.map((s) => s.name).join(', ')}`
                       : 'Sem olheiro alocado'}
@@ -262,9 +262,9 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
             {/* Left: Scouts Staff */}
             <div className="xl:col-span-4 space-y-4">
-              <div className="bg-[#121A22] border border-white/10 rounded-xl p-4 space-y-3">
-                <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
-                  <Binoculars className="w-4 h-4 text-emerald-400" />
+              <div className="bg-white border border-[#E2E8E5] rounded-xl p-4 space-y-3">
+                <h2 className="font-display text-base font-bold text-slate-900 flex items-center gap-2">
+                  <Binoculars className="w-4 h-4 text-emerald-700" />
                   Equipe de Olheiros ({hiredScouts.length}/{scouts.length})
                 </h2>
 
@@ -273,35 +273,35 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                   return (
                     <div
                       key={s.id}
-                      className="bg-[#0B1117] border border-white/8 rounded-lg p-3 space-y-2.5"
+                      className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg p-3 space-y-2.5"
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div>
-                          <div className="text-xs font-bold text-white">{s.name}</div>
-                          <div className="text-[11px] text-slate-400">
+                          <div className="text-xs font-bold text-slate-900">{s.name}</div>
+                          <div className="text-[11px] text-slate-500">
                             {s.nationality} · Especialidade: {s.specialtyRegion}
                           </div>
                         </div>
-                        <div className="text-right font-mono text-[11px] tabular-nums text-emerald-400">
+                        <div className="text-right font-mono text-[11px] tabular-nums text-emerald-700">
                           Téc {s.judgingAbility}/20 · Teto {s.judgingPotential}/20
                         </div>
                       </div>
 
                       {activeMission ? (
-                        <div className="bg-emerald-950/25 border border-emerald-500/30 rounded-md p-2.5 space-y-1.5">
+                        <div className="bg-[#E9F7F0] border border-emerald-200 rounded-md p-2.5 space-y-1.5">
                           <div className="flex items-center justify-between gap-2 text-[11px]">
-                            <span className="text-emerald-300 font-semibold">
+                            <span className="text-emerald-700 font-semibold">
                               Em Missão Estruturada ({activeMission.criteria.position})
                             </span>
                             <button
                               type="button"
                               onClick={() => setSubTab('missions')}
-                              className="text-sky-300 hover:text-sky-200 underline cursor-pointer"
+                              className="text-sky-700 hover:text-sky-700 underline cursor-pointer"
                             >
                               Ver missão
                             </button>
                           </div>
-                          <div className="text-[11px] text-slate-300 truncate">
+                          <div className="text-[11px] text-slate-700 truncate">
                             {activeMission.objective}
                           </div>
                         </div>
@@ -317,7 +317,7 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                               )
                             }
                             aria-label={`Região de ${s.name}`}
-                            className="bg-[#121A22] border border-white/12 rounded-md px-2 py-1.5 text-[11px] text-white"
+                            className="bg-white border border-[#E2E8E5] rounded-md px-2 py-1.5 text-[11px] text-slate-900"
                           >
                             {REGIONS.map((r) => (
                               <option key={r.name} value={r.name}>
@@ -336,7 +336,7 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                               )
                             }
                             aria-label={`Foco de ${s.name}`}
-                            className="bg-[#121A22] border border-white/12 rounded-md px-2 py-1.5 text-[11px] text-white"
+                            className="bg-white border border-[#E2E8E5] rounded-md px-2 py-1.5 text-[11px] text-slate-900"
                           >
                             <option value="wonderkids">Jovens Promessas</option>
                             <option value="first_team">Titulares Imediatos</option>
@@ -346,15 +346,15 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                       )}
 
                       <div>
-                        <div className="flex justify-between text-[11px] text-slate-400 mb-1">
+                        <div className="flex justify-between text-[11px] text-slate-500 mb-1">
                           <span>
                             {activeMission ? 'Progresso da Missão Ativa' : 'Varredura Regional'}
                           </span>
-                          <span className="font-mono tabular-nums text-white">
+                          <span className="font-mono tabular-nums text-slate-900">
                             {activeMission ? activeMission.progress : s.missionProgress}%
                           </span>
                         </div>
-                        <div className="h-1.5 bg-[#121A22] rounded-full overflow-hidden">
+                        <div className="h-1.5 bg-white rounded-full overflow-hidden">
                           <div
                             className="h-full bg-emerald-500 transition-all"
                             style={{
@@ -369,25 +369,25 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
               </div>
 
               {availableScouts.length > 0 && (
-                <div className="bg-[#121A22] border border-white/10 rounded-xl p-4 space-y-2.5">
-                  <h3 className="text-xs font-semibold text-slate-300">
+                <div className="bg-white border border-[#E2E8E5] rounded-xl p-4 space-y-2.5">
+                  <h3 className="text-xs font-semibold text-slate-700">
                     Contratar Novos Olheiros
                   </h3>
                   {availableScouts.map((s) => (
                     <div
                       key={s.id}
-                      className="flex items-center justify-between gap-2 bg-[#0B1117] border border-white/8 rounded-lg p-3 text-xs"
+                      className="flex items-center justify-between gap-2 bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg p-3 text-xs"
                     >
                       <div>
-                        <div className="font-semibold text-white">{s.name}</div>
-                        <div className="text-[11px] text-slate-400">
+                        <div className="font-semibold text-slate-900">{s.name}</div>
+                        <div className="text-[11px] text-slate-500">
                           {s.specialtyRegion} · Avaliação {s.judgingAbility}/{s.judgingPotential} · {formatMoney(s.weeklyWage, false)}/sem
                         </div>
                       </div>
                       <button
                         type="button"
                         onClick={() => onHireScout(s.id)}
-                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+                        className="px-3 py-1.5 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer shrink-0"
                       >
                         <UserPlus className="w-3.5 h-3.5" />
                         Contratar
@@ -399,13 +399,13 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
             </div>
 
             {/* Right: Scout Reports (Zero Raw OVR/POT) */}
-            <div className="xl:col-span-8 bg-[#121A22] border border-white/10 rounded-xl overflow-hidden">
-              <div className="px-5 py-4 border-b border-white/10 flex flex-wrap items-center justify-between gap-3">
+            <div className="xl:col-span-8 bg-white border border-[#E2E8E5] rounded-xl overflow-hidden">
+              <div className="px-5 py-4 border-b border-[#E2E8E5] flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h2 className="font-display text-base font-bold text-white">
+                  <h2 className="font-display text-base font-bold text-slate-900">
                     Relatórios dos Olheiros ({visibleReports.length})
                   </h2>
-                  <div className="text-[11px] text-slate-400">
+                  <div className="text-[11px] text-slate-500">
                     Avaliações trabalham com faixas estimadas (0–10) e projeção qualitativa. Aprofunde ou acione o Observador para reduzir a incerteza.
                   </div>
                 </div>
@@ -416,8 +416,8 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                     onClick={() => setRegionFilter('ALL')}
                     className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
                       regionFilter === 'ALL'
-                        ? 'bg-emerald-600 text-white'
-                        : 'bg-[#0B1117] text-slate-300'
+                        ? 'bg-[#0F764A] text-white'
+                        : 'bg-[#F4F7F5] text-slate-700'
                     }`}
                   >
                     Todas as Regiões
@@ -428,7 +428,7 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                     className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
                       onlyShortlist
                         ? 'bg-amber-600 text-white'
-                        : 'bg-[#0B1117] text-slate-300'
+                        : 'bg-[#F4F7F5] text-slate-700'
                     }`}
                   >
                     <Bookmark className="w-3.5 h-3.5" />
@@ -437,9 +437,9 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                 </div>
               </div>
 
-              <div className="divide-y divide-white/8">
+              <div className="divide-y divide-[#EDF2EF]">
                 {visibleReports.length === 0 ? (
-                  <div className="py-8 px-5 text-center text-xs text-slate-400">
+                  <div className="py-8 px-5 text-center text-xs text-slate-500">
                     Nenhum relatório nesta seleção. Avance rodadas para seus olheiros enviarem novos dossiês.
                   </div>
                 ) : (
@@ -461,15 +461,15 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                           <button
                             type="button"
                             onClick={() => onInspectPlayer(p)}
-                            className="text-left hover:text-emerald-400 cursor-pointer min-w-0"
+                            className="text-left hover:text-emerald-700 cursor-pointer min-w-0"
                           >
-                            <div className="text-sm font-semibold text-white">
+                            <div className="text-sm font-semibold text-slate-900">
                               {p.name}{' '}
-                              <span className="font-mono text-xs text-emerald-400">
+                              <span className="font-mono text-xs text-emerald-700">
                                 · {p.position}
                               </span>
                             </div>
-                            <div className="text-[11px] text-slate-400 mt-0.5">
+                            <div className="text-[11px] text-slate-500 mt-0.5">
                               {vis.observedProfile ?? 'Perfil em apuração'} · {p.age} anos ·{' '}
                               {c ? c.shortName : 'Sem clube'} · Olheiro {r.scoutName}
                             </div>
@@ -480,7 +480,7 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                               <div className="text-[10px] font-sans uppercase tracking-wider text-slate-500">
                                 Projeção
                               </div>
-                              <div className="font-sans font-semibold text-emerald-300">
+                              <div className="font-sans font-semibold text-emerald-700">
                                 {vis.potentialBand ?? 'Em análise'}
                               </div>
                             </div>
@@ -488,7 +488,7 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                               <div className="text-[10px] font-sans uppercase tracking-wider text-slate-500">
                                 Leitura
                               </div>
-                              <div className="text-slate-200">{r.knowledge}%</div>
+                              <div className="text-slate-800">{r.knowledge}%</div>
                             </div>
                             <div className="text-right">
                               <div className="text-[10px] font-sans uppercase tracking-wider text-slate-500">
@@ -497,10 +497,10 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                               <div
                                 className={`font-bold ${
                                   r.grade.startsWith('A')
-                                    ? 'text-emerald-400'
+                                    ? 'text-emerald-700'
                                     : r.grade.startsWith('B')
-                                      ? 'text-sky-400'
-                                      : 'text-slate-400'
+                                      ? 'text-sky-700'
+                                      : 'text-slate-500'
                                 }`}
                               >
                                 {r.grade}
@@ -511,11 +511,11 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
 
                         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                           <div className="space-y-0.5 min-w-0">
-                            <div className="text-[11px] font-mono tabular-nums text-sky-300">
+                            <div className="text-[11px] font-mono tabular-nums text-sky-700">
                               {vis.highlightSummary}
                             </div>
                             {!dir.agreesWithScouts && (
-                              <div className="text-[11px] text-amber-300 flex items-center gap-1">
+                              <div className="text-[11px] text-amber-700 flex items-center gap-1">
                                 <ShieldAlert className="w-3 h-3 shrink-0" />
                                 Diretor diverge ({dir.verdict})
                               </div>
@@ -529,8 +529,8 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                               aria-label={`Favoritar ${p.name}`}
                               className={`p-1.5 rounded-md border cursor-pointer ${
                                 r.shortlisted
-                                  ? 'bg-amber-600/20 border-amber-500 text-amber-400'
-                                  : 'bg-[#0B1117] border-white/10 text-slate-400 hover:text-white'
+                                  ? 'bg-amber-600/20 border-amber-500 text-amber-700'
+                                  : 'bg-[#F4F7F5] border-[#E2E8E5] text-slate-500 hover:text-slate-900'
                               }`}
                             >
                               <Bookmark className="w-3.5 h-3.5" />
@@ -545,8 +545,8 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                               }
                               className={`px-2.5 py-1.5 rounded-md border text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
                                 observing
-                                  ? 'bg-sky-600/20 border-sky-500/50 text-sky-300'
-                                  : 'bg-[#0B1117] border-white/10 text-slate-300 hover:text-white'
+                                  ? 'bg-sky-50 border-sky-200 text-sky-700'
+                                  : 'bg-[#F4F7F5] border-[#E2E8E5] text-slate-700 hover:text-slate-900'
                               }`}
                             >
                               <Eye className="w-3 h-3" />
@@ -557,7 +557,7 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                                 type="button"
                                 onClick={() => onDeepenReport(r.id)}
                                 title="Aprofundar relatório do olheiro (R$ 150 mil)"
-                                className="px-2.5 py-1.5 rounded-md bg-[#19232E] hover:bg-[#233140] border border-white/10 text-[11px] font-semibold text-slate-200 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                className="px-2.5 py-1.5 rounded-md bg-[#EDF2EF] hover:bg-[#E2E8E5] border border-[#E2E8E5] text-[11px] font-semibold text-slate-800 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                               >
                                 <Search className="w-3 h-3" />
                                 Aprofundar
@@ -566,7 +566,7 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                             <button
                               type="button"
                               onClick={() => onNegotiatePlayer(p)}
-                              className="px-2.5 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                              className="px-2.5 py-1.5 rounded-md bg-[#0F764A] hover:bg-[#0B5E3A] text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap"
                             >
                               Negociar
                             </button>
@@ -585,24 +585,24 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
       {/* TAB 2: OBSERVADOR INDIVIDUAL */}
       {subTab === 'observer' && (
         <div className="space-y-4">
-          <div className="bg-[#121A22] border border-white/10 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+          <div className="bg-white border border-[#E2E8E5] rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
             <div className="space-y-1">
-              <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
-                <UserCheck className="w-4 h-4 text-sky-400" />
+              <h2 className="font-display text-base font-bold text-slate-900 flex items-center gap-2">
+                <UserCheck className="w-4 h-4 text-sky-700" />
                 Acompanhamento Individual em Campo ({observedIds.length}/{MAX_SIMULTANEOUS_OBSERVATIONS} vagas ativas)
               </h2>
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-slate-500">
                 O Observador acompanha alvos específicos rodada a rodada, revelando personalidade, características especiais, objetivos pessoais e limitações práticas que relatórios rápidos não captam.
               </p>
             </div>
           </div>
 
           {allObserverReports.length === 0 ? (
-            <div className="bg-[#121A22] border border-white/10 rounded-xl p-8 text-center space-y-2">
-              <div className="text-sm font-semibold text-white">
+            <div className="bg-white border border-[#E2E8E5] rounded-xl p-8 text-center space-y-2">
+              <div className="text-sm font-semibold text-slate-900">
                 Nenhum jogador em observação individual no momento
               </div>
-              <p className="text-xs text-slate-400 max-w-lg mx-auto">
+              <p className="text-xs text-slate-500 max-w-lg mx-auto">
                 Vá até a aba de Olheiros ou ao Mercado de Transferências e clique em &ldquo;Observar&rdquo; em até {MAX_SIMULTANEOUS_OBSERVATIONS} atletas para iniciar relatórios progressivos.
               </p>
             </div>
@@ -623,25 +623,25 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                 return (
                   <div
                     key={obs.playerId}
-                    className="bg-[#121A22] border border-white/10 rounded-xl p-5 space-y-3"
+                    className="bg-white border border-[#E2E8E5] rounded-xl p-5 space-y-3"
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div>
                         <button
                           type="button"
                           onClick={() => onInspectPlayer(p)}
-                          className="font-display text-base font-bold text-white hover:text-emerald-400 cursor-pointer text-left"
+                          className="font-display text-base font-bold text-slate-900 hover:text-emerald-700 cursor-pointer text-left"
                         >
                           {p.name} ({p.position})
                         </button>
-                        <div className="text-xs text-slate-400">
+                        <div className="text-xs text-slate-500">
                           {obs.observedProfile ?? 'Perfil tático em identificação'} · {p.age} anos ·{' '}
                           {c ? c.name : 'Sem clube'}
                         </div>
                       </div>
                       <div className="text-right font-mono text-xs tabular-nums">
-                        <div className="text-sky-300 font-semibold">{stageText}</div>
-                        <div className="text-[11px] text-slate-400">
+                        <div className="text-sky-700 font-semibold">{stageText}</div>
+                        <div className="text-[11px] text-slate-500">
                           {obs.roundsWatched} rodada(s) · {obs.reliability}% conf.
                           {obs.uncertaintyTenScale !== undefined
                             ? ` · ±${obs.uncertaintyTenScale.toFixed(1).replace('.', ',')}`
@@ -650,7 +650,7 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                       </div>
                     </div>
 
-                    <p className="text-xs text-slate-300 leading-relaxed">
+                    <p className="text-xs text-slate-700 leading-relaxed">
                       {obs.behavioralNotes}
                     </p>
 
@@ -659,10 +659,10 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                         {obs.observedCharacteristics.slice(0, 4).map((ch) => (
                           <span
                             key={ch.id}
-                            className="px-2 py-0.5 rounded bg-[#0B1117] border border-white/8 text-slate-200"
+                            className="px-2 py-0.5 rounded bg-[#F4F7F5] border border-[#E2E8E5] text-slate-800"
                           >
                             {ch.label}:{' '}
-                            <strong className="text-emerald-300">
+                            <strong className="text-emerald-700">
                               {formatAttributeRange(ch.min, ch.max)}
                             </strong>
                           </span>
@@ -670,18 +670,18 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                       </div>
                     )}
 
-                    <div className="grid grid-cols-2 gap-3 pt-2 border-t border-white/8 text-[11px]">
+                    <div className="grid grid-cols-2 gap-3 pt-2 border-t border-[#E2E8E5] text-[11px]">
                       <div>
-                        <div className="text-slate-400 font-semibold mb-1">Pontos Fortes em Campo</div>
-                        <div className="text-emerald-300 font-mono tabular-nums">
+                        <div className="text-slate-500 font-semibold mb-1">Pontos Fortes em Campo</div>
+                        <div className="text-emerald-700 font-mono tabular-nums">
                           {obs.fieldStrengths.length > 0
                             ? obs.fieldStrengths.join(' · ')
                             : 'Em apuração inicial'}
                         </div>
                       </div>
                       <div>
-                        <div className="text-slate-400 font-semibold mb-1">Limitações Observadas</div>
-                        <div className="text-amber-300 font-mono tabular-nums">
+                        <div className="text-slate-500 font-semibold mb-1">Limitações Observadas</div>
+                        <div className="text-amber-700 font-mono tabular-nums">
                           {obs.fieldLimitations.length > 0
                             ? obs.fieldLimitations.join(' · ')
                             : 'Em apuração inicial'}
@@ -689,11 +689,11 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                       </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/8 text-xs">
-                      <div className="text-slate-400">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#E2E8E5] text-xs">
+                      <div className="text-slate-500">
                         {obs.stage === 'completo' && obs.discoveredPersonality ? (
                           <span>
-                            Perfil: <strong className="text-white">{obs.discoveredPersonality}</strong>
+                            Perfil: <strong className="text-slate-900">{obs.discoveredPersonality}</strong>
                             {obs.discoveredAmbition ? ` · ${obs.discoveredAmbition}` : ''}
                           </span>
                         ) : (
@@ -704,14 +704,14 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                         <button
                           type="button"
                           onClick={() => onToggleObservePlayer(p.id)}
-                          className="px-2.5 py-1.5 rounded-lg bg-[#0B1117] hover:bg-[#19232E] border border-white/10 text-[11px] text-slate-300 cursor-pointer"
+                          className="px-2.5 py-1.5 rounded-lg bg-[#F4F7F5] hover:bg-[#EDF2EF] border border-[#E2E8E5] text-[11px] text-slate-700 cursor-pointer"
                         >
                           {isActive ? 'Encerrar Acompanhamento' : 'Retomar Observação'}
                         </button>
                         <button
                           type="button"
                           onClick={() => onInspectPlayer(p)}
-                          className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold cursor-pointer"
+                          className="px-3 py-1.5 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] text-white text-[11px] font-semibold cursor-pointer"
                         >
                           Abrir Dossiê
                         </button>
@@ -729,45 +729,45 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
       {subTab === 'director' && (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
           {/* Left: Squad Needs Diagnosis */}
-          <div className="xl:col-span-4 bg-[#121A22] border border-white/10 rounded-xl p-5 space-y-4">
+          <div className="xl:col-span-4 bg-white border border-[#E2E8E5] rounded-xl p-5 space-y-4">
             <div>
-              <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
-                <Briefcase className="w-4 h-4 text-amber-400" />
+              <h2 className="font-display text-base font-bold text-slate-900 flex items-center gap-2">
+                <Briefcase className="w-4 h-4 text-amber-700" />
                 Diagnóstico de {state.owner.sportingDirector.name}
               </h2>
-              <p className="text-xs text-slate-400 mt-1">
+              <p className="text-xs text-slate-500 mt-1">
                 Especialidade: {state.owner.sportingDirector.specialty} · Alinhado ao esquema{' '}
                 {userClub.tactics.formation} ({state.owner.coach.style}).
               </p>
             </div>
 
             <div className="space-y-2.5">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                 Carências Mapeadas no Elenco
               </div>
               {squadNeeds.length === 0 ? (
-                <div className="text-xs text-emerald-300 bg-[#0B1117] border border-white/8 rounded-lg p-3">
+                <div className="text-xs text-emerald-700 bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg p-3">
                   Elenco equilibrado em profundidade e faixa etária. Foque em reforços pontuais de alto encaixe tático.
                 </div>
               ) : (
                 squadNeeds.map((n) => (
                   <div
                     key={n.position}
-                    className="bg-[#0B1117] border border-white/8 rounded-lg p-3 space-y-1 text-xs"
+                    className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg p-3 space-y-1 text-xs"
                   >
                     <div className="flex items-center justify-between">
-                      <span className="font-mono font-bold text-white">{n.position}</span>
+                      <span className="font-mono font-bold text-slate-900">{n.position}</span>
                       <span
                         className={
                           n.severity === 'Prioridade Alta'
-                            ? 'text-amber-300 font-semibold'
-                            : 'text-sky-300 font-semibold'
+                            ? 'text-amber-700 font-semibold'
+                            : 'text-sky-700 font-semibold'
                         }
                       >
                         {n.severity}
                       </span>
                     </div>
-                    <p className="text-[11px] text-slate-400">{n.reason}</p>
+                    <p className="text-[11px] text-slate-500">{n.reason}</p>
                   </div>
                 ))
               )}
@@ -775,19 +775,19 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
           </div>
 
           {/* Right: Target Evaluations & Disagreements */}
-          <div className="xl:col-span-8 bg-[#121A22] border border-white/10 rounded-xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-white/10">
-              <h2 className="font-display text-base font-bold text-white">
+          <div className="xl:col-span-8 bg-white border border-[#E2E8E5] rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#E2E8E5]">
+              <h2 className="font-display text-base font-bold text-slate-900">
                 Pareceres Executivos sobre Alvos Observados ({directorEvaluatedTargets.length})
               </h2>
-              <p className="text-xs text-slate-400 mt-0.5">
+              <p className="text-xs text-slate-500 mt-0.5">
                 O Diretor cruza necessidade do elenco, encaixe tático, impacto financeiro e perfil comportamental — podendo divergir frontalmente das notas dos olheiros.
               </p>
             </div>
 
-            <div className="divide-y divide-white/8">
+            <div className="divide-y divide-[#EDF2EF]">
               {directorEvaluatedTargets.length === 0 ? (
-                <div className="p-8 text-center text-xs text-slate-400">
+                <div className="p-8 text-center text-xs text-slate-500">
                   Ainda não há atletas observados para o Diretor avaliar.
                 </div>
               ) : (
@@ -795,12 +795,12 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                   const vis = getPlayerVisibilityAssessment(state, p);
                   const verdictColor =
                     d.verdict === 'Recomenda Forte'
-                      ? 'text-emerald-400'
+                      ? 'text-emerald-700'
                       : d.verdict === 'Recomenda com Ressalvas'
-                        ? 'text-sky-400'
+                        ? 'text-sky-700'
                         : d.verdict === 'Monitorar'
-                          ? 'text-amber-300'
-                          : 'text-rose-400';
+                          ? 'text-amber-700'
+                          : 'text-rose-700';
 
                   return (
                     <div key={p.id} className="p-4 space-y-2 hover:bg-white/[0.02]">
@@ -809,11 +809,11 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                           <button
                             type="button"
                             onClick={() => onInspectPlayer(p)}
-                            className="font-semibold text-sm text-white hover:text-emerald-400 cursor-pointer"
+                            className="font-semibold text-sm text-slate-900 hover:text-emerald-700 cursor-pointer"
                           >
                             {p.name} ({p.position})
                           </button>
-                          <div className="text-[11px] text-slate-400">
+                          <div className="text-[11px] text-slate-500">
                             {vis.observedProfile ?? 'Perfil em apuração'} · {p.age} anos · {d.squadNeedLevel} · {d.tacticalFitLabel} ({d.tacticalFitScore}%)
                           </div>
                         </div>
@@ -821,26 +821,26 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                         <div className="flex items-center gap-3">
                           <div className="text-right">
                             <div className={`text-xs font-bold ${verdictColor}`}>{d.verdict}</div>
-                            <div className="text-[11px] font-mono tabular-nums text-slate-400">
+                            <div className="text-[11px] font-mono tabular-nums text-slate-500">
                               Teto sugerido: {formatMoney(d.recommendedMaxFee)}
                             </div>
                           </div>
                           <button
                             type="button"
                             onClick={() => onNegotiatePlayer(p)}
-                            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                            className="px-3 py-1.5 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap"
                           >
                             Negociar
                           </button>
                         </div>
                       </div>
 
-                      <p className="text-xs text-slate-300">{d.summary}</p>
-                      <div className="text-[11px] text-slate-400">{d.personalityNote}</div>
+                      <p className="text-xs text-slate-700">{d.summary}</p>
+                      <div className="text-[11px] text-slate-500">{d.personalityNote}</div>
 
                       {!d.agreesWithScouts && d.disagreementReason && (
-                        <div className="bg-amber-950/35 border border-amber-500/30 rounded-lg px-3 py-2 text-[11px] text-amber-200 flex items-start gap-2">
-                          <ShieldAlert className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                        <div className="bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-[11px] text-amber-700 flex items-start gap-2">
+                          <ShieldAlert className="w-3.5 h-3.5 text-amber-700 shrink-0 mt-0.5" />
                           <span>
                             {d.disagreementReason}
                             {report ? ` (Olheiro: ${report.scoutName || 'Rede'}, conceito ${report.grade})` : ''}

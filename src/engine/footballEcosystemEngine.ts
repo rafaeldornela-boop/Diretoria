@@ -2807,6 +2807,7 @@ export function runAnnualFootballEcosystemCycle(
         .filter(
           (p) =>
             !p.activeLoan &&
+            !(p.loanHistory || []).some((h) => h.endSeason === finishedSeason) &&
             !protectedCoreIds.has(p.id) &&
             p.promotedSeason !== nextSeason &&
             p.position !== 'GOL' &&

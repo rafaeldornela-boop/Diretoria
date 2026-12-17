@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   Briefcase,
   CheckCircle2,
   ClipboardList,
+  Handshake,
   MessageSquare,
   Search,
   Send,
@@ -12,6 +14,7 @@ import {
 import {
   ConversationCategory,
   ConversationTone,
+  DialogueSituationKind,
   GameState,
   Player,
 } from '../types/game';
@@ -21,6 +24,7 @@ import {
   getTopicsForContact,
   hasTalkedThisRound,
 } from '../engine/presidentConversationEngine';
+import { getPlayerBehavioralOverview } from '../engine/playerBehaviorEngine';
 import { formatMoney } from '../utils/format';
 import { CharacterPortrait } from './CharacterPortrait';
 
@@ -32,59 +36,123 @@ export interface ConversationTarget {
 interface ConversationsViewProps {
   state: GameState;
   squad: Player[];
+  youthSquad?: Player[];
   initialTarget?: ConversationTarget | null;
   onTalk: (
     category: ConversationCategory,
     contactId: string,
     topicId: string,
   ) => void;
+  onStartChainedDialogue: (params: {
+    targetType: 'player' | 'agent';
+    entityId: string;
+    situationId?: string;
+    situationKind?: DialogueSituationKind;
+    relatedPlayerId?: string;
+  }) => void;
+  onAdvanceChainedDialogue: (entityId: string, choiceId: string) => void;
   onInspectPlayer: (player: Player) => void;
   onOpenStaffMarket: () => void;
 }
 
 const TONE_LABELS: Record<ConversationTone, { text: string; colorClass: string }> = {
-  apoio: { text: 'Apoio', colorClass: 'text-emerald-400' },
-  estrategia: { text: 'Estratégia', colorClass: 'text-sky-400' },
-  cobranca: { text: 'Cobrança', colorClass: 'text-amber-400' },
-  beneficio: { text: 'Investimento', colorClass: 'text-emerald-300' },
+  apoio: { text: 'Apoio', colorClass: 'text-emerald-700' },
+  estrategia: { text: 'Estratégia', colorClass: 'text-sky-700' },
+  cobranca: { text: 'Cobrança', colorClass: 'text-amber-700' },
+  beneficio: { text: 'Investimento', colorClass: 'text-emerald-700' },
 };
 
 export const ConversationsView: React.FC<ConversationsViewProps> = ({
   state,
   squad,
+  youthSquad = [],
   initialTarget,
   onTalk,
+  onStartChainedDialogue,
+  onAdvanceChainedDialogue,
   onInspectPlayer,
   onOpenStaffMarket,
 }) => {
   const [category, setCategory] = useState<ConversationCategory>(
-    initialTarget?.category || 'coach',
+    initialTarget?.category || 'players',
   );
+  const [playerScope, setPlayerScope] = useState<'senior' | 'youth'>('senior');
   const [selectedContactId, setSelectedContactId] = useState<string>(
-    initialTarget?.contactId || COACH_CONTACT_ID,
+    initialTarget?.contactId || squad[0]?.id || COACH_CONTACT_ID,
   );
   const [searchQuery, setSearchQuery] = useState<string>('');
   const feedRef = useRef<HTMLDivElement | null>(null);
 
   const club = state.clubs[state.userClubId];
   const { owner } = state;
+  const behaviorSys = state.behaviorSystem;
 
-  const sortedSquad = useMemo(() => {
+  const pendingSituations = useMemo(
+    () => (behaviorSys?.pendingSituations || []).filter((s) => !s.resolved),
+    [behaviorSys?.pendingSituations],
+  );
+  const pendingOutreaches = useMemo(
+    () => (behaviorSys?.agentOutreaches || []).filter((o) => o.status === 'pendente'),
+    [behaviorSys?.agentOutreaches],
+  );
+
+  const sortedSeniorSquad = useMemo(() => {
     const starterSet = new Set(club.tactics.starterIds);
+    const urgentIds = new Set(pendingSituations.map((s) => s.entityId));
     return [...squad].sort((a, b) => {
+      const aUrg = urgentIds.has(a.id) ? 1 : 0;
+      const bUrg = urgentIds.has(b.id) ? 1 : 0;
+      if (aUrg !== bUrg) return bUrg - aUrg;
       const aS = starterSet.has(a.id) ? 1 : 0;
       const bS = starterSet.has(b.id) ? 1 : 0;
       if (aS !== bS) return bS - aS;
       return b.overall - a.overall;
     });
-  }, [squad, club.tactics.starterIds]);
+  }, [squad, club.tactics.starterIds, pendingSituations]);
+
+  const sortedYouthSquad = useMemo(() => {
+    const urgentIds = new Set(pendingSituations.map((s) => s.entityId));
+    return [...youthSquad].sort((a, b) => {
+      const aUrg = urgentIds.has(a.id) ? 1 : 0;
+      const bUrg = urgentIds.has(b.id) ? 1 : 0;
+      if (aUrg !== bUrg) return bUrg - aUrg;
+      return b.potential - a.potential;
+    });
+  }, [youthSquad, pendingSituations]);
+
+  const agentsList = useMemo(() => {
+    const allAgents = Object.values(state.negotiations?.agents || {});
+    const pendingAgentIds = new Set(pendingOutreaches.map((o) => o.agentId));
+    const userClubAgentIds = new Set(
+      squad.map((p) => p.agentId).filter((id): id is string => Boolean(id)),
+    );
+    return [...allAgents].sort((a, b) => {
+      const aPend = pendingAgentIds.has(a.id) ? 2 : userClubAgentIds.has(a.id) ? 1 : 0;
+      const bPend = pendingAgentIds.has(b.id) ? 2 : userClubAgentIds.has(b.id) ? 1 : 0;
+      if (aPend !== bPend) return bPend - aPend;
+      const relA = state.negotiations?.agentRelations?.[a.id]?.score ?? 55;
+      const relB = state.negotiations?.agentRelations?.[b.id]?.score ?? 55;
+      return relB - relA;
+    });
+  }, [state.negotiations?.agents, state.negotiations?.agentRelations, pendingOutreaches, squad]);
+
+  const lastAppliedTargetRef = useRef<ConversationTarget | null>(null);
 
   useEffect(() => {
-    if (initialTarget) {
+    if (initialTarget && initialTarget !== lastAppliedTargetRef.current) {
+      lastAppliedTargetRef.current = initialTarget;
       setCategory(initialTarget.category);
       setSelectedContactId(initialTarget.contactId);
+      if (initialTarget.category === 'players') {
+        const targetPlayer = state.players[initialTarget.contactId];
+        if (targetPlayer?.squadLevel === 'youth') {
+          setPlayerScope('youth');
+        } else {
+          setPlayerScope('senior');
+        }
+      }
     }
-  }, [initialTarget]);
+  }, [initialTarget, state.players]);
 
   const handleCategoryChange = (nextCat: ConversationCategory) => {
     setCategory(nextCat);
@@ -92,22 +160,26 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
       setSelectedContactId(COACH_CONTACT_ID);
     } else if (nextCat === 'staff') {
       setSelectedContactId(owner.staff[0]?.id || 'staff_director');
+    } else if (nextCat === 'agents') {
+      setSelectedContactId(agentsList[0]?.id || '');
     } else {
-      setSelectedContactId(sortedSquad[0]?.id || '');
+      const list = playerScope === 'youth' ? sortedYouthSquad : sortedSeniorSquad;
+      setSelectedContactId(list[0]?.id || sortedSeniorSquad[0]?.id || '');
     }
   };
 
-  const filteredSquad = useMemo(() => {
+  const currentPlayerPool = playerScope === 'youth' ? sortedYouthSquad : sortedSeniorSquad;
+
+  const filteredPlayers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return sortedSquad;
-    return sortedSquad.filter(
+    if (!q) return currentPlayerPool;
+    return currentPlayerPool.filter(
       (p) =>
         p.name.toLowerCase().includes(q) ||
         p.position.toLowerCase().includes(q),
     );
-  }, [sortedSquad, searchQuery]);
+  }, [currentPlayerPool, searchQuery]);
 
-  // Ensure selected contact exists in current category
   const activeContactId = useMemo(() => {
     if (category === 'coach') return COACH_CONTACT_ID;
     if (category === 'staff') {
@@ -115,10 +187,17 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
         ? selectedContactId
         : owner.staff[0]?.id || 'staff_director';
     }
-    return sortedSquad.some((p) => p.id === selectedContactId)
-      ? selectedContactId
-      : sortedSquad[0]?.id || '';
-  }, [category, selectedContactId, owner.staff, sortedSquad]);
+    if (category === 'agents') {
+      return agentsList.some((a) => a.id === selectedContactId)
+        ? selectedContactId
+        : agentsList[0]?.id || '';
+    }
+    const inPool = currentPlayerPool.some((p) => p.id === selectedContactId);
+    if (inPool) return selectedContactId;
+    const inAny = [...sortedSeniorSquad, ...sortedYouthSquad].some((p) => p.id === selectedContactId);
+    if (inAny) return selectedContactId;
+    return currentPlayerPool[0]?.id || '';
+  }, [category, selectedContactId, owner.staff, agentsList, currentPlayerPool, sortedSeniorSquad, sortedYouthSquad]);
 
   const activePlayer =
     category === 'players' ? state.players[activeContactId] || null : null;
@@ -126,11 +205,23 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
     category === 'staff'
       ? owner.staff.find((e) => e.id === activeContactId) || null
       : null;
+  const activeAgent =
+    category === 'agents'
+      ? state.negotiations?.agents?.[activeContactId] || null
+      : null;
 
-  const activeTrust = getContactTrust(state, category, activeContactId);
+  const activeChainedDialogue =
+    (category === 'players' || category === 'agents') && activeContactId
+      ? behaviorSys?.activeDialogues?.[activeContactId] || null
+      : null;
+
+  const activeTrust =
+    category === 'agents'
+      ? state.negotiations?.agentRelations?.[activeContactId]?.score ?? 55
+      : getContactTrust(state, category, activeContactId);
   const talkedThisRound = hasTalkedThisRound(state, activeContactId);
   const thread = state.conversations?.[activeContactId];
-  const messageCount = thread?.messages.length ?? 0;
+  const messageCount = (thread?.messages.length ?? 0) + (activeChainedDialogue?.messages.length ?? 0);
 
   useEffect(() => {
     if (feedRef.current) {
@@ -138,445 +229,796 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
     }
   }, [activeContactId, messageCount]);
 
-  const topics = useMemo(
-    () => getTopicsForContact(state, category, activeContactId),
-    [state, category, activeContactId],
+  const topics = useMemo(() => {
+    if (category === 'agents') return [];
+    if (category === 'players' && activePlayer?.squadLevel === 'youth') return [];
+    return getTopicsForContact(state, category, activeContactId);
+  }, [state, category, activeContactId, activePlayer?.squadLevel]);
+
+  const activeBehavioralOverview = useMemo(
+    () => (activePlayer ? getPlayerBehavioralOverview(state, activePlayer) : null),
+    [state, activePlayer],
   );
 
-  const starterSet = new Set(club.tactics.starterIds);
+  const activeAgentOutreach = useMemo(
+    () =>
+      activeAgent
+        ? pendingOutreaches.find((o) => o.agentId === activeAgent.id) || null
+        : null,
+    [activeAgent, pendingOutreaches],
+  );
+
+  const trustBarColor =
+    activeTrust >= 75
+      ? 'bg-emerald-500'
+      : activeTrust >= 50
+        ? 'bg-sky-500'
+        : 'bg-amber-500';
+
+  const handleOpenPendingSituation = (sit: typeof pendingSituations[number]) => {
+    const p = state.players[sit.entityId];
+    setCategory('players');
+    if (p?.squadLevel === 'youth') setPlayerScope('youth');
+    else setPlayerScope('senior');
+    setSelectedContactId(sit.entityId);
+    onStartChainedDialogue({
+      targetType: 'player',
+      entityId: sit.entityId,
+      situationId: sit.id,
+      situationKind: sit.kind,
+      relatedPlayerId: sit.relatedPlayerId,
+    });
+  };
+
+  const handleOpenPendingOutreach = (out: typeof pendingOutreaches[number]) => {
+    setCategory('agents');
+    setSelectedContactId(out.agentId);
+    onStartChainedDialogue({
+      targetType: 'agent',
+      entityId: out.agentId,
+      situationId: out.id,
+      situationKind: out.kind === 'convite_social' ? 'convite_empresario' : 'abordagem_empresario',
+      relatedPlayerId: out.playerId,
+    });
+  };
+
+  const totalPendingCount = pendingSituations.length + pendingOutreaches.length;
 
   return (
-    <div className="space-y-6">
-      {/* Executive Office Header */}
-      <div className="bg-[#121A22] border border-white/10 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+    <div className="space-y-5">
+      {/* Header */}
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
-          <div className="text-xs font-semibold text-emerald-400">
-            Gabinete da Presidência · {club.name} · Semana {Math.min(state.currentRound, state.totalRounds)}/{state.totalRounds}
-          </div>
-          <h1 className="font-display text-2xl font-bold text-white mt-0.5">
-            Conversas com Elenco, Técnico e Funcionários
+          <h1 className="font-display text-2xl font-bold text-slate-900 flex items-center gap-2.5">
+            <MessageSquare className="w-6 h-6 text-emerald-700 shrink-0" />
+            Gabinete de Conversas
           </h1>
-          <p className="text-xs text-slate-400 mt-1">
-            Conduza reuniões como Presidente {owner.name}: alinhe estilo de jogo com o treinador, motive ou renove com jogadores e acione diretores do clube.
+          <p className="text-xs text-slate-500 mt-1">
+            Diálogos encadeados com elenco, base, comissão técnica, diretoria e empresários — suas decisões geram memória e consequências reais.
           </p>
         </div>
 
-        <div className="flex items-center gap-4 text-xs font-mono tabular-nums shrink-0 border-t lg:border-t-0 border-white/10 pt-3 lg:pt-0">
-          <div>
-            <div className="text-slate-400 font-sans">Caixa Disponível</div>
-            <div className="text-sm font-bold text-white">{formatMoney(club.balance)}</div>
-          </div>
-          <div className="h-7 w-px bg-white/10" />
-          <div>
-            <div className="text-slate-400 font-sans">Confiança Técnico</div>
-            <div className="text-sm font-bold text-emerald-400">{owner.coach.trust ?? 76}%</div>
-          </div>
+        {/* Category Tabs */}
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-1 p-1 bg-white border border-[#E2E8E5] rounded-lg">
+          <button
+            type="button"
+            onClick={() => handleCategoryChange('players')}
+            className={`px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+              category === 'players'
+                ? 'bg-[#0F764A] text-white'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Users className="w-3.5 h-3.5" />
+            Jogadores ({squad.length + youthSquad.length})
+            {pendingSituations.length > 0 && (
+              <span className="px-1.5 py-0.2 rounded-full bg-amber-500 text-white text-[10px] font-bold">
+                {pendingSituations.length}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => handleCategoryChange('agents')}
+            className={`px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+              category === 'agents'
+                ? 'bg-[#0F764A] text-white'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Handshake className="w-3.5 h-3.5" />
+            Empresários
+            {pendingOutreaches.length > 0 && (
+              <span className="px-1.5 py-0.2 rounded-full bg-amber-500 text-white text-[10px] font-bold">
+                {pendingOutreaches.length}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => handleCategoryChange('coach')}
+            className={`px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+              category === 'coach'
+                ? 'bg-[#0F764A] text-white'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <UserCheck className="w-3.5 h-3.5" />
+            Técnico
+          </button>
+          <button
+            type="button"
+            onClick={() => handleCategoryChange('staff')}
+            className={`px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+              category === 'staff'
+                ? 'bg-[#0F764A] text-white'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Briefcase className="w-3.5 h-3.5" />
+            Funcionários
+          </button>
         </div>
       </div>
 
-      {/* Main 2-Column Meeting Workspace */}
+      {/* Proactive Pending Situations / Agent Outreaches Banner */}
+      {totalPendingCount > 0 && (
+        <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-4 space-y-2.5">
+          <div className="flex items-center gap-2 text-xs font-bold text-amber-900">
+            <AlertCircle className="w-4 h-4 text-amber-700 shrink-0" />
+            <span>Pedidos de conversa aguardando resposta ({totalPendingCount})</span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            {pendingSituations.map((sit) => (
+              <button
+                key={sit.id}
+                type="button"
+                onClick={() => handleOpenPendingSituation(sit)}
+                className="text-left bg-white hover:bg-[#E9F7F0]/60 border border-amber-200 hover:border-emerald-300 rounded-lg px-3.5 py-2.5 transition-colors cursor-pointer"
+              >
+                <div className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-900">
+                  <span className="truncate">{sit.headline}</span>
+                  <span className="text-[10px] font-bold text-emerald-700 shrink-0">Atender</span>
+                </div>
+                <p className="text-[11px] text-slate-600 mt-0.5 line-clamp-2">{sit.summary}</p>
+              </button>
+            ))}
+            {pendingOutreaches.map((out) => (
+              <button
+                key={out.id}
+                type="button"
+                onClick={() => handleOpenPendingOutreach(out)}
+                className="text-left bg-white hover:bg-[#E9F7F0]/60 border border-amber-200 hover:border-emerald-300 rounded-lg px-3.5 py-2.5 transition-colors cursor-pointer"
+              >
+                <div className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-900">
+                  <span className="truncate">{out.headline}</span>
+                  <span className="text-[10px] font-bold text-sky-700 shrink-0">Empresário</span>
+                </div>
+                <p className="text-[11px] text-slate-600 mt-0.5 line-clamp-2">{out.summary}</p>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Main Split Workspace */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Left Directory */}
-        <section
-          aria-label="Lista de Contatos do Clube"
-          className="lg:col-span-4 bg-[#121A22] border border-white/10 rounded-xl overflow-hidden flex flex-col"
-        >
-          {/* Category Segmented Tabs */}
-          <div className="p-2.5 border-b border-white/10 bg-[#0E151D] grid grid-cols-3 gap-1.5">
-            <button
-              type="button"
-              onClick={() => handleCategoryChange('coach')}
-              className={`px-2.5 py-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                category === 'coach'
-                  ? 'bg-emerald-600 text-white'
-                  : 'bg-[#141E28] text-slate-300 hover:text-white'
-              }`}
-            >
-              <ClipboardList className="w-3.5 h-3.5 shrink-0" />
-              Técnico
-            </button>
-            <button
-              type="button"
-              onClick={() => handleCategoryChange('players')}
-              className={`px-2.5 py-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                category === 'players'
-                  ? 'bg-emerald-600 text-white'
-                  : 'bg-[#141E28] text-slate-300 hover:text-white'
-              }`}
-            >
-              <Users className="w-3.5 h-3.5 shrink-0" />
-              Jogadores
-            </button>
-            <button
-              type="button"
-              onClick={() => handleCategoryChange('staff')}
-              className={`px-2.5 py-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                category === 'staff'
-                  ? 'bg-emerald-600 text-white'
-                  : 'bg-[#141E28] text-slate-300 hover:text-white'
-              }`}
-            >
-              <Briefcase className="w-3.5 h-3.5 shrink-0" />
-              Funcionários
-            </button>
-          </div>
+        <aside className="lg:col-span-4 bg-white border border-[#E2E8E5] rounded-xl overflow-hidden">
+          <div className="px-4 py-3 border-b border-[#E2E8E5] space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                {category === 'coach'
+                  ? 'Comissão Técnica'
+                  : category === 'staff'
+                    ? 'Diretoria & Staff'
+                    : category === 'agents'
+                      ? 'Empresários & Agências'
+                      : 'Jogadores do Clube'}
+              </h2>
+              {category === 'staff' && (
+                <button
+                  type="button"
+                  onClick={onOpenStaffMarket}
+                  className="text-[11px] font-semibold text-emerald-700 hover:text-emerald-800 cursor-pointer"
+                >
+                  Gerenciar Staff
+                </button>
+              )}
+              {category === 'players' && youthSquad.length > 0 && (
+                <div className="flex items-center gap-1 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPlayerScope('senior');
+                      if (sortedSeniorSquad[0]) setSelectedContactId(sortedSeniorSquad[0].id);
+                    }}
+                    className={`px-2 py-0.5 rounded font-semibold cursor-pointer ${
+                      playerScope === 'senior'
+                        ? 'bg-[#0F764A] text-white'
+                        : 'bg-[#EDF2EF] text-slate-600'
+                    }`}
+                  >
+                    Pro ({squad.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPlayerScope('youth');
+                      if (sortedYouthSquad[0]) setSelectedContactId(sortedYouthSquad[0].id);
+                    }}
+                    className={`px-2 py-0.5 rounded font-semibold cursor-pointer ${
+                      playerScope === 'youth'
+                        ? 'bg-[#0F764A] text-white'
+                        : 'bg-[#EDF2EF] text-slate-600'
+                    }`}
+                  >
+                    Base ({youthSquad.length})
+                  </button>
+                </div>
+              )}
+            </div>
 
-          {/* Search box for players */}
-          {category === 'players' && (
-            <div className="p-3 border-b border-white/8">
+            {category === 'players' && (
               <div className="relative">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Buscar jogador ou posição..."
+                  placeholder="Buscar jogador..."
                   aria-label="Buscar jogador para conversar"
-                  className="w-full bg-[#0B1117] border border-white/10 rounded-lg pl-8 pr-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+                  className="w-full bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
                 />
               </div>
-            </div>
-          )}
+            )}
+          </div>
 
-          {/* Contacts List */}
-          <div className="divide-y divide-white/6 max-h-[540px] overflow-y-auto">
+          <div className="divide-y divide-[#EDF2EF] max-h-[520px] overflow-y-auto">
             {category === 'coach' && (
               <button
                 type="button"
                 onClick={() => setSelectedContactId(COACH_CONTACT_ID)}
-                className={`w-full text-left px-4 py-3.5 transition-colors cursor-pointer ${
-                  activeContactId === COACH_CONTACT_ID
-                    ? 'bg-emerald-950/40'
-                    : 'hover:bg-white/[0.03]'
-                }`}
+                className="w-full text-left px-4 py-3.5 bg-[#E9F7F0] border-l-2 border-[#0F764A] flex items-center justify-between gap-3 cursor-pointer"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-bold text-white">{owner.coach.name}</span>
-                  <span className="text-xs font-mono font-bold text-emerald-400 tabular-nums">
-                    {owner.coach.trust ?? 76}%
-                  </span>
-                </div>
-                <div className="text-xs text-slate-400 mt-0.5">
-                  Técnico Principal · {owner.coach.style} · {owner.coach.preferredFormation}
-                </div>
-                <div className="mt-2 h-1.5 bg-[#0B1117] rounded-sm overflow-hidden">
-                  <div
-                    className="h-full bg-emerald-500"
-                    style={{ width: `${owner.coach.trust ?? 76}%` }}
+                <div className="flex items-center gap-3 min-w-0">
+                  <CharacterPortrait
+                    id={COACH_CONTACT_ID}
+                    name={owner.coach.name}
+                    role="coach"
+                    primaryColor={club.primaryColor}
+                    size={40}
                   />
+                  <div className="min-w-0">
+                    <div className="text-sm font-bold text-slate-900 truncate">
+                      {owner.coach.name}
+                    </div>
+                    <div className="text-[11px] text-slate-500 truncate">
+                      Técnico · {owner.coach.style} · {owner.coach.preferredFormation}
+                    </div>
+                  </div>
                 </div>
-                <div className="text-[11px] text-slate-400 mt-1.5">
-                  {hasTalkedThisRound(state, COACH_CONTACT_ID)
-                    ? 'Reunião desta semana concluída'
-                    : 'Disponível para reunião hoje'}
-                </div>
+                <span className="text-xs font-mono font-bold text-emerald-700 tabular-nums shrink-0">
+                  {owner.coach.trust ?? 76}%
+                </span>
               </button>
             )}
 
             {category === 'staff' &&
               owner.staff.map((emp) => {
-                const selected = activeContactId === emp.id;
-                const done = hasTalkedThisRound(state, emp.id);
+                const selected = emp.id === activeContactId;
                 return (
                   <button
                     key={emp.id}
                     type="button"
                     onClick={() => setSelectedContactId(emp.id)}
-                    className={`w-full text-left px-4 py-3.5 transition-colors cursor-pointer ${
-                      selected ? 'bg-emerald-950/40' : 'hover:bg-white/[0.03]'
+                    className={`w-full text-left px-4 py-3 flex items-center justify-between gap-3 transition-colors cursor-pointer ${
+                      selected
+                        ? 'bg-[#E9F7F0] border-l-2 border-[#0F764A]'
+                        : 'hover:bg-[#F8FAF9]'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-bold text-white truncate">{emp.name}</span>
-                      <span className="text-xs font-mono font-bold text-sky-400 tabular-nums shrink-0">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <CharacterPortrait
+                        id={emp.id}
+                        name={emp.name}
+                        role="staff"
+                        primaryColor={club.primaryColor}
+                        size={36}
+                      />
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900 truncate">{emp.name}</div>
+                        <div className="text-[11px] text-slate-500 truncate">{emp.role}</div>
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <div className="text-xs font-mono font-bold text-emerald-700 tabular-nums">
                         {emp.trust}%
-                      </span>
+                      </div>
                     </div>
-                    <div className="text-xs text-slate-400 mt-0.5 truncate">
-                      {emp.role} · Nota {emp.rating}
+                  </button>
+                );
+              })}
+
+            {category === 'agents' &&
+              agentsList.map((ag) => {
+                const selected = ag.id === activeContactId;
+                const relScore = state.negotiations?.agentRelations?.[ag.id]?.score ?? 55;
+                const hasOutreach = pendingOutreaches.some((o) => o.agentId === ag.id);
+                const clientsInClub = squad.filter((p) => p.agentId === ag.id).length;
+                return (
+                  <button
+                    key={ag.id}
+                    type="button"
+                    onClick={() => setSelectedContactId(ag.id)}
+                    className={`w-full text-left px-4 py-3 flex items-center justify-between gap-3 transition-colors cursor-pointer ${
+                      selected
+                        ? 'bg-[#E9F7F0] border-l-2 border-[#0F764A]'
+                        : 'hover:bg-[#F8FAF9]'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-slate-900 truncate flex items-center gap-1.5">
+                        <span className="truncate">{ag.name}</span>
+                        {hasOutreach && (
+                          <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-500 truncate">
+                        {ag.agencyName}
+                        {clientsInClub > 0 ? ` · ${clientsInClub} atleta(s) no elenco` : ''}
+                      </div>
                     </div>
-                    <div className="flex items-center justify-between text-[11px] text-slate-400 mt-1.5">
-                      <span className="truncate">{emp.specialty}</span>
-                      {done && (
-                        <span className="text-emerald-400 shrink-0 ml-2">Reunido</span>
-                      )}
+                    <div className="text-right shrink-0">
+                      <div
+                        className={`text-xs font-mono font-bold tabular-nums ${
+                          relScore >= 68
+                            ? 'text-emerald-700'
+                            : relScore >= 45
+                              ? 'text-slate-700'
+                              : 'text-rose-700'
+                        }`}
+                      >
+                        {relScore}%
+                      </div>
+                      <div className="text-[10px] text-slate-500">Relação</div>
                     </div>
                   </button>
                 );
               })}
 
             {category === 'players' &&
-              (filteredSquad.length === 0 ? (
-                <div className="p-5 text-xs text-slate-400 text-center">
-                  Nenhum jogador encontrado para "{searchQuery}".
-                </div>
-              ) : (
-                filteredSquad.map((p) => {
-                  const selected = activeContactId === p.id;
-                  const done = hasTalkedThisRound(state, p.id);
-                  const isStarter = starterSet.has(p.id);
-                  return (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => setSelectedContactId(p.id)}
-                      className={`w-full text-left px-4 py-3 transition-colors cursor-pointer ${
-                        selected ? 'bg-emerald-950/40' : 'hover:bg-white/[0.03]'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold text-white truncate">
-                          {p.name}
-                        </span>
-                        <span className="text-[11px] text-emerald-400 font-medium truncate max-w-[130px] shrink-0">
-                          {p.playingProfile}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between text-[11px] text-slate-400 mt-0.5 font-mono tabular-nums">
-                        <span className="font-sans">
-                          {p.position} · {isStarter ? 'Titular' : 'Reserva'} · {p.age}a
-                        </span>
-                        <span>
-                          Moral {p.morale}%{done ? ' · Reunido' : ''}
-                        </span>
-                      </div>
-                    </button>
-                  );
-                })
-              ))}
-          </div>
-        </section>
-
-        {/* Right Meeting Room */}
-        <section
-          aria-label="Sala de Reunião da Presidência"
-          className="lg:col-span-8 bg-[#121A22] border border-white/10 rounded-xl overflow-hidden flex flex-col"
-        >
-          {/* Contact Profile Header */}
-          <div className="px-5 py-4 border-b border-white/10 bg-[#0E151D] flex flex-wrap items-center justify-between gap-4">
-            <div className="flex items-center gap-4">
-              <CharacterPortrait
-                id={activeContactId || 'contact'}
-                name={
-                  category === 'coach'
-                    ? owner.coach.name
-                    : category === 'staff'
-                      ? activeEmployee?.name || 'Funcionário'
-                      : activePlayer?.name || 'Jogador'
-                }
-                role={category === 'coach' ? 'coach' : category === 'staff' ? 'staff' : 'player'}
-                primaryColor={club.primaryColor}
-                secondaryColor={club.secondaryColor}
-                size={54}
-                age={category === 'players' && activePlayer ? activePlayer.age : 45}
-              />
-              <div>
-                <div className="text-xs text-emerald-400 font-semibold">
-                  {category === 'coach'
-                    ? `Técnico Principal · Estilo ${owner.coach.style} · Formação ${owner.coach.preferredFormation}`
-                    : category === 'staff' && activeEmployee
-                      ? `${activeEmployee.role} · ${activeEmployee.specialty}`
-                      : activePlayer
-                        ? `${activePlayer.position} · ${activePlayer.nationality} · ${activePlayer.age} anos · ${starterSet.has(activePlayer.id) ? 'Titular' : 'Reserva'}`
-                        : 'Selecione um contato'}
-                </div>
-                <h2 className="font-display text-xl font-bold text-white mt-0.5">
-                  {category === 'coach'
-                    ? owner.coach.name
-                    : category === 'staff'
-                      ? activeEmployee?.name
-                      : activePlayer?.name}
-                </h2>
-              <div className="flex flex-wrap items-center gap-3 text-xs text-slate-400 mt-1 font-mono tabular-nums">
-                <span>
-                  Confiança na Presidência:{' '}
-                  <strong className="text-white">{activeTrust}%</strong>
-                </span>
-                {activePlayer && (
-                  <>
-                    <span>·</span>
-                    <span>
-                      Moral: <strong className="text-emerald-400">{activePlayer.morale}%</strong>
-                    </span>
-                    <span>·</span>
-                    <span>
-                      Físico: <strong className="text-white">{activePlayer.fitness}%</strong>
-                    </span>
-                    <span>·</span>
-                    <span>
-                      Contrato: <strong className="text-white">{activePlayer.contractYears}a ({formatMoney(activePlayer.wage, false)}/sem)</strong>
-                    </span>
-                  </>
-                )}
-                {category === 'coach' && (
-                  <>
-                    <span>·</span>
-                    <span>
-                      Nota Tática: <strong className="text-amber-300">{owner.coach.rating}</strong>
-                    </span>
-                    <span>·</span>
-                    <span>
-                      Salário: <strong className="text-white">{formatMoney(owner.coach.weeklyWage, false)}/sem</strong>
-                    </span>
-                  </>
-                )}
-                {activeEmployee && (
-                  <>
-                    <span>·</span>
-                    <span>
-                      Competência: <strong className="text-sky-300">{activeEmployee.rating}</strong>
-                    </span>
-                    <span>·</span>
-                    <span>
-                      Salário: <strong className="text-white">{formatMoney(activeEmployee.weeklyWage, false)}/sem</strong>
-                    </span>
-                  </>
-                )}
-              </div>
-            </div>
-            </div>
-
-            <div className="flex items-center gap-2">
-              {category === 'coach' && (
-                <button
-                  type="button"
-                  onClick={onOpenStaffMarket}
-                  className="px-3 py-1.5 rounded-lg bg-[#19232E] hover:bg-[#22303F] border border-white/10 text-xs font-semibold text-slate-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                >
-                  <UserCheck className="w-3.5 h-3.5 text-emerald-400" />
-                  Trocar / Avaliar Técnico
-                </button>
-              )}
-              {activePlayer && (
-                <button
-                  type="button"
-                  onClick={() => onInspectPlayer(activePlayer)}
-                  className="px-3 py-1.5 rounded-lg bg-[#19232E] hover:bg-[#22303F] border border-white/10 text-xs font-semibold text-slate-200 cursor-pointer whitespace-nowrap"
-                >
-                  Abrir Dossiê Completo
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Conversation History Feed */}
-          <div
-            ref={feedRef}
-            className="p-5 space-y-3.5 min-h-[220px] max-h-[340px] overflow-y-auto bg-[#0B1117]/60 border-b border-white/10"
-          >
-            {!thread || thread.messages.length === 0 ? (
-              <div className="py-10 text-center space-y-2">
-                <MessageSquare className="w-6 h-6 text-slate-600 mx-auto" />
-                <div className="text-sm font-semibold text-slate-300">
-                  Sala pronta para conversar com{' '}
-                  {category === 'coach'
-                    ? owner.coach.name
-                    : category === 'staff'
-                      ? activeEmployee?.name
-                      : activePlayer?.name}
-                </div>
-                <p className="text-xs text-slate-400 max-w-md mx-auto">
-                  Escolha uma das pautas abaixo para iniciar a reunião. Suas palavras impactam diretamente a moral, confiança, tática, finanças ou físico do clube.
-                </p>
-              </div>
-            ) : (
-              thread.messages.map((msg) => {
-                const isPresident = msg.sender === 'president';
-                return (
-                  <div
-                    key={msg.id}
-                    className={`flex flex-col ${isPresident ? 'items-end' : 'items-start'}`}
-                  >
-                    <div
-                      className={`max-w-[88%] rounded-xl px-4 py-3 text-xs leading-relaxed border ${
-                        isPresident
-                          ? 'bg-emerald-950/60 border-emerald-500/30 text-emerald-50'
-                          : 'bg-[#121A22] border-white/10 text-slate-200'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-4 text-[11px] mb-1">
-                        <span
-                          className={`font-bold ${
-                            isPresident ? 'text-emerald-300' : 'text-sky-300'
-                          }`}
-                        >
-                          {msg.senderName}
-                        </span>
-                        <span className="text-slate-500 font-mono tabular-nums">
-                          T{msg.season} · Sem. {msg.round}
-                        </span>
-                      </div>
-                      <p>{msg.text}</p>
-                      {msg.impactSummary && (
-                        <div className="mt-2 pt-2 border-t border-white/10 text-[11px] font-semibold text-emerald-400 flex items-center gap-1.5">
-                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                          <span>{msg.impactSummary}</span>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
-
-          {/* Presidential Topics / Dialogue Options */}
-          <div className="p-5 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-bold text-white">
-                Pautas da Presidência
-              </h3>
-              <span className="text-xs text-slate-400">
-                {talkedThisRound
-                  ? 'Reunião semanal já realizada com este contato — avance a semana para novas pautas'
-                  : 'Selecione uma abordagem para conversar agora'}
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {topics.map((topic) => {
-                const toneInfo = TONE_LABELS[topic.tone];
-                const cantAfford = Boolean(topic.cost && club.balance < topic.cost);
-                const disabled = talkedThisRound || cantAfford;
-
+              filteredPlayers.map((p) => {
+                const selected = p.id === activeContactId;
+                const isStarter = club.tactics.starterIds.includes(p.id);
+                const hasPending = pendingSituations.some((s) => s.entityId === p.id);
+                const sitTag = p.behavior?.currentSituationTag;
                 return (
                   <button
-                    key={topic.id}
+                    key={p.id}
                     type="button"
-                    disabled={disabled}
-                    onClick={() => onTalk(category, activeContactId, topic.id)}
-                    className={`text-left p-3.5 rounded-xl border transition-colors flex flex-col justify-between gap-2 ${
-                      disabled
-                        ? 'bg-[#0E151D] border-white/6 opacity-55 cursor-not-allowed'
-                        : 'bg-[#151F2A] border-white/10 hover:border-emerald-500/50 hover:bg-[#192634] cursor-pointer'
+                    onClick={() => setSelectedContactId(p.id)}
+                    className={`w-full text-left px-4 py-3 flex items-center justify-between gap-3 transition-colors cursor-pointer ${
+                      selected
+                        ? 'bg-[#E9F7F0] border-l-2 border-[#0F764A]'
+                        : 'hover:bg-[#F8FAF9]'
                     }`}
                   >
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between gap-2 text-[11px] font-semibold">
-                        <span className={toneInfo.colorClass}>{toneInfo.text}</span>
-                        {topic.cost ? (
-                          <span className="font-mono tabular-nums text-amber-300">
-                            {formatMoney(topic.cost)}
-                          </span>
-                        ) : (
-                          <span className="text-slate-500">Sem custo</span>
-                        )}
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <CharacterPortrait
+                        id={p.id}
+                        name={p.name}
+                        role="player"
+                        primaryColor={club.primaryColor}
+                        size={36}
+                      />
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900 truncate flex items-center gap-1.5">
+                          <span className="truncate">{p.name}</span>
+                          {hasPending && (
+                            <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-500 truncate">
+                          {p.position} ·{' '}
+                          {p.squadLevel === 'youth'
+                            ? p.youthCategory?.toUpperCase() || 'Base'
+                            : isStarter
+                              ? 'Titular'
+                              : 'Reserva'}
+                          {sitTag ? ` · ${sitTag}` : ''}
+                        </div>
                       </div>
-                      <div className="text-xs font-bold text-white flex items-center justify-between gap-2">
-                        <span>{topic.label}</span>
-                        {!disabled && (
-                          <Send className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                        )}
+                    </div>
+                    <div className="text-right shrink-0">
+                      <div
+                        className={`text-xs font-mono font-bold tabular-nums ${
+                          p.morale >= 75
+                            ? 'text-emerald-700'
+                            : p.morale >= 55
+                              ? 'text-slate-700'
+                              : 'text-rose-700'
+                        }`}
+                      >
+                        M {p.morale}
                       </div>
-                      <p className="text-[11px] text-slate-400 leading-relaxed">
-                        {topic.description}
-                      </p>
                     </div>
                   </button>
                 );
               })}
+          </div>
+        </aside>
+
+        {/* Right Meeting Room */}
+        <section className="lg:col-span-8 bg-white border border-[#E2E8E5] rounded-xl overflow-hidden flex flex-col">
+          {/* Contact Header */}
+          <div className="px-5 py-4 border-b border-[#E2E8E5] bg-[#F4F7F5] flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-3 min-w-0">
+              {category === 'coach' ? (
+                <CharacterPortrait
+                  id={COACH_CONTACT_ID}
+                  name={owner.coach.name}
+                  role="coach"
+                  primaryColor={club.primaryColor}
+                  size={48}
+                />
+              ) : category === 'staff' && activeEmployee ? (
+                <CharacterPortrait
+                  id={activeEmployee.id}
+                  name={activeEmployee.name}
+                  role="staff"
+                  primaryColor={club.primaryColor}
+                  size={48}
+                />
+              ) : category === 'players' && activePlayer ? (
+                <CharacterPortrait
+                  id={activePlayer.id}
+                  name={activePlayer.name}
+                  role="player"
+                  primaryColor={club.primaryColor}
+                  size={48}
+                />
+              ) : null}
+              <div className="min-w-0">
+                <div className="text-base font-display font-bold text-slate-900 truncate">
+                  {category === 'coach'
+                    ? owner.coach.name
+                    : category === 'staff'
+                      ? activeEmployee?.name
+                      : category === 'agents'
+                        ? activeAgent?.name
+                        : activePlayer?.name}
+                </div>
+                <div className="text-xs text-slate-600 mt-0.5">
+                  {category === 'coach' &&
+                    `Técnico Principal · Estilo ${owner.coach.style} · Esquema ${owner.coach.preferredFormation}`}
+                  {category === 'staff' && activeEmployee &&
+                    `${activeEmployee.role} · ${activeEmployee.specialty}`}
+                  {category === 'agents' && activeAgent &&
+                    `${activeAgent.agencyName} · Perfil ${
+                      activeAgent.loyaltyBias >= 72
+                        ? 'parceiro de longo prazo'
+                        : activeAgent.feeAppetite >= 0.12
+                          ? 'negociador duro'
+                          : 'pragmático de mercado'
+                    }`}
+                  {category === 'players' && activePlayer && activeBehavioralOverview &&
+                    `${activePlayer.position} · ${activePlayer.age} anos · ${activeBehavioralOverview.coachStatusLabel}`}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-3">
+              {category !== 'players' ? (
+                <div className="text-right">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-500">
+                    {category === 'agents' ? 'Relação com Agência' : 'Confiança na Gestão'}
+                  </div>
+                  <div className="flex items-center gap-2 mt-0.5">
+                    <div className="w-24 h-2 bg-[#E2E8E5] rounded-full overflow-hidden">
+                      <div className={`h-full ${trustBarColor}`} style={{ width: `${activeTrust}%` }} />
+                    </div>
+                    <span className="text-xs font-mono font-bold text-slate-900 tabular-nums">
+                      {activeTrust}%
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                activeBehavioralOverview && (
+                  <span className="px-2.5 py-1 rounded-md bg-white border border-[#E2E8E5] text-[11px] font-semibold text-slate-700">
+                    {activeBehavioralOverview.situationTag}
+                  </span>
+                )
+              )}
+
+              {activePlayer && (
+                <button
+                  type="button"
+                  onClick={() => onInspectPlayer(activePlayer)}
+                  className="px-3 py-1.5 rounded-lg bg-[#EDF2EF] hover:bg-[#E2E8E5] border border-[#E2E8E5] text-xs font-semibold text-slate-800 cursor-pointer whitespace-nowrap"
+                >
+                  Abrir Dossiê
+                </button>
+              )}
             </div>
           </div>
+
+          {/* Interactive Chained Dialogue Section (Players & Agents) */}
+          {(category === 'players' || category === 'agents') && activeContactId && (
+            <div className="p-5 bg-[#F8FAF9] border-b border-[#E2E8E5] space-y-4">
+              {activeChainedDialogue ? (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-bold text-slate-900">
+                        {activeChainedDialogue.title}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {activeChainedDialogue.status === 'ativa'
+                          ? `Conversa encadeada · Turno ${activeChainedDialogue.turn} de ${activeChainedDialogue.maxTurns}`
+                          : 'Conversa concluída — consequências aplicadas'}
+                      </div>
+                    </div>
+                    {activeChainedDialogue.status === 'concluida' && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onStartChainedDialogue({
+                            targetType: category === 'agents' ? 'agent' : 'player',
+                            entityId: activeContactId,
+                          })
+                        }
+                        className="px-3 py-1.5 rounded-lg bg-[#EDF2EF] hover:bg-[#E2E8E5] border border-[#E2E8E5] text-xs font-semibold text-slate-800 cursor-pointer"
+                      >
+                        Nova Conversa
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Multi-turn dialogue feed */}
+                  <div ref={feedRef} className="space-y-3 max-h-[360px] overflow-y-auto pr-1">
+                    {activeChainedDialogue.messages.map((msg) => {
+                      const isManager = msg.sender === 'manager';
+                      return (
+                        <div
+                          key={msg.id}
+                          className={`flex flex-col ${isManager ? 'items-end' : 'items-start'}`}
+                        >
+                          <div
+                            className={`max-w-[88%] rounded-xl px-4 py-3 text-xs leading-relaxed border ${
+                              isManager
+                                ? 'bg-[#E9F7F0] border-emerald-200 text-slate-900'
+                                : 'bg-white border-[#E2E8E5] text-slate-800'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-4 text-[11px] mb-1">
+                              <span
+                                className={`font-bold ${
+                                  isManager ? 'text-emerald-700' : 'text-sky-700'
+                                }`}
+                              >
+                                {msg.senderName}
+                              </span>
+                              {msg.toneTag && (
+                                <span className="text-[10px] font-semibold text-slate-500">
+                                  {msg.toneTag}
+                                </span>
+                              )}
+                            </div>
+                            <p>{msg.text}</p>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Outcome summary or Turn choices */}
+                  {activeChainedDialogue.status === 'concluida' ? (
+                    <div className="px-3.5 py-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800 flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span>{activeChainedDialogue.outcomeSummary || 'Conversa concluída.'}</span>
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      <div className="text-xs font-bold text-slate-900">
+                        Escolha sua resposta:
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {activeChainedDialogue.availableChoices.map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => onAdvanceChainedDialogue(activeContactId, opt.id)}
+                            className="text-left p-3 rounded-xl bg-white hover:bg-[#E9F7F0] border border-[#E2E8E5] hover:border-emerald-300 transition-colors cursor-pointer space-y-1"
+                          >
+                            <div className="text-xs font-bold text-slate-900 flex items-center justify-between gap-2">
+                              <span>{opt.label}</span>
+                              <Send className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                            </div>
+                            <div className="text-[11px] text-slate-500">{opt.previewHint}</div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="text-sm font-bold text-slate-900">
+                      {category === 'agents'
+                        ? activeAgentOutreach
+                          ? activeAgentOutreach.headline
+                          : `Conversa direta com ${activeAgent?.name}`
+                        : activeBehavioralOverview?.pendingSituation
+                          ? activeBehavioralOverview.pendingSituation.headline
+                          : `Conversa individual com ${activePlayer?.name}`}
+                    </div>
+                    <p className="text-xs text-slate-600">
+                      {category === 'agents'
+                        ? activeAgentOutreach?.summary ||
+                          'Converse diretamente com o empresário sobre clientes, mercado e relação com a agência.'
+                        : activeBehavioralOverview?.pendingSituation?.summary ||
+                          'Inicie um diálogo em turnos para alinhar expectativas, ouvir o momento pessoal ou mediar situações do vestiário.'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onStartChainedDialogue({
+                        targetType: category === 'agents' ? 'agent' : 'player',
+                        entityId: activeContactId,
+                        situationId:
+                          category === 'agents'
+                            ? activeAgentOutreach?.id
+                            : activeBehavioralOverview?.pendingSituation?.id,
+                        situationKind:
+                          category === 'agents'
+                            ? activeAgentOutreach?.kind === 'convite_social'
+                              ? 'convite_empresario'
+                              : 'abordagem_empresario'
+                            : activeBehavioralOverview?.pendingSituation?.kind,
+                        relatedPlayerId:
+                          category === 'agents'
+                            ? activeAgentOutreach?.playerId
+                            : activeBehavioralOverview?.pendingSituation?.relatedPlayerId,
+                      })
+                    }
+                    className="px-4 py-2 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    Iniciar Conversa em Turnos
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Legacy Presidential History & Executive Pautas (Coach, Staff, and Senior Player executive actions) */}
+          {category !== 'agents' && !(category === 'players' && activePlayer?.squadLevel === 'youth') && (
+            <>
+              {(category === 'coach' || category === 'staff' || (thread && thread.messages.length > 0)) && (
+                <div
+                  ref={category === 'coach' || category === 'staff' ? feedRef : undefined}
+                  className="p-5 space-y-3.5 min-h-[160px] max-h-[280px] overflow-y-auto bg-[#F4F7F5]/60 border-b border-[#E2E8E5]"
+                >
+                  {!thread || thread.messages.length === 0 ? (
+                    <div className="py-8 text-center space-y-2">
+                      <MessageSquare className="w-6 h-6 text-slate-500 mx-auto" />
+                      <div className="text-sm font-semibold text-slate-700">
+                        Sala pronta para conversar com{' '}
+                        {category === 'coach'
+                          ? owner.coach.name
+                          : category === 'staff'
+                            ? activeEmployee?.name
+                            : activePlayer?.name}
+                      </div>
+                      <p className="text-xs text-slate-500 max-w-md mx-auto">
+                        Escolha uma das pautas abaixo para alinhar decisões institucionais, táticas ou financeiras.
+                      </p>
+                    </div>
+                  ) : (
+                    thread.messages.map((msg) => {
+                      const isPresident = msg.sender === 'president';
+                      return (
+                        <div
+                          key={msg.id}
+                          className={`flex flex-col ${isPresident ? 'items-end' : 'items-start'}`}
+                        >
+                          <div
+                            className={`max-w-[88%] rounded-xl px-4 py-3 text-xs leading-relaxed border ${
+                              isPresident
+                                ? 'bg-[#E9F7F0] border-emerald-200 text-slate-900'
+                                : 'bg-white border-[#E2E8E5] text-slate-800'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-4 text-[11px] mb-1">
+                              <span
+                                className={`font-bold ${
+                                  isPresident ? 'text-emerald-700' : 'text-sky-700'
+                                }`}
+                              >
+                                {msg.senderName}
+                              </span>
+                              <span className="text-slate-500 font-mono tabular-nums">
+                                T{msg.season} · Sem. {msg.round}
+                              </span>
+                            </div>
+                            <p>{msg.text}</p>
+                            {msg.impactSummary && (
+                              <div className="mt-2 pt-2 border-t border-[#E2E8E5] text-[11px] font-semibold text-emerald-700 flex items-center gap-1.5">
+                                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                                <span>{msg.impactSummary}</span>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+
+              {topics.length > 0 && (
+                <div className="p-5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                      <ClipboardList className="w-4 h-4 text-emerald-700" />
+                      {category === 'players' ? 'Ações Executivas & Contrato' : 'Pautas da Presidência'}
+                    </h3>
+                    <span className="text-xs text-slate-500">
+                      {talkedThisRound
+                        ? 'Pauta semanal já realizada — avance a semana para novas pautas'
+                        : 'Selecione uma ação executiva'}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {topics.map((topic) => {
+                      const toneInfo = TONE_LABELS[topic.tone];
+                      const cantAfford = Boolean(topic.cost && club.balance < topic.cost);
+                      const disabled = talkedThisRound || cantAfford;
+
+                      return (
+                        <button
+                          key={topic.id}
+                          type="button"
+                          disabled={disabled}
+                          onClick={() => onTalk(category, activeContactId, topic.id)}
+                          className={`text-left p-3.5 rounded-xl border transition-colors flex flex-col justify-between gap-2 ${
+                            disabled
+                              ? 'bg-[#F8FAF9] border-[#E2E8E5] opacity-55 cursor-not-allowed'
+                              : 'bg-[#F8FAF9] border-[#E2E8E5] hover:border-[#B8E6CF] hover:bg-[#E9F7F0]/60 cursor-pointer'
+                          }`}
+                        >
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between gap-2 text-[11px] font-semibold">
+                              <span className={toneInfo.colorClass}>{toneInfo.text}</span>
+                              {topic.cost ? (
+                                <span className="font-mono tabular-nums text-amber-700">
+                                  {formatMoney(topic.cost)}
+                                </span>
+                              ) : (
+                                <span className="text-slate-500">Sem custo</span>
+                              )}
+                            </div>
+                            <div className="text-xs font-bold text-slate-900 flex items-center justify-between gap-2">
+                              <span>{topic.label}</span>
+                              {!disabled && (
+                                <Send className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                              )}
+                            </div>
+                            <p className="text-[11px] text-slate-500 leading-relaxed">
+                              {topic.description}
+                            </p>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
         </section>
       </div>
     </div>

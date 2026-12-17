@@ -5,6 +5,7 @@ import {
   BarChart3,
   Binoculars,
   Building2,
+  Calendar,
   DollarSign,
   GraduationCap,
   Home,
@@ -53,7 +54,6 @@ import {
   createNewGameState,
   requestScoutReportForPlayer,
   sellUserPlayer,
-  simulateMatchInstant,
   sortLeagueStandings,
   deepenMissionCandidateObservation,
   startNextSeason,
@@ -133,17 +133,32 @@ import {
   exerciseLoanBuyOption,
   migrateLoanSystemState,
 } from './engine/loanEngine';
+import {
+  advanceChainedDialogueTurn,
+  countUrgentBehavioralAlerts,
+  migrateBehavioralSystemState,
+  onPlayerJoinedUserClub,
+  startChainedDialogue,
+} from './engine/playerBehaviorEngine';
+import {
+  countPendingMarketDecisions,
+  migrateAutonomousMarketState,
+  recordUserMarketMove,
+  respondToIncomingOffer,
+  respondToMarketAgentPitch,
+} from './engine/autonomousMarketEngine';
 import { formatMoney } from './utils/format';
 import { TitleScreen } from './components/TitleScreen';
 import { ClubCrest } from './components/ClubCrest';
 import { ClubHubView } from './components/ClubHubView';
+import { CalendarView } from './components/CalendarView';
 import { SquadView } from './components/SquadView';
 import { YouthAcademyView } from './components/YouthAcademyView';
 import { NewsView } from './components/NewsView';
 import { ConversationsView, ConversationTarget } from './components/ConversationsView';
 import { HometownView } from './components/HometownView';
 import { TacticsView } from './components/TacticsView';
-import { Match3DView } from './components/Match3DView';
+import { PostMatchReportView } from './components/PostMatchReportView';
 import { TransfersView } from './components/TransfersView';
 import { ScoutingView } from './components/ScoutingView';
 import { FinancesView } from './components/FinancesView';
@@ -184,13 +199,17 @@ function migrateParsedSave(parsed: GameState | null | undefined): GameState | nu
       if (!Array.isArray(parsed.newsFeed) || parsed.newsFeed.length === 0) {
         parsed.newsFeed = createInitialNewsFeed(parsed);
       }
-      return migrateLoanSystemState(
-        migrateNegotiationState(
-          migrateScoutingState(
-            migrateFootballEcosystemState(
-              migrateYouthDevelopmentState(
-                migrateCaptureNetworkState(
-                  migrateYouthAcademyState(migrateGameStateIdentity(parsed)),
+      return migrateAutonomousMarketState(
+        migrateBehavioralSystemState(
+          migrateLoanSystemState(
+            migrateNegotiationState(
+              migrateScoutingState(
+                migrateFootballEcosystemState(
+                  migrateYouthDevelopmentState(
+                    migrateCaptureNetworkState(
+                      migrateYouthAcademyState(migrateGameStateIdentity(parsed)),
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -335,6 +354,8 @@ export default function App() {
   } | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [navDrawerOpen, setNavDrawerOpen] = useState<boolean>(false);
+  const [selectedReportFixtureId, setSelectedReportFixtureId] = useState<string | null>(null);
+  const matchRunLockRef = useRef<boolean>(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -514,58 +535,75 @@ export default function App() {
     }));
   };
 
+  const handleOpenMatchReport = (fixtureId?: string) => {
+    setSelectedReportFixtureId(fixtureId ?? latestGameStateRef.current.lastMatchResult?.id ?? null);
+    setActiveTab('match_report');
+    setNavDrawerOpen(false);
+  };
+
+  const handlePlayMatch = () => {
+    if (isSeasonOver || matchRunLockRef.current) return;
+    matchRunLockRef.current = true;
+    window.setTimeout(() => {
+      matchRunLockRef.current = false;
+    }, 180);
+
+    const current = latestGameStateRef.current;
+    const fx = current.fixtures.find(
+      (f) =>
+        f.round === current.currentRound &&
+        !f.played &&
+        (f.homeClubId === current.userClubId || f.awayClubId === current.userClubId),
+    );
+
+    const next = advanceRoundAndSimulateOthers(current);
+    latestGameStateRef.current = next;
+    setGameState(next);
+    setNavDrawerOpen(false);
+
+    if (fx) {
+      const completed = next.fixtures.find((f) => f.id === fx.id) || next.lastMatchResult;
+      setSelectedReportFixtureId(completed?.id ?? null);
+      setActiveTab('match_report');
+      if (completed && completed.homeGoals !== null && completed.awayGoals !== null) {
+        const hShort = next.clubs[completed.homeClubId]?.shortName || 'MAN';
+        const aShort = next.clubs[completed.awayClubId]?.shortName || 'VIS';
+        showToast(
+          `Fim de jogo: ${hShort} ${completed.homeGoals}–${completed.awayGoals} ${aShort}`,
+        );
+      }
+    } else {
+      showToast(`Semana ${current.currentRound} concluída!`);
+    }
+  };
+
   const handleSimulateRound = () => {
-    if (isSeasonOver) return;
+    if (isSeasonOver || matchRunLockRef.current) return;
+    matchRunLockRef.current = true;
+    window.setTimeout(() => {
+      matchRunLockRef.current = false;
+    }, 180);
+
+    const currentRoundNum = latestGameStateRef.current.currentRound;
     setGameState((prev) => {
-      const fx = prev.fixtures.find(
-        (f) =>
-          f.round === prev.currentRound &&
-          !f.played &&
-          (f.homeClubId === prev.userClubId || f.awayClubId === prev.userClubId),
-      );
-      if (!fx) return advanceRoundAndSimulateOthers(prev);
-      const sim = simulateMatchInstant(fx, prev.clubs, prev.players);
-      return advanceRoundAndSimulateOthers(prev, fx.id, sim);
+      const next = advanceRoundAndSimulateOthers(prev);
+      latestGameStateRef.current = next;
+      return next;
     });
-    showToast(`Semana ${gameState.currentRound} concluída!`);
+    showToast(`Semana ${currentRoundNum} concluída!`);
   };
 
   const handleSimulateToSeasonEnd = () => {
+    if (matchRunLockRef.current) return;
     setGameState((prev) => {
       let working = prev;
       while (working.currentRound <= working.totalRounds) {
-        const fx = working.fixtures.find(
-          (f) =>
-            f.round === working.currentRound &&
-            !f.played &&
-            (f.homeClubId === working.userClubId || f.awayClubId === working.userClubId),
-        );
-        if (fx) {
-          const sim = simulateMatchInstant(fx, working.clubs, working.players);
-          working = advanceRoundAndSimulateOthers(working, fx.id, sim);
-        } else {
-          working = advanceRoundAndSimulateOthers(working);
-        }
+        working = advanceRoundAndSimulateOthers(working);
       }
+      latestGameStateRef.current = working;
       return working;
     });
     setActiveTab('stats');
-  };
-
-  const handleFinishMatch3D = (
-    result: ReturnType<typeof simulateMatchInstant>,
-  ) => {
-    if (!nextFixture) {
-      setActiveTab('overview');
-      return;
-    }
-    setGameState((prev) =>
-      advanceRoundAndSimulateOthers(prev, nextFixture.id, result),
-    );
-    setActiveTab('overview');
-    showToast(
-      `Placar final salvo: ${result.homeGoals} - ${result.awayGoals}`,
-    );
   };
 
   // Hometown FC Owner Handlers
@@ -631,6 +669,31 @@ export default function App() {
     }
   };
 
+  const handleStartChainedDialogue = (params: {
+    targetType: 'player' | 'agent';
+    entityId: string;
+    situationId?: string;
+    situationKind?: import('./types/game').DialogueSituationKind;
+    relatedPlayerId?: string;
+  }) => {
+    const res = startChainedDialogue(latestGameStateRef.current, params);
+    if (res.error) {
+      showToast(res.error);
+      return;
+    }
+    setGameState(res.state);
+    latestGameStateRef.current = res.state;
+  };
+
+  const handleAdvanceChainedDialogue = (entityId: string, choiceId: string) => {
+    const res = advanceChainedDialogueTurn(latestGameStateRef.current, entityId, choiceId);
+    setGameState(res.state);
+    latestGameStateRef.current = res.state;
+    if (res.session?.status === 'concluida' && res.impactSummary) {
+      showToast(res.impactSummary);
+    }
+  };
+
   const handlePublishBoardStatement = (statementType: BoardStatementType) => {
     const res = publishBoardStatement(gameState, statementType);
     if (res.error) {
@@ -690,10 +753,38 @@ export default function App() {
   };
 
   const handleSubmitPersonalOffer = (playerId: string, offer: PersonalContractOffer) => {
-    const pName = latestGameStateRef.current.players[playerId]?.name || 'Jogador';
-    const res = submitPersonalOffer(latestGameStateRef.current, playerId, offer);
-    setGameState(res.state);
-    latestGameStateRef.current = res.state;
+    const prevState = latestGameStateRef.current;
+    const prevPlayer = prevState.players[playerId];
+    const prevClub = prevPlayer?.clubId ? prevState.clubs[prevPlayer.clubId] : null;
+    const prevSess = prevState.negotiations?.sessions?.[playerId];
+    const pName = prevPlayer?.name || 'Jogador';
+    const res = submitPersonalOffer(prevState, playerId, offer);
+    let nextState = res.accepted
+      ? onPlayerJoinedUserClub(res.state, playerId, 'transfer')
+      : res.state;
+    if (res.accepted && prevPlayer) {
+      const agreed = prevSess?.agreedClubOffer;
+      const buyer = nextState.clubs[nextState.userClubId];
+      const totalFee = agreed ? agreed.upfrontFee + agreed.installmentsTotal : 0;
+      nextState = recordUserMarketMove(nextState, {
+        kind: prevClub ? 'compra' : 'livre',
+        player: nextState.players[playerId] || prevPlayer,
+        fromClubId: prevClub?.id ?? null,
+        fromClubName: prevClub ? prevClub.name : 'Livre no Mercado',
+        toClubId: buyer.id,
+        toClubName: buyer.name,
+        agreedFee: totalFee,
+        installmentsTotal: agreed?.installmentsTotal,
+        sellOnPct: agreed?.sellOnPct,
+        wageWeekly: offer.weeklyWage,
+        contractYears: offer.contractYears,
+        rationale: prevClub
+          ? `Contratação negociada pelo ${buyer.shortName}`
+          : `Contratação sem taxa de jogador livre`,
+      });
+    }
+    setGameState(nextState);
+    latestGameStateRef.current = nextState;
     if (res.error) {
       showToast(res.error);
     } else if (res.accepted) {
@@ -719,8 +810,12 @@ export default function App() {
     targetClubId: string,
     terms: LoanOfferTerms,
   ) => {
+    const prevState = latestGameStateRef.current;
+    const prevPlayer = prevState.players[playerId];
+    const originClub = prevPlayer?.clubId ? prevState.clubs[prevPlayer.clubId] : null;
+    const destClub = prevState.clubs[targetClubId];
     const res = executeLoanAgreement({
-      state: latestGameStateRef.current,
+      state: prevState,
       playerId,
       targetClubId,
       terms,
@@ -729,9 +824,56 @@ export default function App() {
       showToast(res.message);
       return;
     }
+    let nextState = res.state;
+    if (targetClubId === nextState.userClubId) {
+      nextState = onPlayerJoinedUserClub(nextState, playerId, 'loan');
+    }
+    if (prevPlayer && originClub && destClub) {
+      nextState = recordUserMarketMove(nextState, {
+        kind: 'emprestimo',
+        player: nextState.players[playerId] || prevPlayer,
+        fromClubId: originClub.id,
+        fromClubName: originClub.name,
+        toClubId: destClub.id,
+        toClubName: destClub.name,
+        agreedFee: terms.loanFee,
+        wageWeekly: Math.round(prevPlayer.wage * terms.wageSharePct),
+        contractYears: terms.durationSeasons,
+        loanType: terms.type,
+        rationale: `Acordo de empréstimo (${Math.round(terms.wageSharePct * 100)}% salários)`,
+      });
+    }
+    setGameState(nextState);
+    latestGameStateRef.current = nextState;
+    showToast(res.message);
+  };
+
+  const handleRespondIncomingOffer = (
+    offerId: string,
+    action: 'accept' | 'reject' | 'counter',
+    counterTerms?: {
+      upfrontFee: number;
+      installmentsTotal: number;
+      sellOnPct: number;
+    },
+  ) => {
+    const res = respondToIncomingOffer(latestGameStateRef.current, offerId, action, counterTerms);
     setGameState(res.state);
     latestGameStateRef.current = res.state;
     showToast(res.message);
+  };
+
+  const handleRespondAgentPitch = (pitchId: string, action: 'accept' | 'decline') => {
+    const res = respondToMarketAgentPitch(latestGameStateRef.current, pitchId, action);
+    setGameState(res.state);
+    latestGameStateRef.current = res.state;
+    showToast(res.message);
+    if (res.openNegotiationPlayerId) {
+      const p = res.state.players[res.openNegotiationPlayerId];
+      if (p) handleOpenNegotiation(p);
+    } else if (res.openConversationPlayerId) {
+      handleOpenConversation('players', res.openConversationPlayerId);
+    }
   };
 
   const handleExerciseLoanOption = (playerId: string) => {
@@ -914,7 +1056,26 @@ export default function App() {
 
   const handlePromoteYouth = (playerId: string) => {
     const res = promoteYouthPlayerToSenior(gameState, playerId);
-    if (res.ok) setGameState(res.state);
+    if (res.ok) {
+      let nextState = onPlayerJoinedUserClub(res.state, playerId, 'youth_promotion');
+      const promoted = nextState.players[playerId];
+      const uClub = nextState.clubs[nextState.userClubId];
+      if (promoted && uClub) {
+        nextState = recordUserMarketMove(nextState, {
+          kind: 'promocao_base',
+          player: promoted,
+          fromClubId: uClub.id,
+          fromClubName: `Base (${uClub.shortName})`,
+          toClubId: uClub.id,
+          toClubName: uClub.name,
+          agreedFee: 0,
+          wageWeekly: promoted.wage,
+          contractYears: promoted.contractYears,
+          rationale: `Promoção interna ao elenco principal`,
+        });
+      }
+      setGameState(nextState);
+    }
     showToast(res.message);
   };
 
@@ -1107,68 +1268,94 @@ export default function App() {
   const navItems: Array<{
     id: WorkspaceTab;
     label: string;
+    group: 'Principal' | 'Futebol & Campo' | 'Mercado & Finanças' | 'Presidência & Clube';
     icon: React.ComponentType<{ className?: string }>;
     badge?: number;
   }> = [
-    { id: 'overview', label: 'Hub do Clube', icon: LayoutDashboard },
-    { id: 'squad', label: 'Elenco Principal', icon: Users },
+    { id: 'overview', label: 'Hub do Clube', group: 'Principal', icon: LayoutDashboard },
+    { id: 'calendar', label: 'Calendário', group: 'Principal', icon: Calendar },
+    { id: 'squad', label: 'Elenco Principal', group: 'Futebol & Campo', icon: Users },
+    { id: 'tactics', label: 'Diretrizes Táticas', group: 'Futebol & Campo', icon: Sliders },
     {
       id: 'youth',
       label: 'Categorias de Base',
+      group: 'Futebol & Campo',
       icon: GraduationCap,
       badge: youthAlertsCount,
     },
-    { id: 'tactics', label: 'Diretrizes Táticas', icon: Sliders },
-    { id: 'transfers', label: 'Contratações', icon: ShoppingBag },
-    { id: 'scouting', label: 'Olheiros', icon: Binoculars },
-    { id: 'finances', label: 'Finanças', icon: DollarSign },
+    { id: 'stats', label: 'Ligas & Copas', group: 'Futebol & Campo', icon: BarChart3 },
+    {
+      id: 'transfers',
+      label: 'Contratações',
+      group: 'Mercado & Finanças',
+      icon: ShoppingBag,
+      badge: countPendingMarketDecisions(gameState),
+    },
+    { id: 'scouting', label: 'Olheiros', group: 'Mercado & Finanças', icon: Binoculars },
+    { id: 'finances', label: 'Finanças', group: 'Mercado & Finanças', icon: DollarSign },
     {
       id: 'hometown',
       label: 'Cidade & Dono',
+      group: 'Presidência & Clube',
       icon: Building2,
       badge: gameState.proposals.length,
     },
-    { id: 'conversations', label: 'Conversas', icon: MessageSquare },
+    {
+      id: 'conversations',
+      label: 'Conversas',
+      group: 'Presidência & Clube',
+      icon: MessageSquare,
+      badge: countUrgentBehavioralAlerts(gameState),
+    },
     {
       id: 'news',
-      label: 'Notícias',
+      label: 'Imprensa',
+      group: 'Presidência & Clube',
       icon: Newspaper,
       badge: unreadNewsCount,
     },
-    { id: 'stats', label: 'Ligas & Copas', icon: BarChart3 },
-    { id: 'match3d', label: 'Assistir 3D', icon: Activity },
+    { id: 'match_report', label: 'Relatório Pós-Jogo', group: 'Principal', icon: Activity },
+  ];
+
+  const drawerGroups: Array<'Principal' | 'Futebol & Campo' | 'Mercado & Finanças' | 'Presidência & Clube'> = [
+    'Principal',
+    'Futebol & Campo',
+    'Mercado & Finanças',
+    'Presidência & Clube',
+  ];
+
+  const desktopQuickLinks: Array<{ id: WorkspaceTab; label: string }> = [
+    { id: 'overview', label: 'Hub' },
+    { id: 'calendar', label: 'Calendário' },
+    { id: 'squad', label: 'Elenco' },
+    { id: 'transfers', label: 'Mercado' },
+    { id: 'finances', label: 'Finanças' },
   ];
 
   const activeNavMeta = navItems.find((item) => item.id === activeTab);
   const isHub = activeTab === 'overview';
-
-  const competitionLabel = nextFixture
-    ? `${nextFixture.competitionName || userLeague?.name || ''} · ${nextFixture.stageName || ''}`
-    : undefined;
+  const selectedReportFixture =
+    (selectedReportFixtureId
+      ? gameState.fixtures.find((f) => f.id === selectedReportFixtureId) || null
+      : null) || gameState.lastMatchResult;
 
   return (
-    <div className="min-h-screen bg-[#0B1117] text-slate-100 flex flex-col">
+    <div className="min-h-screen flex flex-col bg-[#F4F7F5] text-slate-900">
       {/* Clean Single-Row Top Bar */}
-      <header className="h-14 bg-[#0E151D] border-b border-white/10 px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-20">
+      <header className="h-[52px] md:h-14 px-3.5 sm:px-6 flex items-center justify-between gap-3 sticky top-0 z-30 border-b bg-white/95 backdrop-blur-md border-[#E2E8E5] text-slate-900">
         {/* Left Zone: Club Identity on Hub, or Back-to-Hub Breadcrumb on Sub-Pages */}
-        <div className="flex items-center gap-3 min-w-0">
+        <div className="flex items-center gap-2.5 min-w-0">
           {isHub ? (
             <>
               <ClubCrest
                 shortName={userClub.shortName}
                 primaryColor={userClub.primaryColor}
                 secondaryColor={userClub.secondaryColor}
-                size={30}
+                size={28}
               />
-              <div className="min-w-0">
-                <div className="font-display font-bold text-sm text-white truncate">
-                  {userClub.name}
-                </div>
-                <div className="text-[11px] text-slate-400 font-mono tabular-nums truncate">
-                  {userLeague?.name.replace('Brasileirão ', '')} · T{gameState.season} S
-                  {Math.min(gameState.currentRound, gameState.totalRounds)}/{gameState.totalRounds}
-                </div>
-              </div>
+              <span className="font-display font-bold text-sm sm:text-base text-slate-900 truncate whitespace-nowrap">
+                {userClub.name}
+              </span>
             </>
           ) : (
             <>
@@ -1179,95 +1366,111 @@ export default function App() {
                   setNavDrawerOpen(false);
                 }}
                 aria-label="Voltar ao Hub"
-                className="px-3 py-1.5 rounded-lg bg-[#141E28] hover:bg-[#1C2836] border border-white/10 text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className="min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 bg-[#F4F7F5] hover:bg-[#EDF2EF] border-[#E2E8E5] text-slate-800"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
-                Hub
+                <span>Hub</span>
               </button>
-              <span className="text-slate-600 hidden sm:inline" aria-hidden="true">
+              <span className="text-slate-300 hidden sm:inline" aria-hidden="true">
                 /
               </span>
-              <span className="font-display font-bold text-sm text-white truncate">
+              <span className="font-display font-bold text-sm truncate text-slate-900">
                 {activeNavMeta?.label || 'Clube'}
-              </span>
-              <span className="hidden md:inline text-xs text-slate-400 font-mono tabular-nums truncate">
-                · {userClub.shortName} · {formatMoney(userClub.balance)}
               </span>
             </>
           )}
         </div>
 
-        {/* Right Zone: Navigation & Match Action on Sub-Pages */}
-        <div className="flex items-center gap-2 shrink-0">
-          {!isHub && (
-            <button
-              type="button"
-              onClick={() => setNavDrawerOpen((open) => !open)}
-              aria-label="Abrir menu de navegação"
-              className="px-3 py-1.5 rounded-lg bg-[#141E28] hover:bg-[#1C2836] border border-white/10 text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              {navDrawerOpen ? <X className="w-3.5 h-3.5" /> : <Menu className="w-3.5 h-3.5" />}
-              <span>Telas</span>
-            </button>
-          )}
-
-          {!isHub &&
-            activeTab !== 'match3d' &&
-            (nextFixture ? (
+        {/* Center Zone (Desktop): Clean Single-Line Navigation Links */}
+        <nav
+          aria-label="Navegação principal"
+          className="hidden lg:flex items-center gap-6 text-sm font-medium"
+        >
+          {desktopQuickLinks.map((link) => {
+            const active = activeTab === link.id;
+            return (
               <button
+                key={link.id}
                 type="button"
                 onClick={() => {
+                  setActiveTab(link.id);
                   setNavDrawerOpen(false);
-                  setActiveTab('match3d');
                 }}
-                className="px-3 sm:px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className={`py-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 border-b-2 ${
+                  active
+                    ? 'text-[#0F764A] border-[#0F764A] font-semibold'
+                    : 'text-slate-600 border-transparent hover:text-slate-900'
+                }`}
               >
-                <Play className="w-3.5 h-3.5 fill-current" />
-                <span className="hidden sm:inline">Assistir vs</span>
-                <span className="sm:hidden">Jogar</span>
-                <span>{opponentClub?.shortName}</span>
+                {link.label}
               </button>
-            ) : !isSeasonOver ? (
-              <button
-                type="button"
-                onClick={handleSimulateRound}
-                className="px-3 sm:px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <SkipForward className="w-3.5 h-3.5" />
-                Avançar
-              </button>
-            ) : null)}
+            );
+          })}
+        </nav>
+
+        {/* Right Zone: Desktop Drawer Trigger + Primary Match Action */}
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setNavDrawerOpen((open) => !open)}
+            aria-label="Abrir menu de setores"
+            className="hidden md:inline-flex min-h-[38px] px-3 py-1.5 rounded-lg bg-[#F4F7F5] hover:bg-[#EDF2EF] border border-[#E2E8E5] text-slate-800 text-xs font-semibold items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            {navDrawerOpen ? <X className="w-3.5 h-3.5" /> : <Menu className="w-3.5 h-3.5" />}
+            <span>Setores</span>
+          </button>
+
+          {nextFixture ? (
+            <button
+              type="button"
+              onClick={handlePlayMatch}
+              className="min-h-[38px] px-3 sm:px-3.5 py-1.5 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Play className="w-3.5 h-3.5 fill-current" />
+              <span className="hidden sm:inline">Jogar vs</span>
+              <span>{opponentClub?.shortName}</span>
+            </button>
+          ) : !isSeasonOver ? (
+            <button
+              type="button"
+              onClick={handleSimulateRound}
+              className="min-h-[38px] px-3 sm:px-3.5 py-1.5 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <SkipForward className="w-3.5 h-3.5" />
+              Avançar
+            </button>
+          ) : null}
         </div>
       </header>
 
-      {/* Quick Navigation Drawer (accessible from any sub-page) */}
+      {/* Quick Navigation Drawer (Desktop & Mobile "Mais") */}
       {navDrawerOpen && (
         <div
-          className="fixed inset-0 z-40 bg-black/60 flex justify-end"
+          className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-[2px] flex justify-end"
           onClick={() => setNavDrawerOpen(false)}
         >
           <aside
             role="dialog"
             aria-modal="true"
-            aria-label="Navegação rápida entre telas"
-            className="w-full max-w-xs bg-[#0E151D] border-l border-white/10 h-full flex flex-col justify-between p-4 shadow-2xl overflow-y-auto"
+            aria-label="Navegação entre setores do clube"
+            className="w-full max-w-xs bg-white border-l border-[#E2E8E5] h-full flex flex-col justify-between p-4 pb-safe shadow-2xl overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="space-y-4">
-              <div className="flex items-center justify-between pb-3 border-b border-white/10">
+            <div className="space-y-5">
+              <div className="flex items-center justify-between pb-3.5 border-b border-[#EDF2EF]">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <ClubCrest
                     shortName={userClub.shortName}
                     primaryColor={userClub.primaryColor}
                     secondaryColor={userClub.secondaryColor}
-                    size={30}
+                    size={32}
                   />
                   <div className="min-w-0">
-                    <div className="font-display font-bold text-sm text-white truncate">
+                    <div className="font-display font-bold text-sm text-slate-900 truncate">
                       {userClub.name}
                     </div>
-                    <div className="text-[11px] text-slate-400 font-mono tabular-nums">
-                      T{gameState.season} · S{Math.min(gameState.currentRound, gameState.totalRounds)}/{gameState.totalRounds}
+                    <div className="text-xs text-slate-500 font-mono tabular-nums">
+                      T{gameState.season} · S{Math.min(gameState.currentRound, gameState.totalRounds)}/{gameState.totalRounds} · {formatMoney(userClub.balance)}
                     </div>
                   </div>
                 </div>
@@ -1275,59 +1478,73 @@ export default function App() {
                   type="button"
                   onClick={() => setNavDrawerOpen(false)}
                   aria-label="Fechar menu"
-                  className="p-1.5 rounded-lg bg-[#141E28] hover:bg-[#1C2836] text-slate-300 cursor-pointer"
+                  className="min-h-[40px] min-w-[40px] rounded-lg bg-[#F4F7F5] hover:bg-[#EDF2EF] text-slate-700 flex items-center justify-center cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
 
-              <nav className="space-y-1" aria-label="Telas do Clube">
-                {navItems.map((item) => {
-                  const Icon = item.icon;
-                  const active = activeTab === item.id;
+              <nav className="space-y-4" aria-label="Setores do Clube">
+                {drawerGroups.map((group) => {
+                  const groupItems = navItems.filter((item) => item.group === group);
                   return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => {
-                        setActiveTab(item.id);
-                        setNavDrawerOpen(false);
-                      }}
-                      className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                        active
-                          ? 'bg-emerald-600 text-white'
-                          : 'text-slate-300 hover:bg-white/6 hover:text-white'
-                      }`}
-                    >
-                      <span className="flex items-center gap-3">
-                        <Icon className="w-4 h-4 shrink-0" />
-                        {item.label}
-                      </span>
-                      {item.badge && item.badge > 0 ? (
-                        <span
-                          className={`text-[11px] font-mono font-bold tabular-nums ${
-                            active ? 'text-white' : 'text-amber-300'
-                          }`}
-                        >
-                          {item.badge}
-                        </span>
-                      ) : null}
-                    </button>
+                    <div key={group} className="space-y-1">
+                      <div className="px-2.5 text-xs font-semibold text-slate-400">
+                        {group}
+                      </div>
+                      {groupItems.map((item) => {
+                        const Icon = item.icon;
+                        const active = activeTab === item.id;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => {
+                              setActiveTab(item.id);
+                              setNavDrawerOpen(false);
+                            }}
+                            className={`w-full min-h-[44px] flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                              active
+                                ? 'bg-[#E9F7F0] text-[#0F764A] font-semibold'
+                                : 'text-slate-700 hover:bg-[#F4F7F5] hover:text-slate-900'
+                            }`}
+                          >
+                            <span className="flex items-center gap-3">
+                              <Icon
+                                className={`w-4 h-4 shrink-0 ${
+                                  active ? 'text-[#0F764A]' : 'text-slate-500'
+                                }`}
+                              />
+                              {item.label}
+                            </span>
+                            {item.badge && item.badge > 0 ? (
+                              <span
+                                className={`text-xs font-mono font-bold tabular-nums ${
+                                  active ? 'text-[#0F764A]' : 'text-amber-700'
+                                }`}
+                              >
+                                {item.badge}
+                              </span>
+                            ) : null}
+                          </button>
+                        );
+                      })}
+                    </div>
                   );
                 })}
               </nav>
             </div>
 
-            <div className="pt-4 mt-4 border-t border-white/10">
+            <div className="pt-4 mt-4 border-t border-[#EDF2EF]">
               <button
                 type="button"
                 onClick={() => {
                   setNavDrawerOpen(false);
                   setScreen('title');
                 }}
-                className="w-full flex items-center justify-center gap-2 py-2.5 rounded-lg bg-[#141E28] hover:bg-[#1C2836] border border-white/10 text-xs font-semibold text-slate-200 cursor-pointer"
+                className="w-full min-h-[44px] flex items-center justify-center gap-2 py-2.5 rounded-xl bg-[#F4F7F5] hover:bg-[#EDF2EF] border border-[#E2E8E5] text-xs font-semibold text-slate-800 cursor-pointer"
               >
-                <Home className="w-4 h-4" />
+                <Home className="w-4 h-4 text-slate-600" />
                 Trocar de Clube
               </button>
             </div>
@@ -1337,80 +1554,62 @@ export default function App() {
 
       {/* Toast Notification */}
       {toastMsg && (
-        <div className="fixed bottom-5 right-4 left-4 sm:left-auto z-50 bg-[#121A22] border border-emerald-500/50 text-emerald-200 px-4 py-2.5 rounded-xl shadow-xl text-xs font-semibold text-center sm:text-left">
+        <div className="fixed bottom-20 md:bottom-5 right-4 left-4 sm:left-auto z-50 bg-slate-900 text-white px-4 py-3 rounded-xl shadow-xl text-xs font-semibold text-center sm:text-left border border-slate-700">
           {toastMsg}
         </div>
       )}
 
       {/* Active View */}
-      {activeTab === 'match3d' ? (
-        nextFixture && opponentClub ? (
-          <Match3DView
-            key={nextFixture.id}
-            homeClub={gameState.clubs[nextFixture.homeClubId]}
-            awayClub={gameState.clubs[nextFixture.awayClubId]}
-            userClubId={userClub.id}
-            competitionLabel={competitionLabel}
-            players={gameState.players}
-            onMatchFinish={handleFinishMatch3D}
-            onUpdateUserTactics={handleUpdateTactics}
+      <main className="p-4 sm:p-6 lg:p-8 pb-24 md:pb-10 max-w-7xl w-full mx-auto flex-1">
+        {(activeTab === 'match_report' || activeTab === 'match3d') && (
+          <PostMatchReportView
+            state={gameState}
+            fixture={selectedReportFixture}
+            onSelectFixture={(fxId) => setSelectedReportFixtureId(fxId)}
+            onBackToHub={() => setActiveTab('overview')}
+            onInspectPlayer={(playerId) => {
+              const p = gameState.players[playerId];
+              if (p) setInspectedPlayer(p);
+            }}
+            onOpenCalendar={() => setActiveTab('calendar')}
           />
-        ) : (
-          <div className="p-8 text-center space-y-4">
-            <div className="text-base font-bold text-white">
-              {isSeasonOver
-                ? `Temporada ${gameState.season} Concluída`
-                : `Semana ${gameState.currentRound} — Rodada de Copas sem jogo do ${userClub.shortName}`}
-            </div>
-            <p className="text-xs text-slate-400">
-              {isSeasonOver
-                ? 'Confira o relatório de fim de temporada e inicie a próxima época.'
-                : 'Avance a semana para simular os mata-matas paralelos e ir para a próxima partida do seu clube.'}
-            </p>
-            {!isSeasonOver && (
-              <button
-                type="button"
-                onClick={handleSimulateRound}
-                className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-lg cursor-pointer"
-              >
-                Avançar Semana
-              </button>
-            )}
-          </div>
-        )
-      ) : (
-        <main className="p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto flex-1">
-          {activeTab === 'overview' && (
-            <ClubHubView
-              season={gameState.season}
-              currentRound={gameState.currentRound}
-              totalRounds={gameState.totalRounds}
-              userClub={userClub}
-              leagueName={userLeague?.name || 'Liga'}
-              userRank={userRank}
-              userStanding={userStanding}
-              squadCount={userSquad.length}
-              loanedOutCount={loanedOutPlayers.length}
-              youthCount={userYouthPlayers.length}
-              youthAlertsCount={youthAlertsCount}
-              activeScoutsCount={gameState.scouts.length}
-              scoutReportsCount={gameState.scoutReports.length}
-              unreadNewsCount={unreadNewsCount}
-              pendingProposalsCount={gameState.proposals.length}
-              ownerName={gameState.owner.name}
-              coachName={gameState.owner.coach.name}
-              delegateCoach={gameState.owner.delegateLineupToCoach}
-              town={gameState.town}
-              nextFixture={nextFixture}
-              opponentClub={opponentClub}
-              lastMatch={gameState.lastMatchResult}
-              clubs={gameState.clubs}
-              onNavigate={(tab) => setActiveTab(tab)}
-              onPlayMatch3D={() => setActiveTab('match3d')}
-              onSimulateRound={handleSimulateRound}
-              onSimulateToSeasonEnd={handleSimulateToSeasonEnd}
-            />
-          )}
+        )}
+
+        {activeTab === 'overview' && (
+          <ClubHubView
+            state={gameState}
+            leagueName={userLeague?.name || 'Liga'}
+            userRank={userRank}
+            userStanding={userStanding}
+            squadCount={userSquad.length}
+            loanedOutCount={loanedOutPlayers.length}
+            youthCount={userYouthPlayers.length}
+            youthAlertsCount={youthAlertsCount}
+            activeScoutsCount={gameState.scouts.length}
+            scoutReportsCount={gameState.scoutReports.length}
+            unreadNewsCount={unreadNewsCount}
+            pendingProposalsCount={gameState.proposals.length}
+            nextFixture={nextFixture}
+            opponentClub={opponentClub}
+            lastMatch={gameState.lastMatchResult}
+            onNavigate={(tab) => setActiveTab(tab)}
+            onMarkNewsRead={handleMarkNewsRead}
+            onPlayMatch={handlePlayMatch}
+            onOpenMatchReport={handleOpenMatchReport}
+            onSimulateRound={handleSimulateRound}
+            onSimulateToSeasonEnd={handleSimulateToSeasonEnd}
+          />
+        )}
+
+        {activeTab === 'calendar' && (
+          <CalendarView
+            state={gameState}
+            onNavigate={(tab) => setActiveTab(tab)}
+            onPlayMatch={handlePlayMatch}
+            onOpenMatchReport={handleOpenMatchReport}
+            onSimulateRound={handleSimulateRound}
+          />
+        )}
 
           {activeTab === 'squad' && (
             <SquadView
@@ -1418,6 +1617,8 @@ export default function App() {
               userClub={userClub}
               squad={userSquad}
               loanedOutPlayers={loanedOutPlayers}
+              dressingRoom={gameState.behaviorSystem?.dressingRooms?.[userClub.id]}
+              playersMap={gameState.players}
               onTalkToPlayer={(p) => handleOpenConversation('players', p.id)}
               onInspectPlayer={setInspectedPlayer}
             />
@@ -1464,8 +1665,11 @@ export default function App() {
               <ConversationsView
                 state={gameState}
                 squad={userSquad}
+                youthSquad={userYouthPlayers}
                 initialTarget={conversationTarget}
                 onTalk={handlePresidentTalk}
+                onStartChainedDialogue={handleStartChainedDialogue}
+                onAdvanceChainedDialogue={handleAdvanceChainedDialogue}
                 onInspectPlayer={setInspectedPlayer}
                 onOpenStaffMarket={() => setActiveTab('hometown')}
               />
@@ -1500,7 +1704,7 @@ export default function App() {
                 onToggleDelegateCoach={handleToggleDelegateCoach}
                 onTalkToCoach={() => handleOpenConversation('coach', COACH_CONTACT_ID)}
                 onUpdateTactics={handleUpdateTactics}
-                onStartMatch3D={() => setActiveTab('match3d')}
+                onPlayMatch={handlePlayMatch}
               />
             )}
 
@@ -1518,6 +1722,8 @@ export default function App() {
                 onRequestScoutReport={handleRequestScoutReport}
                 onExerciseLoanOption={handleExerciseLoanOption}
                 onDeclineLoanOption={handleDeclineLoanOption}
+                onRespondIncomingOffer={handleRespondIncomingOffer}
+                onRespondAgentPitch={handleRespondAgentPitch}
               />
             )}
 
@@ -1573,8 +1779,7 @@ export default function App() {
                 onInspectPlayer={setInspectedPlayer}
               />
             )}
-          </main>
-        )}
+        </main>
 
       {/* Modals */}
       {inspectedPlayer && (() => {
@@ -1641,7 +1846,7 @@ export default function App() {
         );
       })()}
 
-      {isSeasonOver && seasonEndAward && activeTab !== 'match3d' && (
+      {isSeasonOver && seasonEndAward && activeTab !== 'match_report' && (
         <SeasonEndModal
           season={gameState.season}
           award={seasonEndAward}
@@ -1651,6 +1856,53 @@ export default function App() {
           onStartNextSeason={handleStartNextSeason}
         />
       )}
+
+      {/* Mobile Bottom Tab Bar (Thumb-Zone Navigation, <=15% total sticky height) */}
+      <nav
+        aria-label="Navegação rápida mobile"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-[#E2E8E5] pb-safe"
+      >
+        <div className="grid grid-cols-5 h-[60px] items-center">
+          {(
+            [
+              { id: 'overview', label: 'Hub', icon: LayoutDashboard },
+              { id: 'squad', label: 'Elenco', icon: Users },
+              { id: 'calendar', label: 'Agenda', icon: Calendar },
+              { id: 'transfers', label: 'Mercado', icon: ShoppingBag },
+            ] as const
+          ).map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setActiveTab(item.id);
+                  setNavDrawerOpen(false);
+                }}
+                className={`h-full flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
+                  active ? 'text-[#0F764A] font-semibold' : 'text-slate-500'
+                }`}
+              >
+                <Icon className="w-5 h-5" />
+                <span className="text-[11px] leading-none">{item.label}</span>
+              </button>
+            );
+          })}
+
+          <button
+            type="button"
+            onClick={() => setNavDrawerOpen((open) => !open)}
+            className={`h-full flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
+              navDrawerOpen ? 'text-[#0F764A] font-semibold' : 'text-slate-500'
+            }`}
+          >
+            <Menu className="w-5 h-5" />
+            <span className="text-[11px] leading-none">Mais</span>
+          </button>
+        </div>
+      </nav>
     </div>
   );
 }

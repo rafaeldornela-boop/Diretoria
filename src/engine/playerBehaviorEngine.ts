@@ -1,0 +1,3362 @@
+import {
+  ActivePersonalLifeEffect,
+  AgentOutreachItem,
+  AgentOutreachKind,
+  BehavioralPromiseKind,
+  ChainedDialogueSession,
+  Club,
+  ClubBehavioralSystemState,
+  CoachRelationshipState,
+  CoachRelationshipStatus,
+  DialogueChoiceIntent,
+  DialogueChoiceOption,
+  DialogueSituationKind,
+  DialogueTurnMessage,
+  DressingRoomAffinityGroup,
+  DressingRoomState,
+  GameState,
+  MaritalStatus,
+  NewsArticle,
+  PeerRelationType,
+  PendingBehavioralSituation,
+  PersonalLifeEventKind,
+  Player,
+  PlayerAgent,
+  PlayerBehavioralProfile,
+  PlayerBehavioralPromise,
+  PlayerMemoryEntry,
+  PlayerMemoryKind,
+  PlayerPeerRelation,
+  PlayerPersonalLife,
+} from '../types/game';
+import { createBehavioralNewsArticle, prependNewsArticles } from './newsEngine';
+import { createSeededRng, ensurePlayerIdentity } from './playerIdentityEngine';
+import { isPlayerActive, isSeniorSquadPlayer, isYouthAcademyPlayer } from './worldPopulationEngine';
+
+export const BEHAVIOR_SYSTEM_VERSION = 1;
+const MAX_MEMORIES_PER_PLAYER = 12;
+const MAX_PENDING_SITUATIONS = 4;
+const MAX_AGENT_OUTREACHES = 3;
+
+function clamp(val: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, val));
+}
+
+function getPersonalityTraits(player: Player) {
+  const p = player.personality;
+  return {
+    professionalism: p?.professionalism ?? 65,
+    ambition: p?.ambition ?? 62,
+    temperament: p?.temperament ?? 62,
+    composure: p?.composure ?? 62,
+    loyalty: p?.loyalty ?? 62,
+    consistency: p?.consistency ?? 62,
+    leadership: p?.leadership ?? 52,
+    vanity: p?.vanity ?? 46,
+    resilience: p?.resilience ?? 60,
+    sociability: p?.sociability ?? 60,
+    discipline: p?.discipline ?? p?.professionalism ?? 64,
+    competitiveness: p?.competitiveness ?? p?.ambition ?? 64,
+  };
+}
+
+export function deriveCoachRelationStatus(rel: Omit<CoachRelationshipState, 'status' | 'statusLabel'>): {
+  status: CoachRelationshipStatus;
+  statusLabel: string;
+} {
+  const composite =
+    rel.trust * 0.28 +
+    rel.respect * 0.22 +
+    rel.projectIdentification * 0.16 +
+    rel.opportunitySatisfaction * 0.18 +
+    rel.fairnessPerception * 0.16;
+
+  if (composite >= 82 && rel.trust >= 76) {
+    return { status: 'aliado', statusLabel: 'Totalmente alinhado ao projeto' };
+  }
+  if (composite >= 68) {
+    return { status: 'confiante', statusLabel: 'Boa sintonia com a comissão' };
+  }
+  if (composite >= 52) {
+    return { status: 'profissional', statusLabel: 'Relação estritamente profissional' };
+  }
+  if (composite >= 38) {
+    return { status: 'inquieto', statusLabel: 'Inquieto com as decisões recentes' };
+  }
+  if (composite >= 25) {
+    return { status: 'frustrado', statusLabel: 'Desgaste evidente com o comando' };
+  }
+  return { status: 'rompido', statusLabel: 'Confiança seriamente abalada' };
+}
+
+export function derivePlayerSituationTag(
+  player: Player,
+  coachRel: CoachRelationshipState,
+  personalLife: PlayerPersonalLife,
+  isStarter: boolean,
+  relations: PlayerPeerRelation[],
+): string {
+  if (personalLife.activeEffect && personalLife.activeEffect.roundsRemaining > 0) {
+    return personalLife.activeEffect.label;
+  }
+  const brokenPromise = (player.behavior?.activePromises || []).some((pr) => pr.status === 'quebrada');
+  if (brokenPromise || player.contract?.promiseTracker?.status === 'descumprida') {
+    return 'Cobra promessa pendente';
+  }
+  const hasConflict = relations.some(
+    (r) =>
+      r.type === 'conflito' && (r.playerAId === player.id || r.playerBId === player.id),
+  );
+  if (hasConflict) {
+    return 'Atrito no vestiário';
+  }
+  if (coachRel.subbedEarlyFriction >= 1) {
+    return 'Incomodado após substituição';
+  }
+  if (coachRel.status === 'rompido' || coachRel.status === 'frustrado') {
+    return 'Insatisfeito com o momento';
+  }
+  if (coachRel.consecutiveBenchRounds >= 3 && !isStarter && getPersonalityTraits(player).ambition >= 64) {
+    return 'Deseja mais minutos';
+  }
+  if (personalLife.cityAdaptation < 55) {
+    return 'Em adaptação à cidade';
+  }
+  if (player.squadLevel === 'youth') {
+    return coachRel.opportunitySatisfaction >= 68 ? 'Evoluindo bem na base' : 'Sonha com espaço no profissional';
+  }
+  if (coachRel.status === 'aliado' && player.morale >= 76) {
+    return 'Muito motivado no clube';
+  }
+  return isStarter ? 'Focado na sequência titular' : 'Integrado ao grupo';
+}
+
+export function deriveSquadStandingLabel(
+  player: Player,
+  isStarter: boolean,
+  dressingRoom?: DressingRoomState,
+): string {
+  if (player.squadLevel === 'youth') {
+    return player.youthCategory ? `Base · ${player.youthCategory.toUpperCase()}` : 'Categorias de Base';
+  }
+  if (dressingRoom?.captainId === player.id) return 'Capitão e referência do grupo';
+  if (dressingRoom?.leaderIds.includes(player.id)) return 'Liderança do vestiário';
+  if (player.behavior?.personalLife && player.behavior.personalLife.cityAdaptation < 58) {
+    return 'Recém-chegado em adaptação';
+  }
+  if (isStarter && player.age <= 21) return 'Jovem firmado entre os titulares';
+  if (isStarter) return 'Titular consolidado';
+  if (player.age <= 20) return 'Promessa buscando espaço';
+  return 'Opção de rotação do elenco';
+}
+
+function buildInitialPersonalLife(player: Player, club: Club | undefined, rng: () => number): PlayerPersonalLife {
+  const age = player.age;
+  let maritalStatus: MaritalStatus = 'solteiro';
+  if (age >= 29) {
+    const r = rng();
+    maritalStatus = r < 0.62 ? 'casado' : r < 0.8 ? 'relacionamento' : r < 0.9 ? 'separado' : 'solteiro';
+  } else if (age >= 24) {
+    const r = rng();
+    maritalStatus = r < 0.34 ? 'casado' : r < 0.72 ? 'relacionamento' : 'solteiro';
+  } else if (age >= 19) {
+    maritalStatus = rng() < 0.42 ? 'relacionamento' : 'solteiro';
+  } else {
+    maritalStatus = rng() < 0.18 ? 'relacionamento' : 'solteiro';
+  }
+
+  const hasChildren =
+    age >= 26
+      ? maritalStatus === 'casado'
+        ? rng() < 0.65
+        : rng() < 0.25
+      : age >= 22
+        ? rng() < 0.14
+        : false;
+  const childrenCount = hasChildren ? (age >= 29 && rng() < 0.45 ? 2 : 1) : 0;
+
+  const sameCountry = !club || player.nationality === club.country;
+  const sociability = getPersonalityTraits(player).sociability;
+  const baseAdaptation = player.isHomegrown
+    ? 92
+    : sameCountry
+      ? 72 + Math.round(rng() * 20)
+      : 52 + Math.round(rng() * 24 + (sociability - 55) * 0.2);
+
+  return {
+    maritalStatus,
+    hasChildren,
+    childrenCount,
+    cityAdaptation: clamp(baseAdaptation, 38, 98),
+    familyStability: clamp(66 + Math.round(rng() * 26), 45, 96),
+    activeEffect: null,
+  };
+}
+
+export function ensurePlayerBehaviorProfile(
+  player: Player,
+  club: Club | undefined,
+  season: number,
+  round: number,
+  existingTrust: number | undefined,
+  isStarter: boolean,
+  dressingRoom?: DressingRoomState,
+): Player {
+  const hydrated = ensurePlayerIdentity(player);
+  if (hydrated.behavior) {
+    const updatedSituation = derivePlayerSituationTag(
+      hydrated,
+      hydrated.behavior.coachRelation,
+      hydrated.behavior.personalLife,
+      isStarter,
+      dressingRoom?.relations || [],
+    );
+    const standing = deriveSquadStandingLabel(hydrated, isStarter, dressingRoom);
+    if (
+      hydrated.behavior.currentSituationTag === updatedSituation &&
+      hydrated.behavior.squadStandingLabel === standing
+    ) {
+      return hydrated;
+    }
+    return {
+      ...hydrated,
+      behavior: {
+        ...hydrated.behavior,
+        currentSituationTag: updatedSituation,
+        squadStandingLabel: standing,
+      },
+    };
+  }
+
+  const rng = createSeededRng(`beh_init_${hydrated.id}_${season}`);
+  const traits = getPersonalityTraits(hydrated);
+  const trustBase = clamp(
+    existingTrust ?? Math.round(62 + (traits.loyalty - 55) * 0.22 + (rng() - 0.5) * 14),
+    35,
+    90,
+  );
+  const respectBase = clamp(Math.round(64 + (traits.professionalism - 55) * 0.24 + (rng() - 0.5) * 12), 40, 92);
+  const projectBase = clamp(
+    Math.round(60 + (traits.loyalty - 55) * 0.25 + (hydrated.isHomegrown ? 10 : 0) + (rng() - 0.5) * 14),
+    35,
+    92,
+  );
+  const oppBase = clamp(
+    Math.round((isStarter ? 76 : hydrated.squadLevel === 'youth' ? 66 : 56) - (isStarter ? 0 : (traits.ambition - 60) * 0.25)),
+    32,
+    92,
+  );
+  const fairnessBase = clamp(Math.round(66 + (rng() - 0.5) * 14), 42, 88);
+
+  const partialRel = {
+    trust: trustBase,
+    respect: respectBase,
+    projectIdentification: projectBase,
+    opportunitySatisfaction: oppBase,
+    fairnessPerception: fairnessBase,
+    consecutiveBenchRounds: 0,
+    subbedEarlyFriction: 0,
+    lastUpdatedSeason: season,
+    lastUpdatedRound: round,
+  };
+  const { status, statusLabel } = deriveCoachRelationStatus(partialRel);
+  const coachRelation: CoachRelationshipState = {
+    ...partialRel,
+    status,
+    statusLabel,
+  };
+  const personalLife = buildInitialPersonalLife(hydrated, club, rng);
+
+  const initialMemories: PlayerMemoryEntry[] = [];
+  if (hydrated.isHomegrown) {
+    initialMemories.push({
+      id: `mem_homegrown_${hydrated.id}`,
+      season,
+      round,
+      kind: 'relacao',
+      summary: `Formado nas categorias de base do ${club?.shortName || 'clube'}, mantém vínculo afetivo forte com o ambiente.`,
+      sentiment: 'positivo',
+      impactWeight: 6,
+    });
+  }
+
+  const behavior: PlayerBehavioralProfile = {
+    coachRelation,
+    personalLife,
+    memories: initialMemories,
+    activePromises: [],
+    currentSituationTag: derivePlayerSituationTag(
+      hydrated,
+      coachRelation,
+      personalLife,
+      isStarter,
+      dressingRoom?.relations || [],
+    ),
+    squadStandingLabel: deriveSquadStandingLabel(hydrated, isStarter, dressingRoom),
+  };
+
+  return {
+    ...hydrated,
+    behavior,
+  };
+}
+
+export function recordPlayerMemory(
+  player: Player,
+  entry: Omit<PlayerMemoryEntry, 'id'> & { id?: string },
+): Player {
+  if (!player.behavior) return player;
+  const id =
+    entry.id ||
+    `mem_${player.id}_${entry.season}_${entry.round}_${entry.kind}_${player.behavior.memories.length}`;
+  if (player.behavior.memories.some((m) => m.id === id)) return player;
+
+  const nextMemories = [{ ...entry, id }, ...player.behavior.memories];
+  // Keep compact bounded memory: prioritize recent + highest impact memories
+  if (nextMemories.length > MAX_MEMORIES_PER_PLAYER) {
+    nextMemories.sort((a, b) => {
+      const scoreA = a.season * 40 + a.round + a.impactWeight * 3;
+      const scoreB = b.season * 40 + b.round + b.impactWeight * 3;
+      return scoreB - scoreA;
+    });
+  }
+
+  return {
+    ...player,
+    behavior: {
+      ...player.behavior,
+      memories: nextMemories.slice(0, MAX_MEMORIES_PER_PLAYER),
+    },
+  };
+}
+
+export function computeDressingRoomAtmosphere(
+  clubPlayers: Player[],
+  relations: PlayerPeerRelation[],
+  leaderIds: string[],
+): { atmosphere: number; cohesionLabel: string; recentSummary: string } {
+  if (clubPlayers.length === 0) {
+    return {
+      atmosphere: 68,
+      cohesionLabel: 'Ambiente em formação',
+      recentSummary: 'Grupo em estruturação para a temporada.',
+    };
+  }
+
+  const avgMorale = clubPlayers.reduce((sum, p) => sum + p.morale, 0) / clubPlayers.length;
+  const avgCoachTrust =
+    clubPlayers.reduce((sum, p) => sum + (p.behavior?.coachRelation.trust ?? 65), 0) /
+    clubPlayers.length;
+
+  let relationBalance = 0;
+  let positiveCount = 0;
+  let conflictCount = 0;
+  let rivalryCount = 0;
+  for (const r of relations) {
+    if (r.type === 'amizade' || r.type === 'mentoria' || r.type === 'respeito') {
+      relationBalance += 2.2;
+      positiveCount++;
+    } else if (r.type === 'conflito') {
+      relationBalance -= 6.5;
+      conflictCount++;
+    } else if (r.type === 'rivalidade') {
+      relationBalance -= 2.4;
+      rivalryCount++;
+    } else if (r.type === 'disputa_posicao') {
+      relationBalance -= 0.4;
+    }
+  }
+
+  const leaders = clubPlayers.filter((p) => leaderIds.includes(p.id));
+  const leaderBonus =
+    leaders.length > 0
+      ? leaders.reduce((sum, l) => sum + ((l.behavior?.coachRelation.trust ?? 65) - 55) * 0.12, 0)
+      : 0;
+
+  const atmosphere = Math.round(
+    clamp(avgMorale * 0.52 + avgCoachTrust * 0.38 + 8 + clamp(relationBalance, -16, 12) + clamp(leaderBonus, -6, 6), 18, 96),
+  );
+
+  let cohesionLabel = 'Ambiente equilibrado';
+  let recentSummary = 'Convivência profissional no CT, com disputas naturais por espaço.';
+
+  if (conflictCount >= 2 || atmosphere < 45) {
+    cohesionLabel = 'Vestiário tenso';
+    recentSummary = 'Atritos internos e descontentamento exigem mediação próxima do comando.';
+  } else if (conflictCount === 1 && atmosphere < 62) {
+    cohesionLabel = 'Clima alerta';
+    recentSummary = 'Um foco de atrito pede atenção para não contaminar o restante do elenco.';
+  } else if (atmosphere >= 80 && positiveCount >= 3) {
+    cohesionLabel = 'Grupo fechado e unido';
+    recentSummary = 'Lideranças positivas e boa integração fortalecem a confiança coletiva.';
+  } else if (atmosphere >= 68) {
+    cohesionLabel = 'Bom ambiente interno';
+    recentSummary =
+      rivalryCount > 0
+        ? 'Clima saudável no CT, com competitividade acirrada em alguns setores.'
+        : 'Elenco unido e receptivo ao trabalho semanal no CT.';
+  }
+
+  return { atmosphere, cohesionLabel, recentSummary };
+}
+
+function buildInitialDressingRoom(
+  club: Club,
+  seniorPlayers: Player[],
+  youthPlayers: Player[],
+  season: number,
+  round: number,
+): DressingRoomState {
+  const rng = createSeededRng(`dr_init_${club.id}_${season}`);
+  const sortedByLeadership = [...seniorPlayers].sort((a, b) => {
+    const scoreA =
+      getPersonalityTraits(a).leadership * 0.55 +
+      getPersonalityTraits(a).professionalism * 0.2 +
+      (a.age >= 26 ? 12 : 0) +
+      (a.isHomegrown ? 6 : 0);
+    const scoreB =
+      getPersonalityTraits(b).leadership * 0.55 +
+      getPersonalityTraits(b).professionalism * 0.2 +
+      (b.age >= 26 ? 12 : 0) +
+      (b.isHomegrown ? 6 : 0);
+    return scoreB - scoreA;
+  });
+
+  const captainId = sortedByLeadership[0]?.id;
+  const leaderIds = sortedByLeadership.slice(0, Math.min(3, sortedByLeadership.length)).map((p) => p.id);
+
+  const relations: PlayerPeerRelation[] = [];
+  const usedPairs = new Set<string>();
+  const addRelation = (
+    pA: Player,
+    pB: Player,
+    type: PeerRelationType,
+    strength: number,
+    note: string,
+  ) => {
+    if (pA.id === pB.id) return;
+    const key = [pA.id, pB.id].sort().join('__');
+    if (usedPairs.has(key)) return;
+    usedPairs.add(key);
+    relations.push({
+      id: `rel_${club.id}_${key}`,
+      clubId: club.id,
+      playerAId: pA.id,
+      playerBId: pB.id,
+      type,
+      strength: clamp(Math.round(strength), -100, 100),
+      startedSeason: season,
+      startedRound: round,
+      lastUpdatedRound: round,
+      note,
+    });
+  };
+
+  // 1. Mentorship: Captain/leader mentoring a young senior or top youth academy prospect
+  const mentor = sortedByLeadership[0];
+  const youngTargets = [
+    ...seniorPlayers.filter((p) => p.id !== mentor?.id && p.age <= 21),
+    ...youthPlayers.filter((p) => p.age >= 16).sort((a, b) => b.potential - a.potential),
+  ];
+  if (mentor && youngTargets.length > 0) {
+    const mentee = youngTargets[0];
+    addRelation(
+      mentor,
+      mentee,
+      'mentoria',
+      68 + rng() * 14,
+      `${mentor.name} apadrinha a evolução e adaptação de ${mentee.name} no clube.`,
+    );
+  }
+
+  // 2. Friendships (sociable / same-region / similar-age pairs)
+  const sociablePool = [...seniorPlayers].sort(
+    (a, b) => getPersonalityTraits(b).sociability - getPersonalityTraits(a).sociability,
+  );
+  let friendshipsAdded = 0;
+  for (let i = 0; i < sociablePool.length && friendshipsAdded < 3; i++) {
+    const a = sociablePool[i];
+    const partner = sociablePool.find(
+      (b) =>
+        b.id !== a.id &&
+        Math.abs(a.age - b.age) <= 5 &&
+        !usedPairs.has([a.id, b.id].sort().join('__')) &&
+        (a.nationality === b.nationality || getPersonalityTraits(b).sociability >= 58),
+    );
+    if (partner) {
+      addRelation(
+        a,
+        partner,
+        'amizade',
+        62 + rng() * 20,
+        'Boa sintonia dentro e fora do CT; costumam trabalhar juntos nos treinos.',
+      );
+      friendshipsAdded++;
+    }
+  }
+
+  // 3. Professional respect between senior leaders/key starters
+  if (sortedByLeadership.length >= 2) {
+    addRelation(
+      sortedByLeadership[0],
+      sortedByLeadership[1],
+      'respeito',
+      58 + rng() * 18,
+      'Respeito mútuo na condução do vestiário e na cobrança diária.',
+    );
+  }
+
+  // 4. Healthy positional competition (same position, competitive players)
+  const byPos = new Map<string, Player[]>();
+  for (const p of seniorPlayers) {
+    const arr = byPos.get(p.position) || [];
+    arr.push(p);
+    byPos.set(p.position, arr);
+  }
+  let posDisputes = 0;
+  for (const [, list] of byPos.entries()) {
+    if (list.length >= 2 && posDisputes < 2) {
+      const sorted = [...list].sort((a, b) => b.overall - a.overall);
+      const a = sorted[0];
+      const b = sorted[1];
+      if (Math.abs(a.overall - b.overall) <= 8) {
+        const compSum = getPersonalityTraits(a).competitiveness + getPersonalityTraits(b).competitiveness;
+        const type: PeerRelationType = compSum >= 152 && rng() < 0.45 ? 'rivalidade' : 'disputa_posicao';
+        addRelation(
+          a,
+          b,
+          type,
+          type === 'rivalidade' ? -24 - rng() * 16 : -6 - rng() * 10,
+          type === 'rivalidade'
+            ? `Disputa intensa pela vaga de ${a.position} gerou clima competitivo entre os dois.`
+            : `Briga direta e profissional pela titularidade na posição de ${a.position}.`,
+        );
+        posDisputes++;
+      }
+    }
+  }
+
+  // Build affinity groups (2–3 natural groups)
+  const affinityGroups: DressingRoomAffinityGroup[] = [];
+  const veteranLeaders = seniorPlayers.filter((p) => p.age >= 27).slice(0, 5);
+  if (veteranLeaders.length >= 3) {
+    affinityGroups.push({
+      id: `grp_vet_${club.id}`,
+      name: 'Núcleo Experiente',
+      description: 'Jogadores mais rodados que ajudam a ditar o ritmo dos treinos.',
+      memberIds: veteranLeaders.map((p) => p.id),
+    });
+  }
+  const homegrownAndYouth = seniorPlayers.filter((p) => p.isHomegrown || p.age <= 22).slice(0, 5);
+  if (homegrownAndYouth.length >= 2) {
+    affinityGroups.push({
+      id: `grp_base_${club.id}`,
+      name: 'Crias & Jovens',
+      description: 'Atletas jovens e formados no clube que compartilham a rotina de adaptação.',
+      memberIds: homegrownAndYouth.map((p) => p.id),
+    });
+  }
+  const foreignPlayers = seniorPlayers.filter((p) => p.nationality !== club.country);
+  if (foreignPlayers.length >= 2) {
+    affinityGroups.push({
+      id: `grp_intl_${club.id}`,
+      name: 'Grupo Internacional',
+      description: 'Estrangeiros do elenco que se apoiam na adaptação ao país e ao idioma.',
+      memberIds: foreignPlayers.slice(0, 5).map((p) => p.id),
+    });
+  }
+
+  const { atmosphere, cohesionLabel, recentSummary } = computeDressingRoomAtmosphere(
+    seniorPlayers,
+    relations,
+    leaderIds,
+  );
+
+  return {
+    clubId: club.id,
+    atmosphere,
+    cohesionLabel,
+    captainId,
+    leaderIds,
+    affinityGroups,
+    relations,
+    recentSummary,
+  };
+}
+
+/**
+ * Idempotent initializer & legacy-save migration for the behavioral system.
+ */
+export function migrateBehavioralSystemState(state: GameState): GameState {
+  const userClub = state.clubs[state.userClubId];
+  if (!userClub) return state;
+
+  const starterSet = new Set(userClub.tactics?.starterIds || []);
+  const existingSystem = state.behaviorSystem;
+  const nextPlayers: Record<string, Player> = { ...state.players };
+
+  // Hydrate user club senior + youth players first (and any player lacking extended axes)
+  const userSeniorPlayers: Player[] = [];
+  const userYouthPlayers: Player[] = [];
+
+  for (const [id, p] of Object.entries(nextPlayers)) {
+    if (p.clubId === state.userClubId && isPlayerActive(p)) {
+      const hydrated = ensurePlayerBehaviorProfile(
+        p,
+        userClub,
+        state.season,
+        state.currentRound,
+        state.playerTrust?.[id],
+        starterSet.has(id),
+        existingSystem?.dressingRooms?.[state.userClubId],
+      );
+      nextPlayers[id] = hydrated;
+      if (isYouthAcademyPlayer(hydrated)) {
+        userYouthPlayers.push(hydrated);
+      } else if (isSeniorSquadPlayer(hydrated)) {
+        userSeniorPlayers.push(hydrated);
+      }
+    } else if (
+      p.personality &&
+      (p.personality.leadership == null ||
+        p.personality.vanity == null ||
+        p.personality.resilience == null ||
+        p.personality.sociability == null ||
+        p.personality.discipline == null ||
+        p.personality.competitiveness == null)
+    ) {
+      nextPlayers[id] = ensurePlayerIdentity(p);
+    }
+  }
+
+  let userDressingRoom = existingSystem?.dressingRooms?.[state.userClubId];
+  if (!userDressingRoom) {
+    userDressingRoom = buildInitialDressingRoom(
+      userClub,
+      userSeniorPlayers,
+      userYouthPlayers,
+      state.season,
+      state.currentRound,
+    );
+  } else {
+    // Clean any relations pointing to departed/retired players
+    const validIds = new Set([
+      ...userSeniorPlayers.map((p) => p.id),
+      ...userYouthPlayers.map((p) => p.id),
+    ]);
+    const cleanedRelations = userDressingRoom.relations.filter(
+      (r) => validIds.has(r.playerAId) && validIds.has(r.playerBId),
+    );
+    const validLeaders = userDressingRoom.leaderIds.filter((id) => validIds.has(id));
+    const captainId =
+      userDressingRoom.captainId && validIds.has(userDressingRoom.captainId)
+        ? userDressingRoom.captainId
+        : validLeaders[0] || userSeniorPlayers[0]?.id;
+    const { atmosphere, cohesionLabel, recentSummary } = computeDressingRoomAtmosphere(
+      userSeniorPlayers,
+      cleanedRelations,
+      validLeaders,
+    );
+    userDressingRoom = {
+      ...userDressingRoom,
+      captainId,
+      leaderIds: validLeaders.length > 0 ? validLeaders : captainId ? [captainId] : [],
+      relations: cleanedRelations,
+      atmosphere,
+      cohesionLabel,
+      recentSummary,
+    };
+  }
+
+  // Re-sync standing & situation tags with finalized dressing room
+  for (const p of [...userSeniorPlayers, ...userYouthPlayers]) {
+    const cur = nextPlayers[p.id];
+    if (cur?.behavior) {
+      nextPlayers[p.id] = {
+        ...cur,
+        behavior: {
+          ...cur.behavior,
+          currentSituationTag: derivePlayerSituationTag(
+            cur,
+            cur.behavior.coachRelation,
+            cur.behavior.personalLife,
+            starterSet.has(cur.id),
+            userDressingRoom.relations,
+          ),
+          squadStandingLabel: deriveSquadStandingLabel(cur, starterSet.has(cur.id), userDressingRoom),
+        },
+      };
+    }
+  }
+
+  const nextBehaviorSystem: ClubBehavioralSystemState = {
+    version: BEHAVIOR_SYSTEM_VERSION,
+    dressingRooms: {
+      ...(existingSystem?.dressingRooms || {}),
+      [state.userClubId]: userDressingRoom,
+    },
+    pendingSituations: Array.isArray(existingSystem?.pendingSituations)
+      ? existingSystem!.pendingSituations
+      : [],
+    agentOutreaches: Array.isArray(existingSystem?.agentOutreaches)
+      ? existingSystem!.agentOutreaches
+      : [],
+    activeDialogues: existingSystem?.activeDialogues || {},
+    recentDialogueSummaries: Array.isArray(existingSystem?.recentDialogueSummaries)
+      ? existingSystem!.recentDialogueSummaries
+      : [],
+    lastPersonalEventRound: existingSystem?.lastPersonalEventRound ?? 0,
+    lastAgentOutreachRound: existingSystem?.lastAgentOutreachRound ?? 0,
+    processedEventIds: Array.isArray(existingSystem?.processedEventIds)
+      ? existingSystem!.processedEventIds.slice(-80)
+      : [],
+  };
+
+  return {
+    ...state,
+    players: nextPlayers,
+    behaviorSystem: nextBehaviorSystem,
+  };
+}
+
+export function initializeBehavioralSystem(state: GameState): GameState {
+  return migrateBehavioralSystemState(state);
+}
+
+/**
+ * Integrates a newly signed, loaned-in, or promoted player cleanly into the behavioral layer.
+ */
+export function onPlayerJoinedUserClub(
+  state: GameState,
+  playerId: string,
+  origin: 'transfer' | 'loan' | 'youth_promotion',
+): GameState {
+  const migrated = migrateBehavioralSystemState(state);
+  const player = migrated.players[playerId];
+  const userClub = migrated.clubs[migrated.userClubId];
+  if (!player || !userClub) return migrated;
+
+  const dr = migrated.behaviorSystem!.dressingRooms[userClub.id];
+  const isStarter = userClub.tactics.starterIds.includes(playerId);
+  let updated = ensurePlayerBehaviorProfile(
+    player,
+    userClub,
+    migrated.season,
+    migrated.currentRound,
+    migrated.playerTrust?.[playerId],
+    isStarter,
+    dr,
+  );
+
+  if (updated.behavior) {
+    const isForeign = updated.nationality !== userClub.country;
+    const adaptation =
+      origin === 'youth_promotion'
+        ? Math.max(85, updated.behavior.personalLife.cityAdaptation)
+        : isForeign
+          ? 48
+          : 66;
+    updated = {
+      ...updated,
+      behavior: {
+        ...updated.behavior,
+        personalLife: {
+          ...updated.behavior.personalLife,
+          cityAdaptation: adaptation,
+        },
+      },
+    };
+    updated = recordPlayerMemory(updated, {
+      id: `mem_join_${origin}_${migrated.season}_${migrated.currentRound}_${playerId}`,
+      season: migrated.season,
+      round: migrated.currentRound,
+      kind: 'decisao',
+      summary:
+        origin === 'youth_promotion'
+          ? `Promovido ao elenco profissional do ${userClub.shortName} com apoio da comissão.`
+          : origin === 'loan'
+            ? `Chegou por empréstimo ao ${userClub.shortName} buscando minutos e sequência.`
+            : `Contratado pelo ${userClub.shortName} e iniciou processo de adaptação ao elenco.`,
+      sentiment: 'positivo',
+      impactWeight: 7,
+    });
+  }
+
+  // Pair with captain/leader for mentorship if young or foreign newcomer
+  const nextRelations = [...(dr?.relations || [])];
+  if (
+    dr?.captainId &&
+    dr.captainId !== playerId &&
+    (origin === 'youth_promotion' || updated.age <= 21 || updated.nationality !== userClub.country)
+  ) {
+    const key = [dr.captainId, playerId].sort().join('__');
+    if (!nextRelations.some((r) => [r.playerAId, r.playerBId].sort().join('__') === key)) {
+      const cap = migrated.players[dr.captainId];
+      if (cap) {
+        nextRelations.push({
+          id: `rel_${userClub.id}_${key}`,
+          clubId: userClub.id,
+          playerAId: dr.captainId,
+          playerBId: playerId,
+          type: origin === 'youth_promotion' ? 'mentoria' : 'respeito',
+          strength: 56,
+          startedSeason: migrated.season,
+          startedRound: migrated.currentRound,
+          lastUpdatedRound: migrated.currentRound,
+          note:
+            origin === 'youth_promotion'
+              ? `${cap.name} assumiu papel de referência na transição de ${updated.name} ao profissional.`
+              : `${cap.name} ajudou ${updated.name} nos primeiros passos dentro do vestiário.`,
+        });
+      }
+    }
+  }
+
+  const nextPlayers = { ...migrated.players, [playerId]: updated };
+  const seniorSquad = Object.values(nextPlayers).filter(
+    (p) => p.clubId === userClub.id && isSeniorSquadPlayer(p),
+  );
+  const { atmosphere, cohesionLabel, recentSummary } = computeDressingRoomAtmosphere(
+    seniorSquad,
+    nextRelations,
+    dr?.leaderIds || [],
+  );
+
+  return {
+    ...migrated,
+    players: nextPlayers,
+    behaviorSystem: {
+      ...migrated.behaviorSystem!,
+      dressingRooms: {
+        ...migrated.behaviorSystem!.dressingRooms,
+        [userClub.id]: {
+          ...dr,
+          relations: nextRelations,
+          atmosphere,
+          cohesionLabel,
+          recentSummary,
+        },
+      },
+    },
+  };
+}
+
+export interface MatchBehavioralModifiers {
+  teamCohesionMod: number; // -0.03 to +0.03
+  leadershipAuraMod: number; // 0 to +0.025
+  playerModifiers: Record<
+    string,
+    {
+      focusMod: number; // -0.045 to +0.03
+      resilienceMod: number; // -0.02 to +0.03
+      disciplineCardFactor: number; // 0.78 to 1.28
+      tacticalAdaptMod: number; // -0.02 to +0.02
+      subFrictionSensitive: boolean;
+    }
+  >;
+}
+
+/**
+ * Computes gradual, coherent behavioral modifiers for match simulation.
+ * Strictly bounded so technical and physical attributes always remain primary.
+ */
+export function computeMatchBehavioralModifiers(
+  state: GameState,
+  clubId: string,
+): MatchBehavioralModifiers {
+  const club = state.clubs[clubId];
+  const dr = state.behaviorSystem?.dressingRooms?.[clubId];
+  const atmosphere = dr?.atmosphere ?? 68;
+  const teamCohesionMod = clamp(((atmosphere - 65) / 35) * 0.028, -0.028, 0.028);
+
+  const starters = (club?.tactics.starterIds || [])
+    .map((id) => state.players[id])
+    .filter((p): p is Player => Boolean(p));
+
+  const hasCaptainOnPitch = Boolean(dr?.captainId && starters.some((p) => p.id === dr.captainId));
+  const highLeadersCount = starters.filter((p) => getPersonalityTraits(p).leadership >= 76).length;
+  const leadershipAuraMod = clamp(
+    (hasCaptainOnPitch ? 0.012 : 0) + Math.min(2, highLeadersCount) * 0.006,
+    0,
+    0.024,
+  );
+
+  const playerModifiers: MatchBehavioralModifiers['playerModifiers'] = {};
+  const clubPlayers = Object.values(state.players).filter(
+    (p) => p.clubId === clubId && isSeniorSquadPlayer(p),
+  );
+
+  for (const p of clubPlayers) {
+    const traits = getPersonalityTraits(p);
+    const beh = p.behavior;
+    const lifeFocus = beh?.personalLife.activeEffect?.focusModifier ?? 0;
+    const adaptPenalty =
+      beh && beh.personalLife.cityAdaptation < 55
+        ? -((55 - beh.personalLife.cityAdaptation) / 55) * 0.018
+        : 0;
+    const coachFactor = beh ? ((beh.coachRelation.trust - 60) / 40) * 0.016 : 0;
+    const profStability = ((traits.professionalism - 60) / 40) * 0.012;
+
+    const focusMod = clamp(lifeFocus + adaptPenalty + coachFactor + profStability, -0.045, 0.03);
+    const resilienceMod = clamp(((traits.resilience - 58) / 42) * 0.024, -0.02, 0.025);
+    const disciplineCardFactor = clamp(
+      1 + ((60 - traits.discipline) * 0.0045 + (55 - traits.temperament) * 0.0035),
+      0.78,
+      1.28,
+    );
+    const tacticalAdaptMod = clamp(
+      ((traits.discipline - 60) / 40) * 0.015 +
+        (beh ? ((beh.coachRelation.projectIdentification - 60) / 40) * 0.01 : 0),
+      -0.02,
+      0.02,
+    );
+    const subFrictionSensitive =
+      (traits.temperament <= 46 || traits.vanity >= 72) && traits.professionalism < 78;
+
+    playerModifiers[p.id] = {
+      focusMod,
+      resilienceMod,
+      disciplineCardFactor,
+      tacticalAdaptMod,
+      subFrictionSensitive,
+    };
+  }
+
+  return {
+    teamCohesionMod,
+    leadershipAuraMod,
+    playerModifiers,
+  };
+}
+
+/**
+ * Behavioral modifiers for contract renewals & negotiation engine (loyalty, trust, broken promises).
+ */
+export function getBehavioralRenewalModifiers(
+  state: GameState,
+  playerId: string,
+): {
+  wageToleranceMultiplier: number; // < 1.0 means willing to accept lower raise/wage (loyal)
+  refusingRenewal: boolean;
+  refusalReason?: string;
+} {
+  const player = state.players[playerId];
+  if (!player) return { wageToleranceMultiplier: 1.0, refusingRenewal: false };
+
+  const traits = getPersonalityTraits(player);
+  const beh = player.behavior;
+  let mult = 1.0;
+
+  if (traits.loyalty >= 76 && (beh?.coachRelation.trust ?? 65) >= 65) {
+    mult -= 0.09; // Loyal player accepts a more modest wage to stay
+  } else if (traits.loyalty >= 68 && player.isHomegrown) {
+    mult -= 0.05;
+  }
+  if (traits.ambition >= 80 || traits.vanity >= 78) {
+    mult += 0.07;
+  }
+  if (beh?.coachRelation.status === 'aliado') {
+    mult -= 0.04;
+  } else if (beh?.coachRelation.status === 'frustrado' || beh?.coachRelation.status === 'rompido') {
+    mult += 0.12;
+  }
+
+  const brokenMemories = (beh?.memories || []).filter((m) => m.kind === 'promessa_quebrada').length;
+  const brokenPromises = (beh?.activePromises || []).filter((pr) => pr.status === 'quebrada').length;
+
+  if (
+    beh &&
+    (beh.coachRelation.status === 'rompido' || (brokenPromises > 0 && beh.coachRelation.trust < 40))
+  ) {
+    return {
+      wageToleranceMultiplier: clamp(mult, 0.85, 1.25),
+      refusingRenewal: true,
+      refusalReason: `${player.name} não confia no projeto atual após promessas descumpridas e pediu para reavaliar sua permanência antes de discutir renovação.`,
+    };
+  }
+  if (brokenMemories > 0) {
+    mult += 0.05 * Math.min(2, brokenMemories);
+  }
+
+  return {
+    wageToleranceMultiplier: clamp(mult, 0.84, 1.25),
+    refusingRenewal: false,
+  };
+}
+
+interface PersonalEventSpec {
+  kind: PersonalLifeEventKind;
+  label: string;
+  sentiment: 'positivo' | 'neutro' | 'negativo';
+  focusModifier: number;
+  moraleModifier: number;
+  durationRounds: number;
+  summary: (player: Player, club: Club) => string;
+  newsHeadline?: (player: Player, club: Club) => string;
+  newsSummary?: (player: Player, club: Club) => string;
+  situationPrompt?: boolean;
+}
+
+const PERSONAL_EVENT_SPECS: Record<PersonalLifeEventKind, PersonalEventSpec> = {
+  casamento: {
+    kind: 'casamento',
+    label: 'Casamento recente',
+    sentiment: 'positivo',
+    focusModifier: 0.015,
+    moraleModifier: 3,
+    durationRounds: 4,
+    summary: (p) => `${p.name} celebrou seu casamento recentemente e vive fase leve fora de campo.`,
+    newsHeadline: (p, c) => `Clima leve no CT: ${p.name}, do ${c.shortName}, celebra casamento`,
+    newsSummary: (p, c) =>
+      `Colegas de elenco e comissão parabenizaram ${p.name} pela cerimônia realizada na folga da semana no ${c.name}.`,
+  },
+  nascimento_filho: {
+    kind: 'nascimento_filho',
+    label: 'Nascimento de filho',
+    sentiment: 'positivo',
+    focusModifier: -0.008, // joy + slight sleep/routine adjustment
+    moraleModifier: 4,
+    durationRounds: 4,
+    summary: (p) =>
+      `${p.name} celebrou o nascimento de um filho; está radiante, mas ainda ajustando a rotina de sono e família.`,
+    newsHeadline: (p, c) => `Família cresce: ${p.name} comemora nascimento de filho e recebe carinho do ${c.shortName}`,
+    newsSummary: (p) =>
+      `O atleta recebeu felicitações do vestiário e vive semanas especiais conciliando paternidade e treinamentos.`,
+  },
+  separacao: {
+    kind: 'separacao',
+    label: 'Separação pessoal',
+    sentiment: 'negativo',
+    focusModifier: -0.026,
+    moraleModifier: -3,
+    durationRounds: 4,
+    summary: (p) => `${p.name} atravessa uma separação recente e tenta manter o equilíbrio emocional na rotina do clube.`,
+    situationPrompt: true,
+  },
+  mudanca_residencia: {
+    kind: 'mudanca_residencia',
+    label: 'Mudança de residência',
+    sentiment: 'neutro',
+    focusModifier: -0.006,
+    moraleModifier: 1,
+    durationRounds: 2,
+    summary: (p) => `${p.name} concluiu mudança de residência para ficar mais próximo do CT e da família.`,
+  },
+  problema_familiar: {
+    kind: 'problema_familiar',
+    label: 'Questão familiar',
+    sentiment: 'negativo',
+    focusModifier: -0.03,
+    moraleModifier: -3,
+    durationRounds: 3,
+    summary: (p) => `${p.name} acompanha uma questão delicada de saúde na família, o que reduz momentaneamente sua concentração.`,
+    situationPrompt: true,
+  },
+  conquista_pessoal: {
+    kind: 'conquista_pessoal',
+    label: 'Conquista pessoal',
+    sentiment: 'positivo',
+    focusModifier: 0.018,
+    moraleModifier: 3,
+    durationRounds: 3,
+    summary: (p) =>
+      p.age <= 20
+        ? `${p.name} concluiu uma etapa importante nos estudos e projetos pessoais, demonstrando maturidade.`
+        : `${p.name} inaugurou um projeto social na sua comunidade e chegou motivado ao CT.`,
+    newsHeadline: (p, c) => `Fora das quatro linhas: ${p.name} destaca-se por iniciativa pessoal no ${c.shortName}`,
+    newsSummary: (p) =>
+      `O bom momento pessoal de ${p.name} tem refletido positivamente no ambiente de treinos do clube.`,
+  },
+  dificuldade_financeira: {
+    kind: 'dificuldade_financeira',
+    label: 'Preocupação financeira',
+    sentiment: 'negativo',
+    focusModifier: -0.022,
+    moraleModifier: -2,
+    durationRounds: 3,
+    summary: (p) => `${p.name} enfrenta pendências financeiras fora de campo e tem buscado reorganizar sua vida pessoal.`,
+    situationPrompt: true,
+  },
+  falecimento_familiar: {
+    kind: 'falecimento_familiar',
+    label: 'Luto familiar',
+    sentiment: 'negativo',
+    focusModifier: -0.038,
+    moraleModifier: -4,
+    durationRounds: 3,
+    summary: (p) => `${p.name} enfrenta a perda de um familiar próximo; o clube tem oferecido acolhimento neste momento sensível.`,
+    newsHeadline: (p, c) => `Solidariedade no ${c.shortName}: elenco abraça ${p.name} após perda familiar`,
+    newsSummary: (p) =>
+      `Companheiros e diretoria manifestaram apoio discreto e respeitoso a ${p.name} durante a semana.`,
+    situationPrompt: true,
+  },
+  troca_empresario: {
+    kind: 'troca_empresario',
+    label: 'Novo empresário',
+    sentiment: 'neutro',
+    focusModifier: -0.005,
+    moraleModifier: 0,
+    durationRounds: 2,
+    summary: (p) => `${p.name} passou a ser representado por um novo escritório de agenciamento de carreira.`,
+    newsHeadline: (p, c) => `Bastidores do mercado: ${p.name}, do ${c.shortName}, muda de empresário`,
+    newsSummary: (p) =>
+      `A troca de representação de ${p.name} movimentou os bastidores e pode influenciar conversas futuras sobre carreira.`,
+  },
+  adaptacao_cidade: {
+    kind: 'adaptacao_cidade',
+    label: 'Adaptação à cidade',
+    sentiment: 'neutro',
+    focusModifier: -0.014,
+    moraleModifier: -1,
+    durationRounds: 3,
+    summary: (p, c) =>
+      `${p.name} ainda ajusta rotina, idioma e convívio fora do CT na adaptação à cidade do ${c.shortName}.`,
+    situationPrompt: true,
+  },
+};
+
+function pickEligiblePersonalEvent(
+  player: Player,
+  club: Club,
+  rng: () => number,
+): PersonalLifeEventKind | null {
+  const life = player.behavior?.personalLife;
+  if (!life) return null;
+
+  const candidates: Array<{ kind: PersonalLifeEventKind; weight: number }> = [];
+
+  if (life.cityAdaptation < 64 && !player.isHomegrown) {
+    candidates.push({ kind: 'adaptacao_cidade', weight: 22 });
+  }
+  if (player.age >= 21 && (life.maritalStatus === 'relacionamento' || (life.maritalStatus === 'solteiro' && player.age >= 24))) {
+    candidates.push({ kind: 'casamento', weight: 15 });
+  }
+  if (player.age >= 22 && player.age <= 35 && (life.maritalStatus === 'casado' || life.maritalStatus === 'relacionamento')) {
+    candidates.push({ kind: 'nascimento_filho', weight: 16 });
+  }
+  if (player.age >= 22 && (life.maritalStatus === 'casado' || life.maritalStatus === 'relacionamento')) {
+    candidates.push({ kind: 'separacao', weight: 8 });
+  }
+  if (player.age >= 18) {
+    candidates.push({ kind: 'mudanca_residencia', weight: 12 });
+    candidates.push({ kind: 'conquista_pessoal', weight: 18 });
+    candidates.push({ kind: 'problema_familiar', weight: 11 });
+  } else {
+    // Youth under 18: respectful, age-appropriate milestones
+    candidates.push({ kind: 'conquista_pessoal', weight: 25 });
+    candidates.push({ kind: 'adaptacao_cidade', weight: 16 });
+    candidates.push({ kind: 'problema_familiar', weight: 10 });
+  }
+  if (player.age >= 20 && player.squadLevel !== 'youth' && player.wage < 260_000) {
+    candidates.push({ kind: 'dificuldade_financeira', weight: 8 });
+  }
+  if (player.age >= 19) {
+    candidates.push({ kind: 'falecimento_familiar', weight: 5 });
+  }
+  if (player.age >= 18 && player.squadLevel !== 'youth') {
+    candidates.push({ kind: 'troca_empresario', weight: 10 });
+  }
+
+  const total = candidates.reduce((s, c) => s + c.weight, 0);
+  if (total <= 0) return null;
+  let roll = rng() * total;
+  for (const c of candidates) {
+    roll -= c.weight;
+    if (roll <= 0) return c.kind;
+  }
+  return candidates[candidates.length - 1].kind;
+}
+
+/**
+ * Weekly/Round behavioral processor called once per completed round in seasonEngine.ts.
+ */
+export function advanceBehavioralRound(state: GameState, completedRound: number): GameState {
+  const migrated = migrateBehavioralSystemState(state);
+  const userClub = migrated.clubs[migrated.userClubId];
+  const system = migrated.behaviorSystem;
+  if (!userClub || !system) return migrated;
+
+  const rng = createSeededRng(
+    `beh_round_${migrated.worldSeed || 1}_s${migrated.season}_r${completedRound}`,
+  );
+  const nextPlayers: Record<string, Player> = { ...migrated.players };
+  const nextPlayerTrust: Record<string, number> = { ...(migrated.playerTrust || {}) };
+  let nextNegotiations = migrated.negotiations ? { ...migrated.negotiations } : undefined;
+  const generatedNews: NewsArticle[] = [];
+  const processedIds = new Set(system.processedEventIds);
+
+  const pushUniqueNews = (article: NewsArticle) => {
+    if (!processedIds.has(article.id)) {
+      processedIds.add(article.id);
+      generatedNews.push(article);
+    }
+  };
+
+  // Inspect user's match from completedRound (if any)
+  const userFixture = migrated.fixtures.find(
+    (f) =>
+      f.round === completedRound &&
+      f.played &&
+      (f.homeClubId === userClub.id || f.awayClubId === userClub.id),
+  );
+  const userIsHome = userFixture ? userFixture.homeClubId === userClub.id : false;
+  const userGoals = userFixture ? (userIsHome ? userFixture.homeGoals ?? 0 : userFixture.awayGoals ?? 0) : 0;
+  const oppGoals = userFixture ? (userIsHome ? userFixture.awayGoals ?? 0 : userFixture.homeGoals ?? 0) : 0;
+  const userOutcome: 'win' | 'draw' | 'loss' | 'none' = !userFixture
+    ? 'none'
+    : userGoals > oppGoals
+      ? 'win'
+      : userGoals < oppGoals
+        ? 'loss'
+        : 'draw';
+
+  const reportPlayers = userFixture?.report?.players || {};
+  const mvpId = userFixture?.report?.highlights.mvpPlayerId;
+  const starterSet = new Set(userClub.tactics.starterIds);
+
+  const dr = {
+    ...system.dressingRooms[userClub.id],
+    relations: [...(system.dressingRooms[userClub.id]?.relations || [])],
+  };
+
+  // Positive leadership presence buffers defeat fallout
+  const leaderPlayers = dr.leaderIds
+    .map((id) => nextPlayers[id])
+    .filter((p): p is Player => Boolean(p && p.clubId === userClub.id));
+  const hasPositiveLeaderBuffer = leaderPlayers.some(
+    (l) => getPersonalityTraits(l).leadership >= 74 && (l.behavior?.coachRelation.trust ?? 65) >= 60,
+  );
+
+  let pendingSituations = system.pendingSituations
+    .filter((s) => !s.resolved && s.expiresRound >= migrated.currentRound)
+    .slice(0, MAX_PENDING_SITUATIONS);
+
+  const addSituation = (sit: Omit<PendingBehavioralSituation, 'resolved'>) => {
+    if (
+      pendingSituations.some(
+        (s) => s.entityId === sit.entityId && s.kind === sit.kind && !s.resolved,
+      )
+    ) {
+      return;
+    }
+    if (pendingSituations.length >= MAX_PENDING_SITUATIONS) return;
+    pendingSituations.push({ ...sit, resolved: false });
+  };
+
+  const userActivePlayers = Object.values(nextPlayers).filter(
+    (p) => p.clubId === userClub.id && isPlayerActive(p),
+  );
+  const userSeniorPlayers = userActivePlayers.filter(isSeniorSquadPlayer);
+  const userYouthPlayers = userActivePlayers.filter(isYouthAcademyPlayer);
+
+  // 1. Update each player's coach relationship, promises, personal life cooldown, and personality-driven morale
+  for (const rawPlayer of userActivePlayers) {
+    let p = nextPlayers[rawPlayer.id];
+    if (!p?.behavior) continue;
+
+    const traits = getPersonalityTraits(p);
+    const isYouth = isYouthAcademyPlayer(p);
+    const isStarter = starterSet.has(p.id);
+    const perf = reportPlayers[p.id];
+    const playedMatch = Boolean(perf && perf.minutes > 0);
+    const startedMatch = Boolean(perf?.started);
+    const matchRating = perf?.rating ?? 0;
+
+    const rel = { ...p.behavior.coachRelation };
+    const life = { ...p.behavior.personalLife };
+    let moraleDelta = 0;
+
+    // Gradual city adaptation progress
+    if (life.cityAdaptation < 92) {
+      const adaptGain = traits.sociability >= 68 ? 2 : 1;
+      life.cityAdaptation = clamp(life.cityAdaptation + adaptGain, 0, 100);
+    }
+
+    // Active personal life effect tick
+    if (life.activeEffect && life.activeEffect.roundsRemaining > 0) {
+      moraleDelta += Math.round(life.activeEffect.moraleModifier * 0.5);
+      const remaining = life.activeEffect.roundsRemaining - 1;
+      life.activeEffect =
+        remaining > 0 ? { ...life.activeEffect, roundsRemaining: remaining } : null;
+    }
+
+    if (!isYouth && userOutcome !== 'none') {
+      // Played vs benched reaction driven by personality
+      if (playedMatch) {
+        rel.consecutiveBenchRounds = 0;
+        rel.opportunitySatisfaction = clamp(
+          rel.opportunitySatisfaction + (startedMatch ? 3 : 1),
+          10,
+          100,
+        );
+        rel.fairnessPerception = clamp(rel.fairnessPerception + 1, 10, 100);
+
+        if (matchRating >= 7.4) {
+          rel.trust = clamp(rel.trust + 2, 5, 100);
+          rel.respect = clamp(rel.respect + 2, 5, 100);
+          moraleDelta += 2;
+        }
+
+        // Temperamental / vain player reaction to early substitution (< 65 min, not injured, not sent off)
+        const subbedEarly = Boolean(
+          perf?.subbedEarlyFriction ||
+            (perf?.started &&
+              perf.subbedOutMinute &&
+              perf.subbedOutMinute <= 64 &&
+              !perf.injured &&
+              perf.redCards === 0),
+        );
+        if (subbedEarly && (traits.temperament <= 46 || traits.vanity >= 74) && traits.professionalism < 78) {
+          rel.subbedEarlyFriction += 1;
+          rel.fairnessPerception = clamp(rel.fairnessPerception - 5, 10, 100);
+          rel.trust = clamp(rel.trust - 3, 5, 100);
+          moraleDelta -= 4;
+          p = recordPlayerMemory(p, {
+            id: `mem_sub_${migrated.season}_${completedRound}_${p.id}`,
+            season: migrated.season,
+            round: completedRound,
+            kind: 'substituicao',
+            summary: `Ficou visivelmente incomodado ao ser substituído aos ${perf?.subbedOutMinute || 60}' na rodada ${completedRound}.`,
+            sentiment: 'negativo',
+            impactWeight: 5,
+          });
+          if (rel.subbedEarlyFriction >= 1 && rng() < 0.65) {
+            addSituation({
+              id: `sit_sub_${migrated.season}_${completedRound}_${p.id}`,
+              targetType: 'player',
+              entityId: p.id,
+              entityName: p.name,
+              entitySubtitle: `${p.position} · ${p.age} anos`,
+              kind: 'substituicao_tensa',
+              urgency: 'media',
+              headline: `${p.name} questiona substituição precoce`,
+              summary: `Incomodado por sair antes do esperado no último jogo, ${p.name} pediu para conversar sobre sua leitura da partida.`,
+              createdSeason: migrated.season,
+              createdRound: completedRound,
+              expiresRound: migrated.currentRound + 2,
+            });
+          }
+        } else if (rel.subbedEarlyFriction > 0 && startedMatch && (!perf?.subbedOutMinute || perf.subbedOutMinute >= 75)) {
+          rel.subbedEarlyFriction = Math.max(0, rel.subbedEarlyFriction - 1);
+        }
+      } else if (p.fitness >= 65 && !(p.youthDevelopment?.injuryRoundsRemaining && p.youthDevelopment.injuryRoundsRemaining > 0)) {
+        rel.consecutiveBenchRounds += 1;
+        const ambitionPressure =
+          traits.ambition >= 74 || p.ambition === 'Quer ser a estrela do time'
+            ? 3.5
+            : traits.ambition >= 58 || p.ambition === 'Quer ser titular'
+              ? 2
+              : 0.5;
+        const loyaltyBuffer = traits.loyalty >= 75 || p.ambition === 'Aceita ser reserva' ? 0.5 : 1;
+        const drop = Math.round(ambitionPressure * loyaltyBuffer);
+        if (drop > 0) {
+          rel.opportunitySatisfaction = clamp(rel.opportunitySatisfaction - drop, 8, 100);
+          if (rel.consecutiveBenchRounds >= 3) {
+            rel.fairnessPerception = clamp(rel.fairnessPerception - Math.ceil(drop * 0.6), 8, 100);
+            moraleDelta -= Math.min(4, drop);
+          }
+        }
+      }
+
+      // Vanity check: vain star annoyed if another player steals MVP spotlight while they played poorly/benched
+      if (
+        mvpId &&
+        mvpId !== p.id &&
+        traits.vanity >= 76 &&
+        traits.loyalty < 65 &&
+        (!playedMatch || matchRating < 6.4) &&
+        rng() < 0.16
+      ) {
+        moraleDelta -= 2;
+        rel.fairnessPerception = clamp(rel.fairnessPerception - 2, 10, 100);
+      }
+
+      // Team outcome reaction differentiated by professionalism, resilience, and leadership buffer
+      if (userOutcome === 'win') {
+        rel.projectIdentification = clamp(rel.projectIdentification + 1, 10, 100);
+        rel.respect = clamp(rel.respect + 1, 10, 100);
+        moraleDelta += traits.competitiveness >= 70 ? 2 : 1;
+      } else if (userOutcome === 'loss') {
+        let lossPenalty = traits.resilience >= 74 || traits.professionalism >= 78 ? 1 : 3;
+        if (hasPositiveLeaderBuffer && lossPenalty > 1) lossPenalty -= 1;
+        moraleDelta -= lossPenalty;
+        if (traits.professionalism < 60) {
+          rel.respect = clamp(rel.respect - 1, 10, 100);
+        }
+      }
+    } else if (isYouth) {
+      // Youth players steadily build confidence or hunger depending on training & mentorship
+      const hasMentor = dr.relations.some(
+        (r) => r.type === 'mentoria' && (r.playerAId === p.id || r.playerBId === p.id),
+      );
+      if (hasMentor) {
+        rel.projectIdentification = clamp(rel.projectIdentification + 1, 20, 100);
+        moraleDelta += 1;
+      }
+      if (p.age >= 18 && traits.ambition >= 74 && rng() < 0.08) {
+        addSituation({
+          id: `sit_youth_${migrated.season}_${completedRound}_${p.id}`,
+          targetType: 'player',
+          entityId: p.id,
+          entityName: p.name,
+          entitySubtitle: `Base (${p.youthCategory?.toUpperCase() || 'SUB-20'}) · ${p.position}`,
+          kind: 'oportunidade_base',
+          urgency: 'media',
+          headline: `${p.name} pede oportunidade no profissional`,
+          summary: `Destaque nos treinos da base, ${p.name} procurou a comissão para saber se terá chances no time principal.`,
+          createdSeason: migrated.season,
+          createdRound: completedRound,
+          expiresRound: migrated.currentRound + 3,
+        });
+      }
+    }
+
+    // Evaluate active behavioral promises
+    const nextPromises: PlayerBehavioralPromise[] = [];
+    for (const pr of p.behavior?.activePromises || []) {
+      if (pr.status !== 'ativa') {
+        nextPromises.push(pr);
+        continue;
+      }
+      let updatedPr = { ...pr };
+      if (pr.kind === 'mais_minutos' || pr.kind === 'titularidade') {
+        const hit = pr.kind === 'titularidade' ? startedMatch : playedMatch;
+        if (hit) {
+          updatedPr.progressMatches = (updatedPr.progressMatches || 0) + 1;
+        }
+        const target = pr.targetMatches || 2;
+        if ((updatedPr.progressMatches || 0) >= target) {
+          updatedPr.status = 'cumprida';
+          rel.trust = clamp(rel.trust + 9, 5, 100);
+          rel.respect = clamp(rel.respect + 6, 5, 100);
+          rel.fairnessPerception = clamp(rel.fairnessPerception + 8, 5, 100);
+          moraleDelta += 5;
+          p = recordPlayerMemory(p, {
+            id: `mem_pr_ok_${pr.id}`,
+            season: migrated.season,
+            round: completedRound,
+            kind: 'promessa_cumprida',
+            summary: `Promessa cumprida: ${pr.description}`,
+            sentiment: 'positivo',
+            impactWeight: 8,
+          });
+        } else if (
+          migrated.season > pr.deadlineSeason ||
+          (migrated.season === pr.deadlineSeason && completedRound >= pr.deadlineRound)
+        ) {
+          updatedPr.status = 'quebrada';
+          rel.trust = clamp(rel.trust - 14, 5, 100);
+          rel.respect = clamp(rel.respect - 8, 5, 100);
+          rel.fairnessPerception = clamp(rel.fairnessPerception - 12, 5, 100);
+          moraleDelta -= 8;
+          p = recordPlayerMemory(p, {
+            id: `mem_pr_fail_${pr.id}`,
+            season: migrated.season,
+            round: completedRound,
+            kind: 'promessa_quebrada',
+            summary: `Promessa descumprida: ${pr.description}`,
+            sentiment: 'negativo',
+            impactWeight: 9,
+          });
+          addSituation({
+            id: `sit_pr_fail_${pr.id}`,
+            targetType: 'player',
+            entityId: p.id,
+            entityName: p.name,
+            entitySubtitle: `${p.position} · ${p.age} anos`,
+            kind: 'promessa_quebrada',
+            urgency: 'alta',
+            headline: `${p.name} cobra promessa não cumprida`,
+            summary: `O prazo combinado para "${pr.description}" venceu e ${p.name} demonstrou frustração com a palavra dada.`,
+            createdSeason: migrated.season,
+            createdRound: completedRound,
+            expiresRound: migrated.currentRound + 3,
+          });
+          pushUniqueNews(
+            createBehavioralNewsArticle({
+              id: `news_beh_pr_fail_${pr.id}`,
+              season: migrated.season,
+              round: completedRound,
+              category: 'diretoria',
+              headline: `Clima pesado: ${p.name} demonstra frustração por promessa não cumprida no ${userClub.shortName}`,
+              summary: `Fontes próximas ao vestiário indicam que ${p.name} esperava receber a sequência prometida nas últimas rodadas e pediu reunião interna.`,
+              relatedClubId: userClub.id,
+              relatedPlayerId: p.id,
+            }),
+          );
+        }
+      } else if (pr.kind === 'espaco_base') {
+        if (p.squadLevel === 'senior') {
+          updatedPr.status = 'cumprida';
+          rel.trust = clamp(rel.trust + 10, 5, 100);
+          moraleDelta += 6;
+          p = recordPlayerMemory(p, {
+            id: `mem_pr_base_ok_${pr.id}`,
+            season: migrated.season,
+            round: completedRound,
+            kind: 'promessa_cumprida',
+            summary: 'Recebeu a promoção prometida para o elenco profissional.',
+            sentiment: 'positivo',
+            impactWeight: 8,
+          });
+        } else if (
+          migrated.season > pr.deadlineSeason ||
+          (migrated.season === pr.deadlineSeason && completedRound >= pr.deadlineRound)
+        ) {
+          updatedPr.status = 'quebrada';
+          rel.trust = clamp(rel.trust - 10, 5, 100);
+          moraleDelta -= 5;
+          p = recordPlayerMemory(p, {
+            id: `mem_pr_base_fail_${pr.id}`,
+            season: migrated.season,
+            round: completedRound,
+            kind: 'promessa_quebrada',
+            summary: 'Esperava espaço no profissional dentro do prazo combinado e não foi promovido.',
+            sentiment: 'negativo',
+            impactWeight: 7,
+          });
+        }
+      } else if (
+        migrated.season > pr.deadlineSeason ||
+        (migrated.season === pr.deadlineSeason && completedRound >= pr.deadlineRound)
+      ) {
+        if (pr.kind === 'transferencia' && p.isTransferListed) {
+          updatedPr.status = 'cumprida';
+          rel.respect = clamp(rel.respect + 4, 5, 100);
+        } else if (pr.kind === 'resolucao_conflito') {
+          const stillHasConflict = dr.relations.some(
+            (r) => r.type === 'conflito' && (r.playerAId === p.id || r.playerBId === p.id),
+          );
+          updatedPr.status = stillHasConflict ? 'quebrada' : 'cumprida';
+          if (updatedPr.status === 'cumprida') {
+            rel.trust = clamp(rel.trust + 6, 5, 100);
+          } else {
+            rel.trust = clamp(rel.trust - 8, 5, 100);
+          }
+        }
+      }
+      nextPromises.push(updatedPr);
+    }
+
+    // Recompute coach relationship status
+    rel.lastUpdatedSeason = migrated.season;
+    rel.lastUpdatedRound = completedRound;
+    const { status, statusLabel } = deriveCoachRelationStatus(rel);
+    const updatedCoachRel: CoachRelationshipState = {
+      ...rel,
+      status,
+      statusLabel,
+    };
+
+    // Trigger proactive unhappy-reserve situation for restless ambitious/competitive players
+    if (
+      !isYouth &&
+      !isStarter &&
+      rel.consecutiveBenchRounds >= 3 &&
+      rel.opportunitySatisfaction <= 48 &&
+      traits.ambition >= 62 &&
+      !nextPromises.some((pr) => pr.status === 'ativa' && (pr.kind === 'mais_minutos' || pr.kind === 'titularidade')) &&
+      rng() < 0.42
+    ) {
+      addSituation({
+        id: `sit_bench_${migrated.season}_${completedRound}_${p.id}`,
+        targetType: 'player',
+        entityId: p.id,
+        entityName: p.name,
+        entitySubtitle: `${p.position} · ${p.age} anos`,
+        kind: 'reserva_insatisfeito',
+        urgency: rel.consecutiveBenchRounds >= 5 ? 'alta' : 'media',
+        headline: `${p.name} quer conversar sobre falta de minutos`,
+        summary: `Sem atuar como esperava nas últimas rodadas, ${p.name} procurou o comando para entender seu espaço no elenco.`,
+        createdSeason: migrated.season,
+        createdRound: completedRound,
+        expiresRound: migrated.currentRound + 3,
+      });
+      if (rel.consecutiveBenchRounds >= 4 && rng() < 0.45) {
+        pushUniqueNews(
+          createBehavioralNewsArticle({
+            id: `news_beh_unhappy_${migrated.season}_${completedRound}_${p.id}`,
+            season: migrated.season,
+            round: completedRound,
+            category: 'diretoria',
+            headline: `Inquietação no elenco: ${p.name} busca mais espaço no ${userClub.shortName}`,
+            summary: `Pouco aproveitado nas últimas rodadas, ${p.name} manifestou internamente o desejo de receber mais minutos em campo.`,
+            relatedClubId: userClub.id,
+            relatedPlayerId: p.id,
+          }),
+        );
+      }
+    }
+
+    const updatedMorale = clamp(p.morale + moraleDelta, 18, 99);
+    // Keep legacy playerTrust synced smoothly with coachRelation.trust
+    nextPlayerTrust[p.id] = clamp(
+      Math.round((nextPlayerTrust[p.id] ?? updatedCoachRel.trust) * 0.45 + updatedCoachRel.trust * 0.55),
+      10,
+      100,
+    );
+
+    nextPlayers[p.id] = {
+      ...p,
+      morale: updatedMorale,
+      behavior: {
+        ...p.behavior!,
+        coachRelation: updatedCoachRel,
+        personalLife: life,
+        memories: p.behavior?.memories || [],
+        activePromises: nextPromises.slice(-6),
+        currentSituationTag: derivePlayerSituationTag(
+          p,
+          updatedCoachRel,
+          life,
+          isStarter,
+          dr.relations,
+        ),
+        squadStandingLabel: deriveSquadStandingLabel(p, isStarter, dr),
+      },
+    };
+  }
+
+  // 2. Controlled Personal Life Event Generator (max 1 event every ~3 rounds across squad)
+  let lastPersonalEventRound = system.lastPersonalEventRound;
+  const roundsSincePersonal = completedRound - lastPersonalEventRound;
+  const shouldRollPersonal =
+    completedRound >= 2 && (roundsSincePersonal >= 3 || roundsSincePersonal < 0) && rng() < 0.55;
+
+  if (shouldRollPersonal && userActivePlayers.length > 0) {
+    const eligiblePlayers = userActivePlayers
+      .map((p) => nextPlayers[p.id])
+      .filter((p) => {
+        const life = p.behavior?.personalLife;
+        if (!life || life.activeEffect) return false;
+        const cooledDown =
+          !life.lastEventSeason ||
+          life.lastEventSeason < migrated.season ||
+          completedRound - (life.lastEventRound || 0) >= 10;
+        return cooledDown;
+      });
+
+    if (eligiblePlayers.length > 0) {
+      const chosen = eligiblePlayers[Math.floor(rng() * eligiblePlayers.length)];
+      const evKind = pickEligiblePersonalEvent(chosen, userClub, rng);
+      if (evKind) {
+        const spec = PERSONAL_EVENT_SPECS[evKind];
+        const summary = spec.summary(chosen, userClub);
+        const activeEffect: ActivePersonalLifeEffect = {
+          kind: evKind,
+          label: spec.label,
+          summary,
+          sentiment: spec.sentiment,
+          focusModifier: spec.focusModifier,
+          moraleModifier: spec.moraleModifier,
+          roundsRemaining: spec.durationRounds,
+          startedSeason: migrated.season,
+          startedRound: completedRound,
+        };
+
+        const prevLife = chosen.behavior!.personalLife;
+        const nextLife: PlayerPersonalLife = {
+          ...prevLife,
+          maritalStatus:
+            evKind === 'casamento'
+              ? 'casado'
+              : evKind === 'separacao'
+                ? 'separado'
+                : prevLife.maritalStatus,
+          hasChildren: evKind === 'nascimento_filho' ? true : prevLife.hasChildren,
+          childrenCount:
+            evKind === 'nascimento_filho' ? prevLife.childrenCount + 1 : prevLife.childrenCount,
+          familyStability: clamp(
+            prevLife.familyStability +
+              (spec.sentiment === 'positivo' ? 6 : spec.sentiment === 'negativo' ? -8 : 0),
+            20,
+            100,
+          ),
+          activeEffect,
+          lastEventSeason: migrated.season,
+          lastEventRound: completedRound,
+          recentEventSummary: summary,
+        };
+
+        let updatedChosen: Player = {
+          ...chosen,
+          morale: clamp(chosen.morale + spec.moraleModifier, 18, 99),
+          behavior: {
+            ...chosen.behavior!,
+            personalLife: nextLife,
+            currentSituationTag: spec.label,
+          },
+        };
+
+        // If player changed agent, actually update player.agentId & negotiations.playerAgentMap!
+        if (evKind === 'troca_empresario' && nextNegotiations) {
+          const allAgents = Object.values(nextNegotiations.agents || {});
+          const otherAgents = allAgents.filter((a) => a.id !== updatedChosen.agentId);
+          if (otherAgents.length > 0) {
+            const newAgent = otherAgents[Math.floor(rng() * otherAgents.length)];
+            updatedChosen = { ...updatedChosen, agentId: newAgent.id };
+            nextNegotiations = {
+              ...nextNegotiations,
+              playerAgentMap: {
+                ...(nextNegotiations.playerAgentMap || {}),
+                [updatedChosen.id]: newAgent.id,
+              },
+            };
+          }
+        }
+
+        updatedChosen = recordPlayerMemory(updatedChosen, {
+          id: `mem_life_${migrated.season}_${completedRound}_${chosen.id}_${evKind}`,
+          season: migrated.season,
+          round: completedRound,
+          kind: 'vida_pessoal',
+          summary,
+          sentiment: spec.sentiment,
+          impactWeight: evKind === 'falecimento_familiar' || evKind === 'nascimento_filho' ? 8 : 6,
+        });
+
+        nextPlayers[chosen.id] = updatedChosen;
+        lastPersonalEventRound = completedRound;
+
+        if (spec.newsHeadline && spec.newsSummary) {
+          pushUniqueNews(
+            createBehavioralNewsArticle({
+              id: `news_life_${migrated.season}_${completedRound}_${chosen.id}_${evKind}`,
+              season: migrated.season,
+              round: completedRound,
+              category: evKind === 'troca_empresario' ? 'mercado' : 'diretoria',
+              headline: spec.newsHeadline(updatedChosen, userClub),
+              summary: spec.newsSummary(updatedChosen, userClub),
+              relatedClubId: userClub.id,
+              relatedPlayerId: updatedChosen.id,
+            }),
+          );
+        }
+
+        if (spec.situationPrompt) {
+          addSituation({
+            id: `sit_life_${migrated.season}_${completedRound}_${chosen.id}`,
+            targetType: 'player',
+            entityId: updatedChosen.id,
+            entityName: updatedChosen.name,
+            entitySubtitle:
+              updatedChosen.squadLevel === 'youth'
+                ? `Base · ${updatedChosen.position}`
+                : `${updatedChosen.position} · ${updatedChosen.age} anos`,
+            kind: 'vida_pessoal',
+            urgency: evKind === 'falecimento_familiar' ? 'alta' : 'media',
+            headline: `Momento pessoal: ${updatedChosen.name} (${spec.label})`,
+            summary,
+            createdSeason: migrated.season,
+            createdRound: completedRound,
+            expiresRound: migrated.currentRound + 3,
+          });
+        }
+      }
+    }
+  }
+
+  // 3. Dressing Room Dynamics Evolution (balanced positive, neutral, and occasional negative ties)
+  const existingConflictCount = dr.relations.filter((r) => r.type === 'conflito').length;
+  // Positive dynamic: Captain praises or mentors a youth/young player
+  if (completedRound % 4 === 2 && dr.captainId && rng() < 0.52) {
+    const captain = nextPlayers[dr.captainId];
+    const youngCandidate =
+      userYouthPlayers.find((y) => y.age >= 16) ||
+      userSeniorPlayers.find((s) => s.id !== dr.captainId && s.age <= 21);
+    if (captain && youngCandidate) {
+      const key = [captain.id, youngCandidate.id].sort().join('__');
+      const existing = dr.relations.find((r) => [r.playerAId, r.playerBId].sort().join('__') === key);
+      if (existing) {
+        existing.strength = clamp(existing.strength + 6, -100, 100);
+        existing.lastUpdatedRound = completedRound;
+      } else {
+        dr.relations.push({
+          id: `rel_${userClub.id}_${key}`,
+          clubId: userClub.id,
+          playerAId: captain.id,
+          playerBId: youngCandidate.id,
+          type: 'mentoria',
+          strength: 66,
+          startedSeason: migrated.season,
+          startedRound: completedRound,
+          lastUpdatedRound: completedRound,
+          note: `${captain.name} elogiou a postura de ${youngCandidate.name} e passou a acompanhá-lo nos treinos.`,
+        });
+      }
+      nextPlayers[youngCandidate.id] = {
+        ...nextPlayers[youngCandidate.id],
+        morale: clamp(nextPlayers[youngCandidate.id].morale + 4, 18, 99),
+      };
+      nextPlayers[youngCandidate.id] = recordPlayerMemory(nextPlayers[youngCandidate.id], {
+        id: `mem_mentor_${migrated.season}_${completedRound}_${youngCandidate.id}`,
+        season: migrated.season,
+        round: completedRound,
+        kind: 'relacao',
+        summary: `Recebeu apoio e elogios públicos do capitão ${captain.name}.`,
+        sentiment: 'positivo',
+        impactWeight: 6,
+        relatedEntityId: captain.id,
+        relatedEntityName: captain.name,
+      });
+      pushUniqueNews(
+        createBehavioralNewsArticle({
+          id: `news_beh_mentor_${migrated.season}_${completedRound}_${youngCandidate.id}`,
+          season: migrated.season,
+          round: completedRound,
+          category: 'desempenho',
+          headline: `Vestiário forte: ${captain.name} elogia evolução do jovem ${youngCandidate.name}`,
+          summary: `Capitão do ${userClub.name} destacou o empenho de ${youngCandidate.name} nos treinamentos da semana e reforçou o ambiente de integração no CT.`,
+          relatedClubId: userClub.id,
+          relatedPlayerId: youngCandidate.id,
+          quote: {
+            speaker: captain.name,
+            role: `Capitão do ${userClub.shortName}`,
+            text: `${youngCandidate.name} escuta, trabalha sério e tem personalidade. Nosso papel é dar confiança para ele crescer no clube.`,
+          },
+        }),
+      );
+    }
+  }
+
+  // Positive collective news: Group backing the coach/project after a strong run
+  if (userOutcome === 'win' && dr.atmosphere >= 74 && completedRound % 5 === 0 && rng() < 0.5) {
+    const spokesperson = leaderPlayers[0] || userSeniorPlayers[0];
+    if (spokesperson) {
+      pushUniqueNews(
+        createBehavioralNewsArticle({
+          id: `news_beh_backing_${migrated.season}_${completedRound}`,
+          season: migrated.season,
+          round: completedRound,
+          category: 'diretoria',
+          headline: `Grupo fechado: elenco do ${userClub.shortName} demonstra apoio público ao comando`,
+          summary: `Após a vitória na rodada ${completedRound}, lideranças lideradas por ${spokesperson.name} destacaram a confiança no projeto técnico e na condução do vestiário.`,
+          relatedClubId: userClub.id,
+          relatedPlayerId: spokesperson.id,
+        }),
+      );
+    }
+  }
+
+  // Rare negative dynamic: Escalate a heated rivalry or clash into a dressing-room conflict (only if 0 active conflicts)
+  if (existingConflictCount === 0 && completedRound >= 3 && rng() < (userOutcome === 'loss' ? 0.24 : 0.09)) {
+    const rivalRel = dr.relations.find((r) => r.type === 'rivalidade' || r.type === 'disputa_posicao');
+    const volatilePlayer = userSeniorPlayers.find(
+      (p) => getPersonalityTraits(p).temperament <= 48 || getPersonalityTraits(p).vanity >= 72,
+    );
+    const pairA = rivalRel ? nextPlayers[rivalRel.playerAId] : volatilePlayer;
+    const pairB = rivalRel
+      ? nextPlayers[rivalRel.playerBId]
+      : userSeniorPlayers.find(
+          (p) =>
+            pairA &&
+            p.id !== pairA.id &&
+            (p.position === pairA.position || getPersonalityTraits(p).competitiveness >= 70),
+        );
+
+    if (pairA && pairB) {
+      if (rivalRel) {
+        rivalRel.type = 'conflito';
+        rivalRel.strength = clamp(rivalRel.strength - 28, -95, -35);
+        rivalRel.lastUpdatedRound = completedRound;
+        rivalRel.note = `Discussão mais ríspida em treino elevou a tensão entre ${pairA.name} e ${pairB.name}.`;
+      } else {
+        const key = [pairA.id, pairB.id].sort().join('__');
+        dr.relations.push({
+          id: `rel_${userClub.id}_${key}`,
+          clubId: userClub.id,
+          playerAId: pairA.id,
+          playerBId: pairB.id,
+          type: 'conflito',
+          strength: -52,
+          startedSeason: migrated.season,
+          startedRound: completedRound,
+          lastUpdatedRound: completedRound,
+          note: `Desentendimento no treino gerou atrito entre ${pairA.name} e ${pairB.name}.`,
+        });
+      }
+
+      nextPlayers[pairA.id] = recordPlayerMemory(
+        { ...nextPlayers[pairA.id], morale: clamp(nextPlayers[pairA.id].morale - 4, 18, 99) },
+        {
+          id: `mem_conf_${migrated.season}_${completedRound}_${pairA.id}`,
+          season: migrated.season,
+          round: completedRound,
+          kind: 'conflito',
+          summary: `Teve atrito interno com ${pairB.name} durante os treinamentos da semana.`,
+          sentiment: 'negativo',
+          impactWeight: 6,
+          relatedEntityId: pairB.id,
+          relatedEntityName: pairB.name,
+        },
+      );
+      nextPlayers[pairB.id] = recordPlayerMemory(
+        { ...nextPlayers[pairB.id], morale: clamp(nextPlayers[pairB.id].morale - 4, 18, 99) },
+        {
+          id: `mem_conf_${migrated.season}_${completedRound}_${pairB.id}`,
+          season: migrated.season,
+          round: completedRound,
+          kind: 'conflito',
+          summary: `Teve desentendimento no CT com ${pairA.name}.`,
+          sentiment: 'negativo',
+          impactWeight: 6,
+          relatedEntityId: pairA.id,
+          relatedEntityName: pairA.name,
+        },
+      );
+
+      addSituation({
+        id: `sit_conf_${migrated.season}_${completedRound}_${pairA.id}`,
+        targetType: 'player',
+        entityId: pairA.id,
+        entityName: pairA.name,
+        entitySubtitle: `${pairA.position} · Atrito com ${pairB.name}`,
+        relatedPlayerId: pairB.id,
+        kind: 'conflito_vestiario',
+        urgency: 'alta',
+        headline: `Atrito no CT entre ${pairA.name} e ${pairB.name}`,
+        summary: `Os dois trocaram cobranças ríspidas no treino e o clima no vestiário pede intervenção para evitar desgaste maior.`,
+        createdSeason: migrated.season,
+        createdRound: completedRound,
+        expiresRound: migrated.currentRound + 3,
+      });
+
+      pushUniqueNews(
+        createBehavioralNewsArticle({
+          id: `news_beh_conflict_${migrated.season}_${completedRound}_${pairA.id}`,
+          season: migrated.season,
+          round: completedRound,
+          category: 'diretoria',
+          headline: `Faísca no treino: ${pairA.name} e ${pairB.name} protagonizam discussão no ${userClub.shortName}`,
+          summary: `O episódio ocorreu durante atividade fechada no CT e mobilizou as lideranças do grupo para acalmar os ânimos.`,
+          relatedClubId: userClub.id,
+          relatedPlayerId: pairA.id,
+        }),
+      );
+    }
+  }
+
+  // Recompute dressing room atmosphere after updates
+  const refreshedSeniors = userSeniorPlayers.map((p) => nextPlayers[p.id]);
+  const drMetrics = computeDressingRoomAtmosphere(refreshedSeniors, dr.relations, dr.leaderIds);
+  dr.atmosphere = drMetrics.atmosphere;
+  dr.cohesionLabel = drMetrics.cohesionLabel;
+  dr.recentSummary = drMetrics.recentSummary;
+
+  // 4. Proactive Agent Outreaches (controlled cadence: ~every 3-4 rounds)
+  let agentOutreaches = system.agentOutreaches
+    .map((o) =>
+      o.status === 'pendente' && o.expiresRound < migrated.currentRound
+        ? { ...o, status: 'expirada' as const }
+        : o,
+    )
+    .filter((o) => o.status === 'pendente' || completedRound - o.round <= 5)
+    .slice(0, 6);
+
+  let lastAgentOutreachRound = system.lastAgentOutreachRound;
+  const pendingOutreachCount = agentOutreaches.filter((o) => o.status === 'pendente').length;
+  const shouldGenerateAgentOutreach =
+    nextNegotiations &&
+    pendingOutreachCount < MAX_AGENT_OUTREACHES &&
+    completedRound >= 2 &&
+    (completedRound - lastAgentOutreachRound >= 3 || completedRound - lastAgentOutreachRound < 0) &&
+    rng() < 0.62;
+
+  if (shouldGenerateAgentOutreach && nextNegotiations) {
+    const agents = Object.values(nextNegotiations.agents || {});
+    const restlessClient = refreshedSeniors.find(
+      (p) =>
+        p.agentId &&
+        nextNegotiations!.agents[p.agentId] &&
+        ((p.behavior?.coachRelation.consecutiveBenchRounds ?? 0) >= 2 ||
+          p.behavior?.coachRelation.status === 'inquieto' ||
+          p.behavior?.coachRelation.status === 'frustrado'),
+    );
+
+    let newOutreach: AgentOutreachItem | null = null;
+    if (restlessClient && restlessClient.agentId) {
+      const ag = nextNegotiations.agents[restlessClient.agentId];
+      const kind: AgentOutreachKind =
+        ag.loyaltyBias < 55 || restlessClient.behavior?.coachRelation.status === 'frustrado'
+          ? 'sugerir_transferencia'
+          : 'questionar_situacao';
+      newOutreach = {
+        id: `ag_out_${migrated.season}_${completedRound}_${ag.id}_${restlessClient.id}`,
+        agentId: ag.id,
+        agentName: ag.name,
+        agencyName: ag.agencyName,
+        kind,
+        playerId: restlessClient.id,
+        playerName: restlessClient.name,
+        headline:
+          kind === 'sugerir_transferencia'
+            ? `${ag.name} sugere avaliar mercado por ${restlessClient.name}`
+            : `${ag.name} questiona utilização de ${restlessClient.name}`,
+        summary:
+          kind === 'sugerir_transferencia'
+            ? `Representante de ${restlessClient.name} (${ag.agencyName}) procurou o clube sinalizando sondagens e perguntando se o atleta está nos planos.`
+            : `${ag.name} (${ag.agencyName}) pediu conversa para entender por que ${restlessClient.name} vem recebendo poucos minutos.`,
+        season: migrated.season,
+        round: completedRound,
+        expiresRound: migrated.currentRound + 3,
+        status: 'pendente',
+      };
+    } else if (agents.length > 0) {
+      const ag = agents[Math.floor(rng() * agents.length)];
+      const agRelScore = nextNegotiations.agentRelations?.[ag.id]?.score ?? 55;
+      const roll = rng();
+      if (roll < 0.55) {
+        // Pitch an external player represented by this agent
+        const pitchCandidate = Object.values(nextPlayers).find(
+          (p) =>
+            p.clubId !== userClub.id &&
+            isSeniorSquadPlayer(p) &&
+            !p.activeLoan &&
+            p.agentId === ag.id &&
+            p.overall >= Math.max(58, userClub.reputation - 8) &&
+            p.overall <= userClub.reputation + 8,
+        );
+        if (pitchCandidate) {
+          newOutreach = {
+            id: `ag_out_pitch_${migrated.season}_${completedRound}_${ag.id}`,
+            agentId: ag.id,
+            agentName: ag.name,
+            agencyName: ag.agencyName,
+            kind: 'apresentar_jogador',
+            playerId: pitchCandidate.id,
+            playerName: pitchCandidate.name,
+            headline: `${ag.name} oferece ${pitchCandidate.name} (${pitchCandidate.position}) ao clube`,
+            summary: `O empresário da ${ag.agencyName} colocou ${pitchCandidate.name} (${pitchCandidate.age} anos) no radar da diretoria como oportunidade de mercado.`,
+            season: migrated.season,
+            round: completedRound,
+            expiresRound: migrated.currentRound + 4,
+            status: 'pendente',
+          };
+        }
+      }
+      if (!newOutreach && agRelScore >= 48) {
+        newOutreach = {
+          id: `ag_out_event_${migrated.season}_${completedRound}_${ag.id}`,
+          agentId: ag.id,
+          agentName: ag.name,
+          agencyName: ag.agencyName,
+          kind: 'convite_social',
+          headline: `Convite de ${ag.name} (${ag.agencyName}) para encontro de mercado`,
+          summary: `${ag.name} convidou você para um jantar reservado com representantes e dirigentes para estreitar relacionamento e discutir tendências da janela.`,
+          season: migrated.season,
+          round: completedRound,
+          expiresRound: migrated.currentRound + 3,
+          status: 'pendente',
+        };
+      }
+    }
+
+    if (newOutreach && !agentOutreaches.some((o) => o.id === newOutreach!.id)) {
+      agentOutreaches = [newOutreach, ...agentOutreaches];
+      lastAgentOutreachRound = completedRound;
+      if (newOutreach.kind !== 'convite_social') {
+        pushUniqueNews(
+          createBehavioralNewsArticle({
+            id: `news_${newOutreach.id}`,
+            season: migrated.season,
+            round: completedRound,
+            category: 'mercado',
+            headline: `Bastidores: empresário ${newOutreach.agentName} procura a cúpula do ${userClub.shortName}`,
+            summary: newOutreach.summary,
+            relatedClubId: userClub.id,
+            relatedPlayerId: newOutreach.playerId,
+          }),
+        );
+      }
+    }
+  }
+
+  return {
+    ...migrated,
+    players: nextPlayers,
+    playerTrust: nextPlayerTrust,
+    negotiations: nextNegotiations,
+    newsFeed:
+      generatedNews.length > 0
+        ? prependNewsArticles(migrated.newsFeed, generatedNews)
+        : migrated.newsFeed,
+    behaviorSystem: {
+      ...system,
+      dressingRooms: {
+        ...system.dressingRooms,
+        [userClub.id]: dr,
+      },
+      pendingSituations,
+      agentOutreaches,
+      lastPersonalEventRound,
+      lastAgentOutreachRound,
+      processedEventIds: Array.from(processedIds).slice(-90),
+    },
+  };
+}
+
+// ============================================================================
+// MULTI-TURN CHAINED CONVERSATION ENGINE
+// ============================================================================
+
+function getPlayerSituationChoices(
+  kind: DialogueSituationKind,
+  turn: number,
+  player: Player,
+  hasBrokenPromises: boolean,
+): DialogueChoiceOption[] {
+  if (turn === 1) {
+    switch (kind) {
+      case 'reserva_insatisfeito':
+      case 'oportunidade_base':
+        return [
+          {
+            id: 'c_compreensao',
+            intent: 'compreensao',
+            label: 'Demonstrar compreensão e valorizar o esforço',
+            previewHint: 'Acolhe a frustração sem assumir promessa rígida',
+          },
+          {
+            id: 'c_prometer',
+            intent: 'prometer_oportunidades',
+            label:
+              kind === 'oportunidade_base'
+                ? 'Prometer integração ao time principal nas próximas rodadas'
+                : 'Prometer minutos nas próximas 3 rodadas',
+            previewHint: hasBrokenPromises
+              ? 'Atenção: há promessa quebrada no histórico'
+              : 'Cria compromisso monitorado pelo jogador',
+          },
+          {
+            id: 'c_explicar',
+            intent: 'explicar_decisao',
+            label: 'Explicar a decisão tática com franqueza',
+            previewHint: 'Busca respeito pela clareza e justiça',
+          },
+          {
+            id: 'c_profissionalismo',
+            intent: 'profissionalismo',
+            label: 'Cobrar profissionalismo e resposta nos treinos',
+            previewHint: 'Firmeza direta — pode gerar atrito com perfis temperamentais',
+          },
+        ];
+      case 'promessa_quebrada':
+        return [
+          {
+            id: 'c_compreensao',
+            intent: 'compreensao',
+            label: 'Assumir a falha e pedir voto de confiança',
+            previewHint: 'Tenta reconstruir respeito com sinceridade',
+          },
+          {
+            id: 'c_negociar',
+            intent: 'negociar_solucao',
+            label: 'Negociar um novo plano claro (ou facilitar saída)',
+            previewHint: 'Abre solução realista para ambos os lados',
+          },
+          {
+            id: 'c_explicar',
+            intent: 'explicar_decisao',
+            label: 'Explicar que o contexto do time mudou',
+            previewHint: 'Defende a decisão técnica da comissão',
+          },
+          {
+            id: 'c_profissionalismo',
+            intent: 'profissionalismo',
+            label: 'Exigir comprometimento acima de interesses pessoais',
+            previewHint: 'Postura rígida — alto risco de desgaste',
+          },
+        ];
+      case 'conflito_vestiario':
+        return [
+          {
+            id: 'c_mediar',
+            intent: 'mediar',
+            label: 'Mediar uma reconciliação entre os envolvidos',
+            previewHint: 'Busca baixar a temperatura e preservar o grupo',
+          },
+          {
+            id: 'c_compreensao',
+            intent: 'compreensao',
+            label: 'Ouvir o lado do jogador com calma',
+            previewHint: 'Fortalece vínculo individual, mas pode manter atrito',
+          },
+          {
+            id: 'c_profissionalismo',
+            intent: 'profissionalismo',
+            label: 'Cobrar disciplina rígida no CT',
+            previewHint: 'Enquadra o comportamento em nome do coletivo',
+          },
+        ];
+      case 'vida_pessoal':
+        return [
+          {
+            id: 'c_compreensao',
+            intent: 'compreensao',
+            label: 'Oferecer apoio humano e respaldo da diretoria',
+            previewHint: 'Prioriza o bem-estar e fortalece lealdade',
+          },
+          {
+            id: 'c_negociar',
+            intent: 'negociar_solucao',
+            label: 'Ajustar rotina de treinos com a comissão técnica',
+            previewHint: 'Apoio prático na adaptação temporária',
+          },
+          {
+            id: 'c_profissionalismo',
+            intent: 'profissionalismo',
+            label: 'Pedir que mantenha o foco total dentro de campo',
+            previewHint: 'Tom frio — pode magoar em momentos delicados',
+          },
+        ];
+      case 'substituicao_tensa':
+        return [
+          {
+            id: 'c_explicar',
+            intent: 'explicar_decisao',
+            label: 'Explicar o motivo tático e físico da substituição',
+            previewHint: 'Mostra respeito sem abrir mão da autoridade',
+          },
+          {
+            id: 'c_compreensao',
+            intent: 'compreensao',
+            label: 'Reconhecer a competitividade e acalmar os ânimos',
+            previewHint: 'Abaixa a tensão com atletas de personalidade forte',
+          },
+          {
+            id: 'c_profissionalismo',
+            intent: 'profissionalismo',
+            label: 'Cobrar respeito às decisões diante do grupo',
+            previewHint: 'Marca posição firme — pode provocar reação defensiva',
+          },
+        ];
+      default:
+        return [
+          {
+            id: 'c_elogiar',
+            intent: 'elogiar',
+            label: 'Reconhecer dedicação e importância no elenco',
+            previewHint: 'Reforça confiança e identificação com o clube',
+          },
+          {
+            id: 'c_explicar',
+            intent: 'explicar_decisao',
+            label: 'Alinhar expectativas sobre papel no projeto',
+            previewHint: 'Clareza sobre espaço e objetivos na temporada',
+          },
+          {
+            id: 'c_prometer',
+            intent: 'prometer_oportunidades',
+            label:
+              player.squadLevel === 'youth'
+                ? 'Prometer espaço no profissional em breve'
+                : 'Prometer mais oportunidades nos próximos jogos',
+            previewHint: 'Assume compromisso cobrado nas próximas rodadas',
+          },
+          {
+            id: 'c_profissionalismo',
+            intent: 'profissionalismo',
+            label: 'Cobrar evolução e intensidade nos treinos',
+            previewHint: 'Pressiona por resposta competitiva',
+          },
+        ];
+    }
+  }
+
+  // Turn 2 follow-up choices
+  return [
+    {
+      id: 'c_t2_acordo',
+      intent: 'negociar_solucao',
+      label: 'Selar acordo claro e virar a página juntos',
+      previewHint: 'Busca encerrar com alinhamento construtivo',
+    },
+    {
+      id: 'c_t2_prometer',
+      intent: 'prometer_oportunidades',
+      label: 'Reforçar compromisso de oportunidades em campo',
+      previewHint: 'Registra promessa monitorada se ainda não houver',
+    },
+    {
+      id: 'c_t2_firme',
+      intent: 'profissionalismo',
+      label: 'Manter a posição firme e cobrar resposta no CT',
+      previewHint: 'Autoridade direta antes de encerrar',
+    },
+    {
+      id: 'c_t2_encerrar',
+      intent: 'encerrar',
+      label: 'Encerrar a conversa por agora',
+      previewHint: 'Finaliza o diálogo sem novos compromissos',
+    },
+  ];
+}
+
+function getAgentChoices(kind: DialogueSituationKind, turn: number): DialogueChoiceOption[] {
+  if (kind === 'convite_empresario' && turn === 1) {
+    return [
+      {
+        id: 'ag_aceitar',
+        intent: 'aceitar_convite',
+        label: 'Aceitar convite e estreitar relacionamento',
+        previewHint: 'Melhora abertura com o empresário e rede de contatos',
+      },
+      {
+        id: 'ag_negociar',
+        intent: 'negociar_solucao',
+        label: 'Agradecer e propor reunião objetiva no CT',
+        previewHint: 'Postura institucional equilibrada',
+      },
+      {
+        id: 'ag_recusar',
+        intent: 'recusar_convite',
+        label: 'Recusar educadamente por foco no calendário',
+        previewHint: 'Mantém independência sem gerar grandes custos',
+      },
+    ];
+  }
+
+  if (turn === 1) {
+    return [
+      {
+        id: 'ag_explicar',
+        intent: 'explicar_decisao',
+        label: 'Explicar o planejamento esportivo do clube',
+        previewHint: 'Transparência institucional com o representante',
+      },
+      {
+        id: 'ag_negociar',
+        intent: 'negociar_solucao',
+        label: 'Mostrar abertura para construir uma solução conjunta',
+        previewHint: 'Aproxima o agente e melhora relacionamento',
+      },
+      {
+        id: 'ag_profissionalismo',
+        intent: 'profissionalismo',
+        label: 'Deixar claro que decisões técnicas são do clube',
+        previewHint: 'Marca autoridade — agentes duros podem resistir',
+      },
+      {
+        id: 'ag_encerrar',
+        intent: 'encerrar',
+        label: 'Agradecer o contato e encerrar por enquanto',
+        previewHint: 'Encerra sem compromisso',
+      },
+    ];
+  }
+
+  return [
+    {
+      id: 'ag_t2_aproximar',
+      intent: 'negociar_solucao',
+      label: 'Manter canal aberto para a próxima janela',
+      previewHint: 'Fecha com cordialidade e confiança',
+    },
+    {
+      id: 'ag_t2_firme',
+      intent: 'profissionalismo',
+      label: 'Reforçar os limites do clube e encerrar',
+      previewHint: 'Encerra em tom firme',
+    },
+    {
+      id: 'ag_t2_encerrar',
+      intent: 'encerrar',
+      label: 'Encerrar conversa',
+      previewHint: 'Finaliza imediatamente',
+    },
+  ];
+}
+
+export function startChainedDialogue(
+  state: GameState,
+  params: {
+    targetType: 'player' | 'agent';
+    entityId: string;
+    situationId?: string;
+    situationKind?: DialogueSituationKind;
+    relatedPlayerId?: string;
+  },
+): { state: GameState; session: ChainedDialogueSession | null; error?: string } {
+  const migrated = migrateBehavioralSystemState(state);
+  const system = migrated.behaviorSystem!;
+  const userClub = migrated.clubs[migrated.userClubId];
+
+  if (params.targetType === 'player') {
+    const player = migrated.players[params.entityId];
+    if (!player || player.clubId !== userClub.id || !player.behavior) {
+      return { state: migrated, session: null, error: 'Atleta indisponível para conversa.' };
+    }
+
+    const pending = params.situationId
+      ? system.pendingSituations.find((s) => s.id === params.situationId)
+      : system.pendingSituations.find((s) => s.entityId === player.id && !s.resolved);
+
+    const kind: DialogueSituationKind =
+      params.situationKind ||
+      pending?.kind ||
+      (player.behavior.personalLife.activeEffect?.sentiment === 'negativo'
+        ? 'vida_pessoal'
+        : player.behavior.coachRelation.consecutiveBenchRounds >= 3
+          ? 'reserva_insatisfeito'
+          : 'iniciativa_treinador');
+
+    const relatedPlayerId = params.relatedPlayerId || pending?.relatedPlayerId;
+    const relatedPlayer = relatedPlayerId ? migrated.players[relatedPlayerId] : undefined;
+    const traits = getPersonalityTraits(player);
+    const brokenMemory = player.behavior.memories.find((m) => m.kind === 'promessa_quebrada');
+    const positiveMemory = player.behavior.memories.find(
+      (m) => m.kind === 'promessa_cumprida' || m.kind === 'reconciliacao',
+    );
+
+    let openingText = '';
+    let title = `Conversa com ${player.name}`;
+    const initiatedBy: 'character' | 'manager' = pending ? 'character' : 'manager';
+
+    if (kind === 'reserva_insatisfeito') {
+      title = 'Cobrança por mais minutos';
+      openingText =
+        traits.temperament <= 45
+          ? `Com todo respeito, estou treinando bem e mal entro nos jogos. Não vim para ficar assistindo do banco. Quero saber qual é a real comigo.`
+          : `Presidente, vim conversar com franqueza. Sinto que posso ajudar muito mais em campo e fico inquieto vendo as rodadas passarem sem sequência.`;
+    } else if (kind === 'promessa_quebrada') {
+      title = 'Promessa não cumprida';
+      openingText = `A gente tinha combinado um caminho e o prazo passou sem acontecer. Para mim palavra vale muito — como vou confiar no que vem pela frente agora?`;
+    } else if (kind === 'conflito_vestiario') {
+      title = 'Mediação de atrito no CT';
+      openingText = `O clima com ${relatedPlayer?.name || 'o companheiro'} esquentou no treino. Não quero prejudicar o ${userClub.shortName}, mas também não vou engolir falta de respeito quieto.`;
+    } else if (kind === 'vida_pessoal') {
+      title = `Apoio pessoal · ${player.behavior.personalLife.activeEffect?.label || 'Momento fora de campo'}`;
+      openingText = `Agradeço por abrir espaço para conversar. ${player.behavior.personalLife.activeEffect?.summary || 'Estou atravessando uma fase pessoal intensa fora de campo'} e tenho feito o possível para não deixar isso atrapalhar o clube.`;
+    } else if (kind === 'substituicao_tensa') {
+      title = 'Reação após substituição';
+      openingText = `Saí de cabeça quente no último jogo porque sentia que ainda podia decidir. Não gostei de sair tão cedo e queria entender o motivo.`;
+    } else if (kind === 'oportunidade_base') {
+      title = 'Espaço no elenco profissional';
+      openingText = `Tenho me dedicado todos os dias na base e sinto que estou pronto para treinar ou ter minutos no profissional. O clube vê esse passo próximo?`;
+    } else {
+      title = `Alinhamento individual · ${player.name}`;
+      if (brokenMemory) {
+        openingText = `Pode falar. Ainda tenho na memória aquela promessa que não se cumpriu (${brokenMemory.summary.toLowerCase()}), então prefiro uma conversa bem direta hoje.`;
+      } else if (positiveMemory) {
+        openingText = `Sempre bom conversar com vocês. Lembro bem de como cumpriram o que combinamos antes, então estou aberto para ouvir o que pensam para as próximas rodadas.`;
+      } else if (traits.loyalty >= 75) {
+        openingText = `Estou sempre à disposição pelo ${userClub.shortName}. O que você gostaria de alinhar comigo nesta semana?`;
+      } else {
+        openingText = `Vamos conversar. Como a diretoria e a comissão avaliam meu momento atual no elenco?`;
+      }
+    }
+
+    const session: ChainedDialogueSession = {
+      id: `dlg_${player.id}_${migrated.season}_${migrated.currentRound}_${Date.now()}`,
+      targetType: 'player',
+      entityId: player.id,
+      entityName: player.name,
+      entitySubtitle:
+        player.squadLevel === 'youth'
+          ? `Base (${player.youthCategory?.toUpperCase() || 'SUB-20'}) · ${player.position}`
+          : `${player.position} · ${player.age} anos · ${player.behavior.coachRelation.statusLabel}`,
+      relatedPlayerId,
+      situationKind: kind,
+      situationId: pending?.id,
+      initiatedBy,
+      title,
+      season: migrated.season,
+      round: migrated.currentRound,
+      turn: 1,
+      maxTurns: 2,
+      status: 'ativa',
+      messages: [
+        {
+          id: `msg_open_${Date.now()}`,
+          turn: 1,
+          sender: 'character',
+          senderName: player.name,
+          text: openingText,
+        },
+      ],
+      availableChoices: getPlayerSituationChoices(kind, 1, player, Boolean(brokenMemory)),
+      chosenIntents: [],
+    };
+
+    return {
+      state: {
+        ...migrated,
+        behaviorSystem: {
+          ...system,
+          activeDialogues: {
+            ...system.activeDialogues,
+            [player.id]: session,
+          },
+        },
+      },
+      session,
+    };
+  }
+
+  // Agent chained dialogue
+  const agent: PlayerAgent | undefined = migrated.negotiations?.agents?.[params.entityId];
+  if (!agent) {
+    return { state: migrated, session: null, error: 'Empresário não encontrado.' };
+  }
+  const outreach = params.situationId
+    ? system.agentOutreaches.find((o) => o.id === params.situationId)
+    : system.agentOutreaches.find((o) => o.agentId === agent.id && o.status === 'pendente');
+
+  const kind: DialogueSituationKind =
+    outreach?.kind === 'convite_social' ? 'convite_empresario' : 'abordagem_empresario';
+  const relatedPlayer = outreach?.playerId ? migrated.players[outreach.playerId] : undefined;
+  const agRel = migrated.negotiations?.agentRelations?.[agent.id]?.score ?? 55;
+
+  let openingText = '';
+  if (outreach?.kind === 'convite_social') {
+    openingText = `Olá, Presidente. Estou reunindo alguns dirigentes e parceiros de mercado esta semana e seria ótimo contar com a presença do ${userClub.shortName} para estreitarmos laços.`;
+  } else if (outreach?.kind === 'apresentar_jogador' && relatedPlayer) {
+    openingText = `Trago uma oportunidade que encaixa no perfil do ${userClub.shortName}: ${relatedPlayer.name} (${relatedPlayer.position}, ${relatedPlayer.age} anos). Se houver interesse, posso facilitar a ponte.`;
+  } else if (outreach?.kind === 'sugerir_transferencia' && relatedPlayer) {
+    openingText = `Precisamos ser pragmáticos sobre ${relatedPlayer.name}. O mercado já me procurou e, se ele não tiver espaço real aqui, talvez seja melhor trabalharmos uma saída organizada.`;
+  } else if (outreach?.kind === 'questionar_situacao' && relatedPlayer) {
+    openingText = `Estou acompanhando de perto a situação de ${relatedPlayer.name}. Ele quer ajudar, mas está preocupado com a falta de sequência. Qual é o plano do clube?`;
+  } else {
+    openingText =
+      agRel >= 65
+        ? `Sempre um prazer falar com o ${userClub.shortName}. Nossa agência valoriza a transparência de vocês — como podemos colaborar nesta janela?`
+        : agRel <= 42
+          ? `Espero que desta vez possamos ser mais objetivos. Nossas últimas conversas deixaram certa desconfiança, mas estou ouvindo.`
+          : `Boa tarde, Presidente. A ${agent.agencyName} está atenta aos movimentos do ${userClub.shortName}. Sobre o que deseja tratar?`;
+  }
+
+  const session: ChainedDialogueSession = {
+    id: `dlg_ag_${agent.id}_${migrated.season}_${migrated.currentRound}_${Date.now()}`,
+    targetType: 'agent',
+    entityId: agent.id,
+    entityName: agent.name,
+    entitySubtitle: `${agent.agencyName} · Empresário`,
+    relatedPlayerId: relatedPlayer?.id,
+    situationKind: kind,
+    situationId: outreach?.id,
+    initiatedBy: outreach ? 'character' : 'manager',
+    title: outreach ? outreach.headline : `Reunião com ${agent.name}`,
+    season: migrated.season,
+    round: migrated.currentRound,
+    turn: 1,
+    maxTurns: 2,
+    status: 'ativa',
+    messages: [
+      {
+        id: `msg_ag_open_${Date.now()}`,
+        turn: 1,
+        sender: 'character',
+        senderName: agent.name,
+        text: openingText,
+      },
+    ],
+    availableChoices: getAgentChoices(kind, 1),
+    chosenIntents: [],
+  };
+
+  return {
+    state: {
+      ...migrated,
+      behaviorSystem: {
+        ...system,
+        activeDialogues: {
+          ...system.activeDialogues,
+          [agent.id]: session,
+        },
+      },
+    },
+    session,
+  };
+}
+
+export function advanceChainedDialogueTurn(
+  state: GameState,
+  entityId: string,
+  choiceId: string,
+): { state: GameState; session: ChainedDialogueSession | null; impactSummary: string } {
+  const migrated = migrateBehavioralSystemState(state);
+  const system = migrated.behaviorSystem!;
+  const session = system.activeDialogues[entityId];
+  if (!session || session.status !== 'ativa') {
+    return { state: migrated, session: session || null, impactSummary: '' };
+  }
+
+  const choice = session.availableChoices.find((c) => c.id === choiceId);
+  if (!choice) {
+    return { state: migrated, session, impactSummary: '' };
+  }
+
+  const userClub = migrated.clubs[migrated.userClubId];
+  const managerName = migrated.owner.name;
+  const nextPlayers = { ...migrated.players };
+  const nextPlayerTrust = { ...(migrated.playerTrust || {}) };
+  let nextNegotiations = migrated.negotiations ? { ...migrated.negotiations } : undefined;
+  const dr = {
+    ...system.dressingRooms[userClub.id],
+    relations: [...(system.dressingRooms[userClub.id]?.relations || [])],
+  };
+  let generatedNews: NewsArticle | null = null;
+
+  const isClosing = choice.intent === 'encerrar' || session.turn >= session.maxTurns;
+  const nextTurn = session.turn + 1;
+
+  const managerMsg: DialogueTurnMessage = {
+    id: `msg_mgr_${Date.now()}_${session.turn}`,
+    turn: session.turn,
+    sender: 'manager',
+    senderName: managerName,
+    text: choice.label,
+  };
+
+  let characterReply = '';
+  let toneTag = 'Equilibrado';
+  let impactSummary = '';
+
+  if (session.targetType === 'player') {
+    let player = nextPlayers[entityId];
+    if (!player || !player.behavior) {
+      return { state: migrated, session: null, impactSummary: '' };
+    }
+    const traits = getPersonalityTraits(player);
+    const rel = { ...player.behavior.coachRelation };
+    const hasBrokenPromise = player.behavior.memories.some((m) => m.kind === 'promessa_quebrada');
+    let moraleDelta = 0;
+    let trustDelta = 0;
+    let respectDelta = 0;
+    let fairnessDelta = 0;
+    let projectDelta = 0;
+    let createdPromise: PlayerBehavioralPromise | null = null;
+    let memorySummary = '';
+    let memoryKind: PlayerMemoryKind = 'conversa';
+    let memorySentiment: 'positivo' | 'neutro' | 'negativo' = 'neutro';
+
+    switch (choice.intent) {
+      case 'compreensao':
+        if (session.situationKind === 'vida_pessoal') {
+          trustDelta = 9;
+          respectDelta = 6;
+          projectDelta = 6;
+          moraleDelta = 5;
+          toneTag = 'Acolhedor';
+          characterReply = `Obrigado mesmo por entender o momento humano além do campo. Esse respaldo faz toda a diferença para eu retribuir ao ${userClub.shortName}.`;
+          memorySummary = 'Sentiu forte apoio humano do clube em um momento pessoal delicado.';
+          memorySentiment = 'positivo';
+        } else if (traits.temperament <= 44 && session.situationKind === 'promessa_quebrada') {
+          trustDelta = 3;
+          respectDelta = 4;
+          moraleDelta = 2;
+          toneTag = 'Cauteloso';
+          characterReply = `Valorizo você assumir o erro em vez de inventar desculpa, mas vou precisar ver atitude prática nas próximas semanas.`;
+          memorySummary = 'Aceitou pedido de desculpas após promessa quebrada, mas segue em alerta.';
+          memorySentiment = 'neutro';
+        } else {
+          trustDelta = 5;
+          fairnessDelta = 4;
+          moraleDelta = 3;
+          toneTag = 'Receptivo';
+          characterReply = `Bom ouvir que vocês acompanham meu esforço no dia a dia. Vou continuar focado para estar pronto quando surgir a brecha.`;
+          memorySummary = 'Teve conversa aberta com o comando e saiu sentindo-se ouvido.';
+          memorySentiment = 'positivo';
+        }
+        break;
+
+      case 'profissionalismo':
+        if (session.situationKind === 'vida_pessoal') {
+          trustDelta = -10;
+          respectDelta = -6;
+          moraleDelta = -6;
+          toneTag = 'Magoado';
+          characterReply = `Eu sei das minhas obrigações, mas esperava um mínimo de sensibilidade num momento difícil. Vou cumprir meu contrato, mas isso marca.`;
+          memorySummary = 'Sentiu frieza do comando ao compartilhar uma dificuldade pessoal.';
+          memorySentiment = 'negativo';
+        } else if (traits.professionalism >= 72 && traits.temperament >= 55) {
+          respectDelta = 6;
+          trustDelta = 2;
+          moraleDelta = 2;
+          toneTag = 'Profissional';
+          characterReply = `Justo. Cobrança faz parte de clube grande — vou responder trabalhando ainda mais forte no CT.`;
+          memorySummary = 'Reagiu com maturidade a uma cobrança direta por profissionalismo.';
+          memorySentiment = 'positivo';
+        } else {
+          // Backfires on temperamental / vain / low-professionalism players!
+          trustDelta = -8;
+          fairnessDelta = -7;
+          moraleDelta = -5;
+          toneTag = 'Defensivo';
+          characterReply = `Fácil cobrar profissionalismo quando não é você ficando de fora sem explicação. Essa postura só afasta o grupo.`;
+          memorySummary = 'Reagiu mal a uma cobrança ríspida e aumentou o desgaste com o comando.';
+          memorySentiment = 'negativo';
+        }
+        break;
+
+      case 'prometer_oportunidades':
+        if (hasBrokenPromise) {
+          trustDelta = -3;
+          fairnessDelta = -2;
+          moraleDelta = -1;
+          toneTag = 'Desconfiado';
+          characterReply = `Você já prometeu antes e não cumpriu. Vou cobrar em campo, mas não espere que eu acredite só na palavra desta vez.`;
+          memorySummary = 'Recebeu nova promessa com ceticismo por causa de histórico quebrado.';
+          memorySentiment = 'negativo';
+        } else {
+          trustDelta = 7;
+          fairnessDelta = 6;
+          moraleDelta = 5;
+          toneTag = 'Motivado';
+          characterReply =
+            player.squadLevel === 'youth'
+              ? `É tudo o que eu queria ouvir! Vou dar a vida nos treinos para honrar essa chance no profissional.`
+              : `Combinado. Vou corresponder quando entrar — só peço que cumpram o que está sendo dito aqui.`;
+          memoryKind = 'promessa_feita';
+          memorySummary =
+            player.squadLevel === 'youth'
+              ? 'Recebeu promessa de espaço no profissional nas próximas rodadas.'
+              : 'Recebeu promessa de oportunidades nas próximas 3 rodadas.';
+          memorySentiment = 'positivo';
+        }
+        if (!player.behavior.activePromises.some((pr) => pr.status === 'ativa')) {
+          const promiseKind: BehavioralPromiseKind =
+            player.squadLevel === 'youth' ? 'espaco_base' : 'mais_minutos';
+          const deadlineRound = Math.min(migrated.totalRounds, migrated.currentRound + 3);
+          createdPromise = {
+            id: `pr_${player.id}_${migrated.season}_${migrated.currentRound}`,
+            kind: promiseKind,
+            description:
+              promiseKind === 'espaco_base'
+                ? 'Promover ao profissional nas próximas rodadas'
+                : 'Atuar em pelo menos 2 das próximas 3 rodadas',
+            madeSeason: migrated.season,
+            madeRound: migrated.currentRound,
+            deadlineSeason: migrated.season,
+            deadlineRound,
+            status: 'ativa',
+            targetMatches: promiseKind === 'mais_minutos' ? 2 : undefined,
+            progressMatches: 0,
+          };
+        }
+        break;
+
+      case 'explicar_decisao':
+        if (traits.vanity >= 76 && traits.temperament <= 46) {
+          trustDelta = -2;
+          respectDelta = 1;
+          moraleDelta = -2;
+          toneTag = 'Contrariado';
+          characterReply = `Entendi o seu ponto, mas continuo achando que eu deveria estar em campo. Não concordo com essa leitura.`;
+          memorySummary = 'Discordou das justificativas técnicas sobre sua utilização.';
+          memorySentiment = 'negativo';
+        } else {
+          respectDelta = 6;
+          fairnessDelta = 6;
+          trustDelta = 3;
+          moraleDelta = 2;
+          toneTag = 'Esclarecido';
+          characterReply = `Agradeço a transparência. Mesmo querendo jogar mais, saber exatamente o critério ajuda a trabalhar em cima do que falta.`;
+          memorySummary = 'Valorizou a transparência nas explicações sobre decisões técnicas.';
+          memorySentiment = 'positivo';
+        }
+        rel.subbedEarlyFriction = 0;
+        break;
+
+      case 'mediar': {
+        const conflictRel = dr.relations.find(
+          (r) => r.type === 'conflito' && (r.playerAId === player.id || r.playerBId === player.id),
+        );
+        if (conflictRel) {
+          const otherId = conflictRel.playerAId === player.id ? conflictRel.playerBId : conflictRel.playerAId;
+          const otherPlayer = nextPlayers[otherId];
+          conflictRel.type = 'respeito';
+          conflictRel.strength = 22;
+          conflictRel.lastUpdatedRound = migrated.currentRound;
+          conflictRel.note = `Mediação da diretoria encerrou o atrito entre ${player.name} e ${otherPlayer?.name || 'colega'}.`;
+          if (otherPlayer) {
+            nextPlayers[otherId] = recordPlayerMemory(
+              { ...otherPlayer, morale: clamp(otherPlayer.morale + 3, 18, 99) },
+              {
+                id: `mem_rec_${migrated.season}_${migrated.currentRound}_${otherId}`,
+                season: migrated.season,
+                round: migrated.currentRound,
+                kind: 'reconciliacao',
+                summary: `Reconciliou-se com ${player.name} após mediação do comando.`,
+                sentiment: 'positivo',
+                impactWeight: 6,
+                relatedEntityId: player.id,
+                relatedEntityName: player.name,
+              },
+            );
+          }
+          trustDelta = 6;
+          respectDelta = 7;
+          moraleDelta = 4;
+          toneTag = 'Conciliador';
+          characterReply = `Certo. Pelo bem do ${userClub.shortName}, vou conversar com ${otherPlayer?.name || 'ele'} e zerar essa história hoje mesmo.`;
+          memoryKind = 'reconciliacao';
+          memorySummary = `Reconciliou-se com ${otherPlayer?.name || 'colega'} após mediação no vestiário.`;
+          memorySentiment = 'positivo';
+        } else {
+          trustDelta = 3;
+          moraleDelta = 2;
+          toneTag = 'Conciliador';
+          characterReply = `Pode contar comigo para manter o ambiente leve no CT.`;
+        }
+        break;
+      }
+
+      case 'elogiar':
+        if (traits.vanity >= 65 || traits.loyalty >= 65) {
+          trustDelta = 7;
+          projectDelta = 6;
+          moraleDelta = 5;
+          toneTag = 'Valorizado';
+          characterReply = `Fico muito feliz com o reconhecimento. Sinto que meu trabalho é visto aqui e quero retribuir dentro de campo.`;
+          memorySummary = 'Recebeu reconhecimento individual que fortaleceu identificação com o clube.';
+          memorySentiment = 'positivo';
+        } else {
+          trustDelta = 4;
+          moraleDelta = 3;
+          toneTag = 'Motivado';
+          characterReply = `Obrigado pela confiança. Seguirei mantendo o foco para ajudar a equipe.`;
+        }
+        break;
+
+      case 'negociar_solucao':
+        trustDelta = 5;
+        respectDelta = 5;
+        fairnessDelta = 5;
+        moraleDelta = 3;
+        toneTag = 'Construtivo';
+        if (session.situationKind === 'promessa_quebrada') {
+          characterReply = `Fechado. Preferia que tudo tivesse ocorrido antes, mas um plano honesto agora já mostra respeito.`;
+          memorySummary = 'Chegou a um novo alinhamento honesto após ruído anterior.';
+        } else {
+          characterReply = `Esse equilíbrio funciona para mim. Vamos seguir trabalhando juntos com clareza.`;
+          memorySummary = 'Alinhou solução prática em conversa direta com o comando.';
+        }
+        memorySentiment = 'positivo';
+        break;
+
+      case 'encerrar':
+      default:
+        toneTag = 'Encerrado';
+        characterReply = `Tudo bem, vamos seguir a rotina de treinos e conversar novamente quando precisar.`;
+        break;
+    }
+
+    rel.trust = clamp(rel.trust + trustDelta, 5, 100);
+    rel.respect = clamp(rel.respect + respectDelta, 5, 100);
+    rel.fairnessPerception = clamp(rel.fairnessPerception + fairnessDelta, 5, 100);
+    rel.projectIdentification = clamp(rel.projectIdentification + projectDelta, 5, 100);
+    rel.lastUpdatedSeason = migrated.season;
+    rel.lastUpdatedRound = migrated.currentRound;
+    const { status, statusLabel } = deriveCoachRelationStatus(rel);
+
+    const updatedPromises = createdPromise
+      ? [...player.behavior.activePromises, createdPromise].slice(-6)
+      : player.behavior.activePromises;
+
+    player = {
+      ...player,
+      morale: clamp(player.morale + moraleDelta, 18, 99),
+      behavior: {
+        ...player.behavior,
+        coachRelation: { ...rel, status, statusLabel },
+        activePromises: updatedPromises,
+      },
+    };
+
+    if (memorySummary) {
+      player = recordPlayerMemory(player, {
+        id: `mem_dlg_${migrated.season}_${migrated.currentRound}_${player.id}_${session.turn}_${choice.intent}`,
+        season: migrated.season,
+        round: migrated.currentRound,
+        kind: memoryKind,
+        summary: memorySummary,
+        sentiment: memorySentiment,
+        impactWeight: createdPromise || memoryKind === 'reconciliacao' ? 7 : 5,
+      });
+    }
+
+    // Recompute standing/situation tag
+    const isStarter = userClub.tactics.starterIds.includes(player.id);
+    player = {
+      ...player,
+      behavior: {
+        ...player.behavior!,
+        currentSituationTag: derivePlayerSituationTag(
+          player,
+          player.behavior!.coachRelation,
+          player.behavior!.personalLife,
+          isStarter,
+          dr.relations,
+        ),
+        squadStandingLabel: deriveSquadStandingLabel(player, isStarter, dr),
+      },
+    };
+
+    nextPlayers[player.id] = player;
+    nextPlayerTrust[player.id] = clamp(
+      Math.round((nextPlayerTrust[player.id] ?? rel.trust) * 0.4 + rel.trust * 0.6),
+      10,
+      100,
+    );
+
+    // Sync with negotiations.playerRelations if present
+    if (nextNegotiations) {
+      const existingPr = nextNegotiations.playerRelations?.[player.id];
+      const delta = Math.round((trustDelta + respectDelta) * 0.5);
+      nextNegotiations = {
+        ...nextNegotiations,
+        playerRelations: {
+          ...(nextNegotiations.playerRelations || {}),
+          [player.id]: {
+            entityId: player.id,
+            entityType: 'player',
+            score: clamp((existingPr?.score ?? 58) + delta, 10, 100),
+            completedDeals: existingPr?.completedDeals ?? 0,
+            failedNegotiations: existingPr?.failedNegotiations ?? 0,
+            rejectedOffers: existingPr?.rejectedOffers ?? 0,
+            promisesKept: existingPr?.promisesKept ?? 0,
+            promisesBroken: existingPr?.promisesBroken ?? 0,
+            rivalryLevel: existingPr?.rivalryLevel ?? 0,
+            lastInteractionSeason: migrated.season,
+            lastInteractionRound: migrated.currentRound,
+            recentNote: memorySummary || `Conversa no gabinete (${toneTag})`,
+          },
+        },
+      };
+    }
+
+    // Publish news on major loyalty/reconciliation statements
+    if (isClosing && memoryKind === 'reconciliacao') {
+      generatedNews = createBehavioralNewsArticle({
+        id: `news_beh_reconcile_${migrated.season}_${migrated.currentRound}_${player.id}`,
+        season: migrated.season,
+        round: migrated.currentRound,
+        category: 'diretoria',
+        headline: `Paz selada no CT: mediação encerra atrito envolvendo ${player.name} no ${userClub.shortName}`,
+        summary: `A diretoria conduziu conversa direta no vestiário e o ambiente voltou à normalidade para a sequência da temporada.`,
+        relatedClubId: userClub.id,
+        relatedPlayerId: player.id,
+      });
+    } else if (isClosing && rel.status === 'aliado' && traits.loyalty >= 74 && trustDelta >= 5) {
+      generatedNews = createBehavioralNewsArticle({
+        id: `news_beh_stay_${migrated.season}_${migrated.currentRound}_${player.id}`,
+        season: migrated.season,
+        round: migrated.currentRound,
+        category: 'diretoria',
+        headline: `Identificação: ${player.name} reforça desejo de seguir fazendo história no ${userClub.shortName}`,
+        summary: `Após diálogo positivo com a cúpula do clube, ${player.name} sinalizou total comprometimento com o projeto esportivo.`,
+        relatedClubId: userClub.id,
+        relatedPlayerId: player.id,
+      });
+    }
+
+    const parts: string[] = [];
+    if (moraleDelta !== 0) parts.push(`Moral ${moraleDelta > 0 ? '+' : ''}${moraleDelta}`);
+    if (trustDelta !== 0) parts.push(`Confiança ${trustDelta > 0 ? '+' : ''}${trustDelta}`);
+    if (createdPromise) parts.push(`Promessa registrada até S${createdPromise.deadlineRound}`);
+    if (memoryKind === 'reconciliacao') parts.push('Conflito resolvido no vestiário');
+    impactSummary = parts.length > 0 ? parts.join(' · ') : 'Diálogo registrado';
+  } else {
+    // Agent turn resolution
+    const agent = nextNegotiations?.agents?.[entityId];
+    if (!agent || !nextNegotiations) {
+      return { state: migrated, session: null, impactSummary: '' };
+    }
+    let relDelta = 0;
+    switch (choice.intent) {
+      case 'aceitar_convite':
+        relDelta = 9;
+        toneTag = 'Parceria';
+        characterReply = `Excelente! O encontro foi produtivo e fortaleceu muito a ponte entre a ${agent.agencyName} e o ${userClub.shortName}. Conte comigo nas próximas janelas.`;
+        break;
+      case 'recusar_convite':
+        relDelta = agent.patience >= 4 ? -1 : -4;
+        toneTag = 'Formal';
+        characterReply = `Compreendo a agenda apertada. Fica para uma próxima oportunidade — seguimos em contato profissional.`;
+        break;
+      case 'negociar_solucao':
+        relDelta = 6;
+        toneTag = 'Construtivo';
+        characterReply = `Ótimo ouvir abertura da diretoria. Vamos manter esse canal direto para construir boas operações para os dois lados.`;
+        break;
+      case 'explicar_decisao':
+        relDelta = agent.careerFocus >= 70 ? 4 : 1;
+        toneTag = 'Transparente';
+        characterReply = `Agradeço pela clareza sobre o projeto esportivo. Vou repassar essa leitura ao atleta e acompanhar a evolução nas próximas rodadas.`;
+        break;
+      case 'profissionalismo':
+        relDelta = agent.loyaltyBias >= 68 ? -2 : -7;
+        toneTag = 'Tenso';
+        characterReply = `Respeito a autonomia do clube, mas também defendo a carreira dos meus clientes. Se o cenário não melhorar, o mercado tem outras portas.`;
+        break;
+      default:
+        relDelta = 0;
+        toneTag = 'Encerrado';
+        characterReply = `Perfeito, seguimos conversando ao longo da temporada.`;
+        break;
+    }
+
+    const prevRel = nextNegotiations.agentRelations?.[agent.id];
+    const nextScore = clamp((prevRel?.score ?? 55) + relDelta, 10, 100);
+    nextNegotiations = {
+      ...nextNegotiations,
+      agentRelations: {
+        ...(nextNegotiations.agentRelations || {}),
+        [agent.id]: {
+          entityId: agent.id,
+          entityType: 'agent',
+          score: nextScore,
+          completedDeals: prevRel?.completedDeals ?? 0,
+          failedNegotiations: prevRel?.failedNegotiations ?? 0,
+          rejectedOffers: prevRel?.rejectedOffers ?? 0,
+          promisesKept: prevRel?.promisesKept ?? 0,
+          promisesBroken: prevRel?.promisesBroken ?? 0,
+          rivalryLevel: prevRel?.rivalryLevel ?? 0,
+          lastInteractionSeason: migrated.season,
+          lastInteractionRound: migrated.currentRound,
+          recentNote: `Conversa sobre ${session.title} (${toneTag})`,
+        },
+      },
+    };
+    impactSummary =
+      relDelta !== 0
+        ? `Relação com ${agent.name} ${relDelta > 0 ? '+' : ''}${relDelta} (${nextScore}/100)`
+        : `Contato registrado com ${agent.agencyName}`;
+  }
+
+  const charMsg: DialogueTurnMessage = {
+    id: `msg_char_${Date.now()}_${session.turn}`,
+    turn: session.turn,
+    sender: 'character',
+    senderName: session.entityName,
+    text: characterReply,
+    toneTag,
+  };
+
+  const nextMessages = [...session.messages, managerMsg, charMsg];
+  const nextChoices: DialogueChoiceOption[] = isClosing
+    ? []
+    : session.targetType === 'player'
+      ? getPlayerSituationChoices(
+          session.situationKind,
+          nextTurn,
+          nextPlayers[entityId],
+          Boolean(nextPlayers[entityId]?.behavior?.memories.some((m) => m.kind === 'promessa_quebrada')),
+        )
+      : getAgentChoices(session.situationKind, nextTurn);
+
+  const updatedSession: ChainedDialogueSession = {
+    ...session,
+    turn: isClosing ? session.turn : nextTurn,
+    status: isClosing ? 'concluida' : 'ativa',
+    messages: nextMessages,
+    availableChoices: nextChoices,
+    outcomeSummary: isClosing ? impactSummary : session.outcomeSummary,
+    chosenIntents: [...session.chosenIntents, choice.intent],
+  };
+
+  // Mark linked situation / outreach resolved when closing
+  const nextPendingSituations = isClosing
+    ? system.pendingSituations.map((s) =>
+        s.id === session.situationId || (s.entityId === entityId && s.kind === session.situationKind)
+          ? { ...s, resolved: true }
+          : s,
+      )
+    : system.pendingSituations;
+
+  const nextAgentOutreaches = isClosing
+    ? system.agentOutreaches.map((o) =>
+        o.id === session.situationId || (session.targetType === 'agent' && o.agentId === entityId && o.status === 'pendente')
+          ? { ...o, status: 'respondida' as const }
+          : o,
+      )
+    : system.agentOutreaches;
+
+  // Recompute dressing room atmosphere if player dialogue changed morale/conflict
+  const seniorSquad = Object.values(nextPlayers).filter(
+    (p) => p.clubId === userClub.id && isSeniorSquadPlayer(p),
+  );
+  const drMetrics = computeDressingRoomAtmosphere(seniorSquad, dr.relations, dr.leaderIds);
+  dr.atmosphere = drMetrics.atmosphere;
+  dr.cohesionLabel = drMetrics.cohesionLabel;
+  dr.recentSummary = drMetrics.recentSummary;
+
+  const nextRecentSummaries = isClosing
+    ? [
+        {
+          id: updatedSession.id,
+          entityId,
+          entityName: session.entityName,
+          season: migrated.season,
+          round: migrated.currentRound,
+          outcomeSummary: impactSummary,
+        },
+        ...system.recentDialogueSummaries,
+      ].slice(0, 20)
+    : system.recentDialogueSummaries;
+
+  return {
+    state: {
+      ...migrated,
+      players: nextPlayers,
+      playerTrust: nextPlayerTrust,
+      negotiations: nextNegotiations,
+      newsFeed: generatedNews ? prependNewsArticles(migrated.newsFeed, [generatedNews]) : migrated.newsFeed,
+      behaviorSystem: {
+        ...system,
+        dressingRooms: {
+          ...system.dressingRooms,
+          [userClub.id]: dr,
+        },
+        pendingSituations: nextPendingSituations,
+        agentOutreaches: nextAgentOutreaches,
+        activeDialogues: {
+          ...system.activeDialogues,
+          [entityId]: updatedSession,
+        },
+        recentDialogueSummaries: nextRecentSummaries,
+      },
+    },
+    session: updatedSession,
+    impactSummary,
+  };
+}
+
+/**
+ * Multi-season carryover: preserves memories, evolves long-term relationships & dressing room,
+ * cleans retired/departed ties, and refreshes captain/leaders for the new season.
+ */
+export function advanceBehavioralSeason(
+  state: GameState,
+  finishedSeason: number,
+  nextSeason: number,
+): GameState {
+  const migrated = migrateBehavioralSystemState(state);
+  const userClub = migrated.clubs[migrated.userClubId];
+  const system = migrated.behaviorSystem;
+  if (!userClub || !system) return migrated;
+
+  const nextPlayers: Record<string, Player> = { ...migrated.players };
+  const starterSet = new Set(userClub.tactics.starterIds);
+
+  for (const [id, p] of Object.entries(nextPlayers)) {
+    if (p.clubId !== userClub.id || !isPlayerActive(p) || !p.behavior) continue;
+    const rel = { ...p.behavior.coachRelation };
+    // Gentle preseason reset of short-term bench/sub friction while preserving trust, respect & memories
+    rel.consecutiveBenchRounds = 0;
+    rel.subbedEarlyFriction = 0;
+    rel.opportunitySatisfaction = clamp(Math.round(rel.opportunitySatisfaction * 0.7 + 64 * 0.3), 25, 92);
+    rel.lastUpdatedSeason = nextSeason;
+    rel.lastUpdatedRound = 1;
+    const { status, statusLabel } = deriveCoachRelationStatus(rel);
+
+    const life: PlayerPersonalLife = {
+      ...p.behavior.personalLife,
+      cityAdaptation: clamp(p.behavior.personalLife.cityAdaptation + 10, 45, 98),
+      activeEffect: null,
+    };
+
+    // Expire or settle leftover promises from finished season
+    const carriedPromises = p.behavior.activePromises.filter(
+      (pr) => pr.status === 'ativa' && pr.deadlineSeason >= nextSeason,
+    );
+
+    nextPlayers[id] = {
+      ...p,
+      behavior: {
+        ...p.behavior,
+        coachRelation: { ...rel, status, statusLabel },
+        personalLife: life,
+        activePromises: carriedPromises,
+      },
+    };
+  }
+
+  const seniorSquad = Object.values(nextPlayers).filter(
+    (p) => p.clubId === userClub.id && isSeniorSquadPlayer(p),
+  );
+  const youthSquad = Object.values(nextPlayers).filter(
+    (p) => p.clubId === userClub.id && isYouthAcademyPlayer(p),
+  );
+  const validIds = new Set([...seniorSquad.map((p) => p.id), ...youthSquad.map((p) => p.id)]);
+
+  const prevDr = system.dressingRooms[userClub.id];
+  const carriedRelations = (prevDr?.relations || [])
+    .filter((r) => validIds.has(r.playerAId) && validIds.has(r.playerBId))
+    .map((r) => ({
+      ...r,
+      // Conflicts soften slightly across seasons unless unresolved
+      type: r.type === 'conflito' && r.strength > -60 ? ('rivalidade' as const) : r.type,
+      strength:
+        r.type === 'amizade' || r.type === 'mentoria'
+          ? clamp(r.strength + 3, -100, 100)
+          : r.strength,
+    }));
+
+  const sortedLeaders = [...seniorSquad].sort(
+    (a, b) => getPersonalityTraits(b).leadership - getPersonalityTraits(a).leadership,
+  );
+  const captainId =
+    prevDr?.captainId && validIds.has(prevDr.captainId)
+      ? prevDr.captainId
+      : sortedLeaders[0]?.id;
+  const leaderIds = sortedLeaders.slice(0, Math.min(3, sortedLeaders.length)).map((p) => p.id);
+
+  const metrics = computeDressingRoomAtmosphere(seniorSquad, carriedRelations, leaderIds);
+  const refreshedDr: DressingRoomState = {
+    ...(prevDr || buildInitialDressingRoom(userClub, seniorSquad, youthSquad, nextSeason, 1)),
+    captainId,
+    leaderIds,
+    relations: carriedRelations,
+    atmosphere: metrics.atmosphere,
+    cohesionLabel: metrics.cohesionLabel,
+    recentSummary:
+      finishedSeason > 0
+        ? `Início da T${nextSeason}: ${metrics.recentSummary}`
+        : metrics.recentSummary,
+  };
+
+  for (const p of [...seniorSquad, ...youthSquad]) {
+    const cur = nextPlayers[p.id];
+    if (cur?.behavior) {
+      nextPlayers[p.id] = {
+        ...cur,
+        behavior: {
+          ...cur.behavior,
+          currentSituationTag: derivePlayerSituationTag(
+            cur,
+            cur.behavior.coachRelation,
+            cur.behavior.personalLife,
+            starterSet.has(cur.id),
+            refreshedDr.relations,
+          ),
+          squadStandingLabel: deriveSquadStandingLabel(cur, starterSet.has(cur.id), refreshedDr),
+        },
+      };
+    }
+  }
+
+  return {
+    ...migrated,
+    players: nextPlayers,
+    behaviorSystem: {
+      ...system,
+      dressingRooms: {
+        ...system.dressingRooms,
+        [userClub.id]: refreshedDr,
+      },
+      pendingSituations: [],
+      agentOutreaches: [],
+      activeDialogues: {},
+      lastPersonalEventRound: 0,
+      lastAgentOutreachRound: 0,
+    },
+  };
+}
+
+/**
+ * Helper for UI: returns concise, human-centric behavioral details for a player (no raw personality number wall).
+ */
+export function getPlayerBehavioralOverview(
+  state: GameState,
+  player: Player,
+): {
+  coachStatusLabel: string;
+  coachStatus: CoachRelationshipStatus;
+  situationTag: string;
+  squadStandingLabel: string;
+  personalLifeSummary: string;
+  activeLifeEffect: ActivePersonalLifeEffect | null;
+  activePromises: PlayerBehavioralPromise[];
+  memories: PlayerMemoryEntry[];
+  relevantRelations: Array<{
+    id: string;
+    otherPlayerId: string;
+    otherPlayerName: string;
+    type: PeerRelationType;
+    typeLabel: string;
+    note: string;
+    sentiment: 'positivo' | 'neutro' | 'negativo';
+  }>;
+  pendingSituation?: PendingBehavioralSituation;
+} {
+  const beh = player.behavior;
+  const dr = player.clubId ? state.behaviorSystem?.dressingRooms?.[player.clubId] : undefined;
+
+  const peerLabels: Record<PeerRelationType, { label: string; sentiment: 'positivo' | 'neutro' | 'negativo' }> = {
+    amizade: { label: 'Amizade', sentiment: 'positivo' },
+    mentoria: { label: 'Mentoria', sentiment: 'positivo' },
+    respeito: { label: 'Respeito profissional', sentiment: 'positivo' },
+    disputa_posicao: { label: 'Disputa por vaga', sentiment: 'neutro' },
+    rivalidade: { label: 'Rivalidade interna', sentiment: 'negativo' },
+    conflito: { label: 'Conflito ativo', sentiment: 'negativo' },
+  };
+
+  const relevantRelations = (dr?.relations || [])
+    .filter((r) => r.playerAId === player.id || r.playerBId === player.id)
+    .map((r) => {
+      const otherId = r.playerAId === player.id ? r.playerBId : r.playerAId;
+      const other = state.players[otherId];
+      const meta = peerLabels[r.type];
+      return {
+        id: r.id,
+        otherPlayerId: otherId,
+        otherPlayerName: other?.name || 'Companheiro',
+        type: r.type,
+        typeLabel: meta.label,
+        note: r.note,
+        sentiment: meta.sentiment,
+      };
+    });
+
+  const life = beh?.personalLife;
+  let personalLifeSummary = 'Rotina pessoal estável e adaptada ao clube.';
+  if (life) {
+    const maritalLabel =
+      life.maritalStatus === 'casado'
+        ? 'Casado'
+        : life.maritalStatus === 'relacionamento'
+          ? 'Em relacionamento'
+          : life.maritalStatus === 'separado'
+            ? 'Separado'
+            : 'Solteiro';
+    const kidsLabel = life.hasChildren
+      ? life.childrenCount === 1
+        ? ' · 1 filho'
+        : ` · ${life.childrenCount} filhos`
+      : '';
+    const adaptLabel =
+      life.cityAdaptation >= 78
+        ? 'Totalmente adaptado à cidade'
+        : life.cityAdaptation >= 58
+          ? 'Adaptando-se bem à rotina local'
+          : 'Ainda em adaptação fora de campo';
+    personalLifeSummary = `${maritalLabel}${kidsLabel} · ${adaptLabel}`;
+  }
+
+  const pendingSituation = state.behaviorSystem?.pendingSituations.find(
+    (s) => s.entityId === player.id && !s.resolved,
+  );
+
+  return {
+    coachStatusLabel: beh?.coachRelation.statusLabel || 'Relação profissional',
+    coachStatus: beh?.coachRelation.status || 'profissional',
+    situationTag: beh?.currentSituationTag || 'Integrado ao grupo',
+    squadStandingLabel: beh?.squadStandingLabel || 'Integrado ao elenco',
+    personalLifeSummary,
+    activeLifeEffect: life?.activeEffect || null,
+    activePromises: (beh?.activePromises || []).filter((pr) => pr.status === 'ativa'),
+    memories: (beh?.memories || []).slice(0, 6),
+    relevantRelations,
+    pendingSituation,
+  };
+}
+
+export function countUrgentBehavioralAlerts(state: GameState): number {
+  const sys = state.behaviorSystem;
+  if (!sys) return 0;
+  const sits = sys.pendingSituations.filter((s) => !s.resolved).length;
+  const outs = sys.agentOutreaches.filter((o) => o.status === 'pendente').length;
+  return sits + outs;
+}

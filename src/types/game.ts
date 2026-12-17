@@ -96,6 +96,12 @@ export interface PlayerPersonality {
   composure: number; // 0-100
   loyalty: number; // 0-100
   consistency: number; // 0-100
+  leadership?: number; // 0-100 (dressing room & on-pitch authority)
+  vanity?: number; // 0-100 (sensitivity to spotlight/status)
+  resilience?: number; // 0-100 (bouncing back from slumps/setbacks)
+  sociability?: number; // 0-100 (bonding, friendships, adapting to group)
+  discipline?: number; // 0-100 (tactical adherence, training, card restraint)
+  competitiveness?: number; // 0-100 (drive to start, win duels, hunger)
 }
 
 export interface AttributeRange {
@@ -706,6 +712,7 @@ export interface Player {
   ambition: PlayerAmbition;
   clubId: string | null; // null = free agent / wonderkid prospect pool / retired
   isTransferListed: boolean;
+  transferRequested?: boolean;
   isHomegrown?: boolean;
   careerStatus?: PlayerCareerStatus; // defaults to 'active' for backward compatibility
   retiredSeason?: number;
@@ -737,6 +744,7 @@ export interface Player {
   marketInterestClubIds?: string[];
   agentId?: string;
   contract?: PlayerContractDetails;
+  behavior?: PlayerBehavioralProfile;
   seasonStats: PlayerSeasonStats;
   careerHistory: SeasonHistoryEntry[];
 }
@@ -829,6 +837,7 @@ export interface Fixture {
   winnerClubId?: string;
   penaltiesScore?: string;
   events?: MatchEvent[];
+  report?: MatchReport;
 }
 
 export interface CupRoundBracket {
@@ -857,9 +866,38 @@ export type MatchEventType =
   | 'yellow_card'
   | 'red_card'
   | 'substitution'
-  | 'key_pass';
+  | 'key_pass'
+  | 'foul'
+  | 'corner'
+  | 'injury'
+  | 'big_chance_missed'
+  | 'penalty_awarded'
+  | 'penalty_missed'
+  | 'goal_disallowed'
+  | 'controversy';
+
+export type MatchPlayPhase =
+  | 'construcao'
+  | 'progressao'
+  | 'criacao'
+  | 'finalizacao'
+  | 'contra_ataque'
+  | 'bola_parada'
+  | 'transicao'
+  | 'disputa';
+
+export type PitchThird = 'def' | 'mid' | 'atk';
+export type PitchCorridor = 'esquerdo' | 'central' | 'direito';
+
+export type MatchControversyType =
+  | 'penalti_contestado'
+  | 'gol_anulado'
+  | 'expulsao_controversa'
+  | 'falta_decisiva'
+  | 'erro_arbitragem';
 
 export interface MatchEvent {
+  id?: string;
   minute: number;
   team: 'home' | 'away';
   type: MatchEventType;
@@ -867,10 +905,211 @@ export interface MatchEvent {
   playerName: string;
   assistPlayerId?: string;
   assistPlayerName?: string;
+  secondaryPlayerId?: string;
+  secondaryPlayerName?: string;
   xg?: number;
   description: string;
-  x?: number; // 0-100 pitch coord
-  y?: number; // 0-100 pitch coord
+  x?: number; // 0-100 pitch coord (home attacks 0 -> 100)
+  y?: number; // 0-100 pitch coord (0 left touchline -> 100 right touchline)
+  phase?: MatchPlayPhase;
+  zone?: PitchThird;
+  corridor?: PitchCorridor;
+  isControversial?: boolean;
+  controversyType?: MatchControversyType;
+}
+
+export interface MatchTeamStats {
+  possessionPct: number;
+  shots: number;
+  shotsOnTarget: number;
+  shotsOffTarget: number;
+  bigChances: number;
+  bigChancesMissed: number;
+  xg: number;
+  passesAttempted: number;
+  passesCompleted: number;
+  passAccuracyPct: number;
+  tackles: number;
+  interceptions: number;
+  corners: number;
+  fouls: number;
+  yellowCards: number;
+  redCards: number;
+  saves: number;
+  substitutionsUsed: number;
+  counterAttacks: number;
+  setPieces: number;
+}
+
+export interface MatchPlayerRatingBreakdown {
+  base: number;
+  offensive: number;
+  playmaking: number;
+  defensive: number;
+  discipline: number;
+  resultImpact: number;
+}
+
+export interface MatchPlayerPerformance {
+  playerId: string;
+  playerName: string;
+  team: 'home' | 'away';
+  position: Position;
+  slotIndex: number;
+  started: boolean;
+  minutes: number;
+  subbedInMinute?: number;
+  subbedOutMinute?: number;
+  subbedEarlyFriction?: boolean;
+  injured?: boolean;
+  injuryRounds?: number;
+  goals: number;
+  assists: number;
+  xg: number;
+  xa: number;
+  shots: number;
+  shotsOnTarget: number;
+  keyPasses: number;
+  passesAttempted: number;
+  passesCompleted: number;
+  dribblesWon: number;
+  duelsWon: number;
+  duelsLost: number;
+  tackles: number;
+  interceptions: number;
+  foulsCommitted: number;
+  saves: number;
+  goalsConceded: number;
+  cleanSheet: boolean;
+  yellowCards: number;
+  redCards: number;
+  endFitness: number;
+  avgX: number; // 0-100 pitch length (home attacks left->right, away attacks right->left)
+  avgY: number; // 0-100 pitch width
+  heatmap: number[]; // 6 cols x 4 rows = 24 bins
+  offensiveActions: number;
+  defensiveActions: number;
+  rating: number;
+  ratingBreakdown: MatchPlayerRatingBreakdown;
+}
+
+export interface MatchShotTelemetry {
+  id: string;
+  minute: number;
+  team: 'home' | 'away';
+  playerId: string;
+  playerName: string;
+  x: number; // 0-100
+  y: number; // 0-100
+  xg: number;
+  isGoal: boolean;
+  onTarget: boolean;
+  isBigChance: boolean;
+  isPenalty?: boolean;
+  disallowed?: boolean;
+  phase: MatchPlayPhase;
+}
+
+export interface MatchSpatialPoint {
+  x: number; // 0-100
+  y: number; // 0-100
+  team: 'home' | 'away';
+  playerId: string;
+  minute: number;
+}
+
+export interface MatchSpatialData {
+  teamHeatmaps: {
+    home: number[]; // 10x6 = 60 bins
+    away: number[]; // 10x6 = 60 bins
+  };
+  zoneTime: {
+    homeDef: number; // % in x < 33.3
+    midfield: number; // % in 33.3..66.6
+    homeAtk: number; // % in x > 66.6
+  };
+  corridorUsage: {
+    home: { left: number; center: number; right: number };
+    away: { left: number; center: number; right: number };
+  };
+  recoveries: MatchSpatialPoint[];
+  creationZones: MatchSpatialPoint[];
+  shots: MatchShotTelemetry[];
+  momentum: number[]; // 18 intervals (5 min each), -100 away to +100 home
+}
+
+export interface MatchControversy {
+  id: string;
+  minute: number;
+  type: MatchControversyType;
+  benefitedTeam: 'home' | 'away';
+  affectedTeam: 'home' | 'away';
+  playerId?: string;
+  playerName?: string;
+  headline: string;
+  description: string;
+  impactOnScore: boolean;
+}
+
+export type MatchReactionSource =
+  | 'imprensa'
+  | 'torcida'
+  | 'treinador'
+  | 'auxiliar'
+  | 'diretoria'
+  | 'jogador';
+
+export type MatchReactionSentiment = 'positivo' | 'neutro' | 'critico' | 'tenso';
+
+export interface MatchReactionComment {
+  id: string;
+  source: MatchReactionSource;
+  authorName: string;
+  authorRole: string;
+  sentiment: MatchReactionSentiment;
+  headline?: string;
+  text: string;
+  relatedPlayerId?: string;
+}
+
+export interface MatchReport {
+  version: number;
+  fixtureId: string;
+  season: number;
+  round: number;
+  seed: number;
+  competitionName: string;
+  stageName: string;
+  isKnockout: boolean;
+  stadiumName: string;
+  homeClubId: string;
+  awayClubId: string;
+  homeClubName: string;
+  awayClubName: string;
+  homeShortName: string;
+  awayShortName: string;
+  homeFormation: FormationKey;
+  awayFormation: FormationKey;
+  homeGoals: number;
+  awayGoals: number;
+  winnerClubId?: string;
+  penaltiesScore?: string;
+  teamStats: {
+    home: MatchTeamStats;
+    away: MatchTeamStats;
+  };
+  players: Record<string, MatchPlayerPerformance>;
+  highlights: {
+    mvpPlayerId: string;
+    standoutPlayerIds: string[];
+    disappointmentPlayerIds: string[];
+    summaryHeadline: string;
+    narrativeSummary: string;
+  };
+  events: MatchEvent[];
+  spatial: MatchSpatialData;
+  controversies: MatchControversy[];
+  reactions: MatchReactionComment[];
 }
 
 export interface Scout {
@@ -1447,7 +1686,7 @@ export interface ClubEmployee {
   specialty: string;
 }
 
-export type ConversationCategory = 'coach' | 'players' | 'staff';
+export type ConversationCategory = 'coach' | 'players' | 'staff' | 'agents';
 
 export type ConversationTone = 'apoio' | 'estrategia' | 'cobranca' | 'beneficio';
 
@@ -1582,6 +1821,8 @@ export type GameScreen = 'title' | 'playing' | 'season_end';
 
 export type WorkspaceTab =
   | 'overview'
+  | 'calendar'
+  | 'match_report'
   | 'squad'
   | 'youth'
   | 'news'
@@ -1746,6 +1987,479 @@ export interface FootballEcosystemState {
   sequence: number;
 }
 
+export type CoachRelationshipStatus =
+  | 'aliado'
+  | 'confiante'
+  | 'profissional'
+  | 'inquieto'
+  | 'frustrado'
+  | 'rompido';
+
+export interface CoachRelationshipState {
+  trust: number; // 0-100
+  respect: number; // 0-100
+  projectIdentification: number; // 0-100
+  opportunitySatisfaction: number; // 0-100
+  fairnessPerception: number; // 0-100
+  status: CoachRelationshipStatus;
+  statusLabel: string;
+  consecutiveBenchRounds: number;
+  subbedEarlyFriction: number; // recent substitution resentment count
+  lastUpdatedSeason: number;
+  lastUpdatedRound: number;
+}
+
+export type MaritalStatus = 'solteiro' | 'relacionamento' | 'casado' | 'separado';
+
+export type PersonalLifeEventKind =
+  | 'casamento'
+  | 'nascimento_filho'
+  | 'separacao'
+  | 'mudanca_residencia'
+  | 'problema_familiar'
+  | 'conquista_pessoal'
+  | 'dificuldade_financeira'
+  | 'falecimento_familiar'
+  | 'troca_empresario'
+  | 'adaptacao_cidade';
+
+export interface ActivePersonalLifeEffect {
+  kind: PersonalLifeEventKind;
+  label: string;
+  summary: string;
+  sentiment: 'positivo' | 'neutro' | 'negativo';
+  focusModifier: number; // subtle -0.05 to +0.03 match concentration factor
+  moraleModifier: number; // weekly morale drift -4 to +4
+  roundsRemaining: number;
+  startedSeason: number;
+  startedRound: number;
+}
+
+export interface PlayerPersonalLife {
+  maritalStatus: MaritalStatus;
+  hasChildren: boolean;
+  childrenCount: number;
+  cityAdaptation: number; // 0-100
+  familyStability: number; // 0-100
+  activeEffect?: ActivePersonalLifeEffect | null;
+  lastEventSeason?: number;
+  lastEventRound?: number;
+  recentEventSummary?: string;
+}
+
+export type PlayerMemoryKind =
+  | 'promessa_feita'
+  | 'promessa_cumprida'
+  | 'promessa_quebrada'
+  | 'conversa'
+  | 'conflito'
+  | 'reconciliacao'
+  | 'relacao'
+  | 'vida_pessoal'
+  | 'decisao'
+  | 'substituicao';
+
+export interface PlayerMemoryEntry {
+  id: string;
+  season: number;
+  round: number;
+  kind: PlayerMemoryKind;
+  summary: string;
+  sentiment: 'positivo' | 'neutro' | 'negativo';
+  impactWeight: number; // 1-10
+  relatedEntityId?: string;
+  relatedEntityName?: string;
+}
+
+export type BehavioralPromiseKind =
+  | 'mais_minutos'
+  | 'titularidade'
+  | 'renovacao'
+  | 'transferencia'
+  | 'espaco_base'
+  | 'resolucao_conflito';
+
+export interface PlayerBehavioralPromise {
+  id: string;
+  kind: BehavioralPromiseKind;
+  description: string;
+  madeSeason: number;
+  madeRound: number;
+  deadlineSeason: number;
+  deadlineRound: number;
+  status: 'ativa' | 'cumprida' | 'quebrada';
+  targetMatches?: number;
+  progressMatches?: number;
+}
+
+export interface PlayerBehavioralProfile {
+  coachRelation: CoachRelationshipState;
+  personalLife: PlayerPersonalLife;
+  memories: PlayerMemoryEntry[]; // compact bounded history (max 12)
+  activePromises: PlayerBehavioralPromise[];
+  currentSituationTag: string; // concise human-readable status e.g. 'Integrado ao grupo', 'Busca mais minutos'
+  squadStandingLabel: string; // e.g. 'Referência do vestiário', 'Titular consolidado', 'Em adaptação'
+}
+
+export type PeerRelationType =
+  | 'amizade'
+  | 'mentoria'
+  | 'respeito'
+  | 'disputa_posicao'
+  | 'rivalidade'
+  | 'conflito';
+
+export interface PlayerPeerRelation {
+  id: string;
+  clubId: string;
+  playerAId: string;
+  playerBId: string;
+  type: PeerRelationType;
+  strength: number; // -100 to 100
+  startedSeason: number;
+  startedRound: number;
+  lastUpdatedRound: number;
+  note: string;
+}
+
+export interface DressingRoomAffinityGroup {
+  id: string;
+  name: string;
+  description: string;
+  memberIds: string[];
+}
+
+export interface DressingRoomState {
+  clubId: string;
+  atmosphere: number; // 0-100
+  cohesionLabel: string;
+  captainId?: string;
+  leaderIds: string[];
+  affinityGroups: DressingRoomAffinityGroup[];
+  relations: PlayerPeerRelation[];
+  recentSummary: string;
+}
+
+export type DialogueSituationKind =
+  | 'reserva_insatisfeito'
+  | 'promessa_quebrada'
+  | 'conflito_vestiario'
+  | 'vida_pessoal'
+  | 'oportunidade_base'
+  | 'substituicao_tensa'
+  | 'apoio_lideranca'
+  | 'renovacao_lealdade'
+  | 'iniciativa_treinador'
+  | 'abordagem_empresario'
+  | 'convite_empresario';
+
+export type DialogueChoiceIntent =
+  | 'compreensao'
+  | 'profissionalismo'
+  | 'prometer_oportunidades'
+  | 'explicar_decisao'
+  | 'negociar_solucao'
+  | 'elogiar'
+  | 'mediar'
+  | 'aceitar_convite'
+  | 'recusar_convite'
+  | 'encerrar';
+
+export interface DialogueChoiceOption {
+  id: string;
+  intent: DialogueChoiceIntent;
+  label: string;
+  previewHint: string;
+}
+
+export interface DialogueTurnMessage {
+  id: string;
+  turn: number;
+  sender: 'manager' | 'character' | 'system';
+  senderName: string;
+  text: string;
+  toneTag?: string;
+}
+
+export interface ChainedDialogueSession {
+  id: string;
+  targetType: 'player' | 'agent';
+  entityId: string; // playerId or agentId
+  entityName: string;
+  entitySubtitle: string;
+  relatedPlayerId?: string; // e.g., rival teammate in conflict or agent's client
+  situationKind: DialogueSituationKind;
+  situationId?: string; // links back to pendingSituation or agentOutreach
+  initiatedBy: 'character' | 'manager';
+  title: string;
+  season: number;
+  round: number;
+  turn: number;
+  maxTurns: number;
+  status: 'ativa' | 'concluida';
+  messages: DialogueTurnMessage[];
+  availableChoices: DialogueChoiceOption[];
+  outcomeSummary?: string;
+  chosenIntents: DialogueChoiceIntent[];
+}
+
+export interface PendingBehavioralSituation {
+  id: string;
+  targetType: 'player' | 'agent';
+  entityId: string;
+  entityName: string;
+  entitySubtitle: string;
+  relatedPlayerId?: string;
+  kind: DialogueSituationKind;
+  urgency: 'alta' | 'media';
+  headline: string;
+  summary: string;
+  createdSeason: number;
+  createdRound: number;
+  expiresRound: number;
+  resolved: boolean;
+}
+
+export type AgentOutreachKind =
+  | 'apresentar_jogador'
+  | 'questionar_situacao'
+  | 'sugerir_transferencia'
+  | 'reacao_negociacao'
+  | 'convite_social';
+
+export interface AgentOutreachItem {
+  id: string;
+  agentId: string;
+  agentName: string;
+  agencyName: string;
+  kind: AgentOutreachKind;
+  playerId?: string;
+  playerName?: string;
+  headline: string;
+  summary: string;
+  season: number;
+  round: number;
+  expiresRound: number;
+  status: 'pendente' | 'respondida' | 'expirada';
+}
+
+export interface ClubBehavioralSystemState {
+  version: number;
+  dressingRooms: Record<string, DressingRoomState>;
+  pendingSituations: PendingBehavioralSituation[];
+  agentOutreaches: AgentOutreachItem[];
+  activeDialogues: Record<string, ChainedDialogueSession>; // keyed by entityId
+  recentDialogueSummaries: Array<{
+    id: string;
+    entityId: string;
+    entityName: string;
+    season: number;
+    round: number;
+    outcomeSummary: string;
+  }>;
+  lastPersonalEventRound: number;
+  lastAgentOutreachRound: number;
+  processedEventIds: string[];
+}
+
+// ============================================================
+// AUTONOMOUS TRANSFER MARKET SYSTEM
+// ============================================================
+
+export type TransferWindowId = 'janela_1' | 'janela_2';
+
+export interface TransferWindowSpec {
+  id: TransferWindowId;
+  name: string;
+  shortName: string;
+  startRound: number;
+  endRound: number;
+  description: string;
+}
+
+export interface TransferWindowStatus {
+  isOpen: boolean;
+  activeWindow: TransferWindowSpec | null;
+  nextWindow: TransferWindowSpec | null;
+  roundsRemaining: number;
+  roundsUntilNext: number;
+  allowFreeAgents: boolean;
+  allowRenewals: boolean;
+  summaryLabel: string;
+}
+
+export type ClubRecruitmentPolicy =
+  | 'estrelas_prontas'
+  | 'equilibrada'
+  | 'jovens_revenda'
+  | 'oportunidades_mercado'
+  | 'base_e_livres';
+
+export type MarketSector = 'GOL' | 'ZAG' | 'LAT' | 'MEIO' | 'ATA';
+
+export interface ClubMarketNeed {
+  sector: MarketSector;
+  positions: Position[];
+  priority: 'alta' | 'media' | 'baixa';
+  reason: string;
+  targetProfile?: PlayingProfile;
+  maxFee: number;
+}
+
+export interface ClubReplacementTarget {
+  id: string;
+  clubId: string;
+  departedPlayerId: string;
+  departedPlayerName: string;
+  position: Position;
+  targetProfile?: PlayingProfile;
+  priority: 'alta' | 'media';
+  maxFee: number;
+  createdSeason: number;
+  createdRound: number;
+  expiresRound: number;
+  resolved: boolean;
+}
+
+export interface ClubMarketStrategy {
+  clubId: string;
+  policy: ClubRecruitmentPolicy;
+  financialHealth: 'solida' | 'estavel' | 'pressionada' | 'critica';
+  seasonObjective: 'titulo' | 'vaga_continental' | 'meio_tabela' | 'permanencia';
+  maxSingleFee: number;
+  maxWeeklyWage: number;
+  payrollRatio: number;
+  needs: ClubMarketNeed[];
+  surplusPlayerIds: string[];
+  preferYouthPromotion: boolean;
+  updatedSeason: number;
+  updatedRound: number;
+}
+
+export interface MarketValuationBreakdown {
+  estimatedValue: number;
+  askingPrice: number;
+  distressDiscountPct: number;
+  contractFactor: number;
+  demandPremiumPct: number;
+  reasonTag: string;
+}
+
+export type IncomingOfferStatus =
+  | 'pendente'
+  | 'contraproposta'
+  | 'concluida'
+  | 'recusada_clube'
+  | 'recusada_jogador'
+  | 'expirada';
+
+export interface IncomingTransferOffer {
+  id: string;
+  kind: 'transferencia' | 'emprestimo';
+  playerId: string;
+  playerName: string;
+  playerPosition: Position;
+  buyingClubId: string;
+  buyingClubName: string;
+  buyingClubShortName: string;
+  season: number;
+  round: number;
+  expiresRound: number;
+  status: IncomingOfferStatus;
+  rationale: string;
+  upfrontFee: number;
+  installmentsTotal: number;
+  installmentSeasons: 1 | 2 | 3;
+  performanceAddOns: number;
+  sellOnPct: number;
+  offeredWage: number;
+  contractYears: number;
+  swapPlayerId?: string | null;
+  swapPlayerName?: string | null;
+  loanTerms?: LoanOfferTerms;
+  counterCount: number;
+  maxTotalValue: number;
+  lastCounterNote?: string;
+  playerDecisionNote?: string;
+}
+
+export type MarketAgentPitchKind =
+  | 'apresentar_atleta'
+  | 'sugerir_renovacao'
+  | 'reajuste_salarial'
+  | 'interesse_externo'
+  | 'pressionar_saida';
+
+export interface MarketAgentPitch {
+  id: string;
+  agentId: string;
+  agentName: string;
+  agencyName: string;
+  kind: MarketAgentPitchKind;
+  playerId: string;
+  playerName: string;
+  playerPosition: Position;
+  playerAge: number;
+  currentClubName: string;
+  estimatedValue: number;
+  askingPrice: number;
+  headline: string;
+  summary: string;
+  suggestedActionLabel: string;
+  season: number;
+  round: number;
+  expiresRound: number;
+  status: 'pendente' | 'aceita' | 'recusada' | 'expirada';
+}
+
+export type AutonomousMarketMoveKind =
+  | 'compra'
+  | 'livre'
+  | 'emprestimo'
+  | 'renovacao'
+  | 'liberacao'
+  | 'promocao_base';
+
+export interface AutonomousMarketMove {
+  id: string;
+  season: number;
+  round: number;
+  windowId: TransferWindowId | 'fora_janela';
+  kind: AutonomousMarketMoveKind;
+  playerId: string;
+  playerName: string;
+  playerPosition: Position;
+  playerAge: number;
+  fromClubId: string | null;
+  fromClubName: string;
+  toClubId: string | null;
+  toClubName: string;
+  estimatedValue: number;
+  askingPrice: number;
+  agreedFee: number;
+  installmentsTotal?: number;
+  sellOnPct?: number;
+  wageWeekly: number;
+  contractYears: number;
+  loanType?: LoanType;
+  rationale: string;
+  involvesUser: boolean;
+}
+
+export interface AutonomousMarketState {
+  version: number;
+  incomingOffers: IncomingTransferOffer[];
+  agentPitches: MarketAgentPitch[];
+  moves: AutonomousMarketMove[];
+  clubStrategies: Record<string, ClubMarketStrategy>;
+  pendingReplacements: ClubReplacementTarget[];
+  transferRequestedPlayerIds: string[];
+  clubOfferCooldowns: Record<string, number>;
+  processedMarketEventIds: string[];
+  lastProcessedSeason: number;
+  lastProcessedRound: number;
+}
+
 export interface GameState {
   season: number;
   currentRound: number;
@@ -1778,4 +2492,6 @@ export interface GameState {
   populationSequence?: number;
   ecosystem?: FootballEcosystemState;
   negotiations?: NegotiationSystemState;
+  behaviorSystem?: ClubBehavioralSystemState;
+  autonomousMarket?: AutonomousMarketState;
 }

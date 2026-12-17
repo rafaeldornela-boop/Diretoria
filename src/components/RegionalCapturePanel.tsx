@@ -135,7 +135,7 @@ export const RegionalCapturePanel: React.FC<RegionalCapturePanelProps> = ({
 
   if (!net || !academy) {
     return (
-      <div className="bg-[#121A22] border border-white/10 rounded-xl p-6 text-sm text-slate-300">
+      <div className="bg-white border border-[#E2E8E5] rounded-xl p-6 text-sm text-slate-700">
         Rede regional de captação indisponível para este clube.
       </div>
     );
@@ -209,57 +209,57 @@ export const RegionalCapturePanel: React.FC<RegionalCapturePanelProps> = ({
     <div className="space-y-5">
       {/* KPI Summary Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="bg-[#121A22] border border-white/10 rounded-xl p-4">
-          <div className="text-[11px] uppercase tracking-wider text-slate-400">
+        <div className="bg-white border border-[#E2E8E5] rounded-xl p-4">
+          <div className="text-[11px] uppercase tracking-wider text-slate-500">
             Alcance da Rede
           </div>
-          <div className="text-xl font-bold text-white mt-1">
+          <div className="text-xl font-bold text-slate-900 mt-1">
             {CAPTURE_SCOPE_LABELS[net.maxScope]}
           </div>
-          <div className="text-xs text-slate-400 font-mono tabular-nums mt-1">
+          <div className="text-xs text-slate-500 font-mono tabular-nums mt-1">
             {unlockedLocations.length}/{net.accessibleLocations.length} localidades ativas · Base Nv.{club.facilities.youth}
           </div>
         </div>
 
-        <div className="bg-[#121A22] border border-white/10 rounded-xl p-4">
-          <div className="text-[11px] uppercase tracking-wider text-slate-400">
+        <div className="bg-white border border-[#E2E8E5] rounded-xl p-4">
+          <div className="text-[11px] uppercase tracking-wider text-slate-500">
             Escolinhas & Parceiros
           </div>
-          <div className="text-xl font-bold text-emerald-400 font-mono tabular-nums mt-1">
+          <div className="text-xl font-bold text-emerald-700 font-mono tabular-nums mt-1">
             {costBreakdown.activePartnershipsCount}/{net.partnerships.length}
           </div>
-          <div className="text-xs text-slate-400 font-mono tabular-nums mt-1">
+          <div className="text-xs text-slate-500 font-mono tabular-nums mt-1">
             ~{totalYouthTrackedByPartners.toLocaleString('pt-BR')} jovens na base parceira
           </div>
         </div>
 
-        <div className="bg-[#121A22] border border-white/10 rounded-xl p-4">
-          <div className="text-[11px] uppercase tracking-wider text-slate-400">
+        <div className="bg-white border border-[#E2E8E5] rounded-xl p-4">
+          <div className="text-[11px] uppercase tracking-wider text-slate-500">
             Radar de Jovens
           </div>
-          <div className="text-xl font-bold text-white font-mono tabular-nums mt-1">
+          <div className="text-xl font-bold text-slate-900 font-mono tabular-nums mt-1">
             {availableReports.length} disponíveis
           </div>
-          <div className="text-xs text-slate-400 font-mono tabular-nums mt-1">
+          <div className="text-xs text-slate-500 font-mono tabular-nums mt-1">
             {inTrialCount} em avaliação · {net.seasonSigningsCount} captados na temp.
           </div>
         </div>
 
-        <div className="bg-[#121A22] border border-white/10 rounded-xl p-4">
-          <div className="text-[11px] uppercase tracking-wider text-slate-400">
+        <div className="bg-white border border-[#E2E8E5] rounded-xl p-4">
+          <div className="text-[11px] uppercase tracking-wider text-slate-500">
             Custo Semanal da Rede
           </div>
-          <div className="text-xl font-bold text-amber-300 font-mono tabular-nums mt-1">
+          <div className="text-xl font-bold text-amber-700 font-mono tabular-nums mt-1">
             {formatMoney(costBreakdown.totalWeeklyCost, false)}
           </div>
-          <div className="text-xs text-slate-400 font-mono tabular-nums mt-1">
+          <div className="text-xs text-slate-500 font-mono tabular-nums mt-1">
             Parceiros {formatMoney(costBreakdown.partnershipsWeekly, false)} · Equipe {formatMoney(costBreakdown.scoutsWeekly, false)}
           </div>
         </div>
       </div>
 
       {/* Sub-navigation bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8E5] pb-3">
         <div className="flex flex-wrap items-center gap-1.5">
           {[
             { id: 'prospects' as const, label: 'Jovens Observados', count: availableReports.length, icon: Binoculars },
@@ -276,8 +276,8 @@ export const RegionalCapturePanel: React.FC<RegionalCapturePanelProps> = ({
                 onClick={() => setSubView(tab.id)}
                 className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 transition cursor-pointer ${
                   active
-                    ? 'bg-emerald-600 text-white'
-                    : 'bg-[#121A22] text-slate-300 hover:bg-[#19232E] border border-white/10'
+                    ? 'bg-[#0F764A] text-white'
+                    : 'bg-white text-slate-700 hover:bg-[#EDF2EF] border border-[#E2E8E5]'
                 }`}
               >
                 <Icon className="w-3.5 h-3.5" />
@@ -290,8 +290,8 @@ export const RegionalCapturePanel: React.FC<RegionalCapturePanelProps> = ({
           })}
         </div>
 
-        <div className="text-xs text-slate-400">
-          Cidade sede: <strong className="text-slate-200">{state.town.cityName}/{state.town.stateCode}</strong> ·{' '}
+        <div className="text-xs text-slate-500">
+          Cidade sede: <strong className="text-slate-800">{state.town.cityName}/{state.town.stateCode}</strong> ·{' '}
           <span className="font-mono tabular-nums">
             {state.town.population.toLocaleString('pt-BR')} hab.
           </span>{' '}
@@ -317,8 +317,8 @@ export const RegionalCapturePanel: React.FC<RegionalCapturePanelProps> = ({
                   onClick={() => setStatusFilter(f.id)}
                   className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
                     statusFilter === f.id
-                      ? 'bg-[#1E2A36] text-white border border-emerald-500/40'
-                      : 'bg-[#121A22] text-slate-400 hover:text-slate-200 border border-white/8'
+                      ? 'bg-[#E9F7F0] text-[#0F764A] border border-[#B8E6CF]'
+                      : 'bg-white text-slate-500 hover:text-slate-800 border border-[#E2E8E5]'
                   }`}
                 >
                   {f.label}
@@ -327,23 +327,23 @@ export const RegionalCapturePanel: React.FC<RegionalCapturePanelProps> = ({
             </div>
 
             <div className="relative w-full sm:w-64">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 placeholder="Buscar nome, cidade, posição..."
-                className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg bg-[#0B1117] border border-white/10 text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500/50"
+                className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg bg-[#F4F7F5] border border-[#E2E8E5] text-slate-900 placeholder-slate-500 focus:outline-none focus:border-emerald-200"
               />
             </div>
           </div>
 
           {filteredReports.length === 0 ? (
-            <div className="bg-[#121A22] border border-white/10 rounded-xl p-8 text-center space-y-2">
-              <p className="text-sm text-slate-200 font-medium">
+            <div className="bg-white border border-[#E2E8E5] rounded-xl p-8 text-center space-y-2">
+              <p className="text-sm text-slate-800 font-medium">
                 Nenhum jovem neste filtro no momento.
               </p>
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-slate-500">
                 Organize uma peneira aberta em &ldquo;Peneiras &amp; Regiões&rdquo; ou avance rodadas com sua equipe de captação designada.
               </p>
             </div>
@@ -381,7 +381,7 @@ export const RegionalCapturePanel: React.FC<RegionalCapturePanelProps> = ({
                 return (
                   <div
                     key={`${rep.clubId}_${rep.prospectId}`}
-                    className="bg-[#121A22] border border-white/10 rounded-xl p-4 space-y-3"
+                    className="bg-white border border-[#E2E8E5] rounded-xl p-4 space-y-3"
                   >
                     <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                       <div className="flex items-start gap-3 min-w-0">
@@ -406,50 +406,50 @@ export const RegionalCapturePanel: React.FC<RegionalCapturePanelProps> = ({
                             <button
                               type="button"
                               onClick={() => onInspectPlayer(prospect)}
-                              className="text-sm font-bold text-white hover:text-emerald-300 transition cursor-pointer truncate"
+                              className="text-sm font-bold text-slate-900 hover:text-emerald-700 transition cursor-pointer truncate"
                             >
                               {prospect.name}
                             </button>
-                            <span className="text-xs font-mono font-semibold text-emerald-400">
+                            <span className="text-xs font-mono font-semibold text-emerald-700">
                               {prospect.position}
                             </span>
-                            <span className="text-xs text-slate-400 font-mono tabular-nums">
+                            <span className="text-xs text-slate-500 font-mono tabular-nums">
                               {prospect.age} anos
                             </span>
                             <span className="text-xs text-slate-500">·</span>
-                            <span className="text-xs text-slate-300">
+                            <span className="text-xs text-slate-700">
                               {rep.observedProfile}
                             </span>
                           </div>
-                          <div className="text-xs text-slate-400 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <div className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                             <span>
-                              Origem: <strong className="text-slate-200">{rep.locationName}</strong> ({CAPTURE_SCOPE_LABELS[rep.scope]})
+                              Origem: <strong className="text-slate-800">{rep.locationName}</strong> ({CAPTURE_SCOPE_LABELS[rep.scope]})
                             </span>
                             <span>·</span>
                             <span>{rep.sourceName}</span>
                             <span>·</span>
                             <span>{ORIGIN_SOURCE_LABELS[rep.source]}</span>
                           </div>
-                          <div className="text-[11px] text-slate-400 mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                          <div className="text-[11px] text-slate-500 mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5">
                             <span>
                               Leitura:{' '}
-                              <strong className="text-slate-200 font-mono tabular-nums">
+                              <strong className="text-slate-800 font-mono tabular-nums">
                                 {rep.knowledge}%
                               </strong>{' '}
                               (margem ±{rep.uncertaintyTenScale.toFixed(1).replace('.', ',')})
                             </span>
                             {rep.trialStatus === 'em_avaliacao' && (
-                              <span className="text-sky-300 font-semibold">
+                              <span className="text-sky-700 font-semibold">
                                 Em avaliação no CT ({rep.trialRoundsLeft} rod. restante{rep.trialRoundsLeft === 1 ? '' : 's'})
                               </span>
                             )}
                             {rep.trialStatus === 'concluida' && available && (
-                              <span className="text-emerald-300 font-semibold">
+                              <span className="text-emerald-700 font-semibold">
                                 Avaliação no CT concluída
                               </span>
                             )}
                             {rivalNames.length > 0 && available && (
-                              <span className="text-amber-300">
+                              <span className="text-amber-700">
                                 Concorrência: {rivalNames.join(', ')}
                               </span>
                             )}
@@ -457,8 +457,8 @@ export const RegionalCapturePanel: React.FC<RegionalCapturePanelProps> = ({
                               <span
                                 className={
                                   rep.offerStatus === 'aceita'
-                                    ? 'text-emerald-400 font-semibold'
-                                    : 'text-rose-300 font-semibold'
+                                    ? 'text-emerald-700 font-semibold'
+                                    : 'text-rose-700 font-semibold'
                                 }
                               >
                                 {rep.offerFeedback ||
@@ -474,13 +474,13 @@ export const RegionalCapturePanel: React.FC<RegionalCapturePanelProps> = ({
                       {/* Right side qualitative projection (never raw potential!) */}
                       <div className="flex flex-wrap items-center gap-4 lg:justify-end shrink-0">
                         <div className="text-left lg:text-right">
-                          <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                          <div className="text-[10px] uppercase tracking-wider text-slate-500">
                             Projeção Estimada
                           </div>
-                          <div className="text-sm font-bold text-emerald-300">
+                          <div className="text-sm font-bold text-emerald-700">
                             {rep.estimatedPotentialBand}
                           </div>
-                          <div className="text-[11px] text-slate-400">
+                          <div className="text-[11px] text-slate-500">
                             Categoria sugerida: {YOUTH_CATEGORY_SPECS[rep.recommendedCategory].label}
                           </div>
                         </div>
@@ -488,21 +488,21 @@ export const RegionalCapturePanel: React.FC<RegionalCapturePanelProps> = ({
                     </div>
 
                     {/* Estimated 0-10 Attribute Ranges & Observed Notes */}
-                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 pt-2 border-t border-white/8 items-center">
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 pt-2 border-t border-[#E2E8E5] items-center">
                       <div className="lg:col-span-7 flex flex-wrap gap-x-4 gap-y-1 text-xs font-mono tabular-nums">
                         {keyAttrs.map(({ key, label }) => {
                           const rng = rep.estimatedAttributes[key];
                           return (
-                            <span key={key} className="text-slate-300">
+                            <span key={key} className="text-slate-700">
                               <span className="text-slate-500 font-sans mr-1">{label}</span>
-                              <strong className="text-white">
+                              <strong className="text-slate-900">
                                 {formatAttributeRangeTen(rng.min, rng.max)}
                               </strong>
                             </span>
                           );
                         })}
                         {rep.discoveredTraits.length > 0 && (
-                          <span className="text-sky-300 font-sans">
+                          <span className="text-sky-700 font-sans">
                             Traços: {rep.discoveredTraits.join(' · ')}
                           </span>
                         )}
@@ -513,7 +513,7 @@ export const RegionalCapturePanel: React.FC<RegionalCapturePanelProps> = ({
                         <button
                           type="button"
                           onClick={() => onInspectPlayer(prospect)}
-                          className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[#19232E] hover:bg-[#233140] border border-white/10 text-slate-200 cursor-pointer"
+                          className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[#EDF2EF] hover:bg-[#E2E8E5] border border-[#E2E8E5] text-slate-800 cursor-pointer"
                         >
                           Dossiê
                         </button>
@@ -525,8 +525,8 @@ export const RegionalCapturePanel: React.FC<RegionalCapturePanelProps> = ({
                               onClick={() => onToggleTrackProspect(prospect.id)}
                               className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border flex items-center gap-1.5 cursor-pointer ${
                                 rep.trackingActive
-                                  ? 'bg-sky-950/50 border-sky-500/40 text-sky-200'
-                                  : 'bg-[#19232E] hover:bg-[#233140] border-white/10 text-slate-300'
+                                  ? 'bg-sky-50 border-sky-200 text-sky-700'
+                                  : 'bg-[#EDF2EF] hover:bg-[#E2E8E5] border-[#E2E8E5] text-slate-700'
                               }`}
                             >
                               <Eye className="w-3.5 h-3.5" />
@@ -537,7 +537,7 @@ export const RegionalCapturePanel: React.FC<RegionalCapturePanelProps> = ({
                               <button
                                 type="button"
                                 onClick={() => onInviteToTrial(prospect.id)}
-                                className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[#19232E] hover:bg-[#233140] border border-white/10 text-sky-300 cursor-pointer"
+                                className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[#EDF2EF] hover:bg-[#E2E8E5] border border-[#E2E8E5] text-sky-700 cursor-pointer"
                               >
                                 Avaliar no CT ({formatMoney(trialCost, false)})
                               </button>
@@ -547,7 +547,7 @@ export const RegionalCapturePanel: React.FC<RegionalCapturePanelProps> = ({
                               type="button"
                               onClick={() => openOfferEditor(rep, prospect)}
                               disabled={compatibleCategories.length === 0}
-                              className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-700 disabled:text-slate-400 text-white flex items-center gap-1.5 cursor-pointer"
+                              className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#0F764A] hover:bg-[#0B5E3A] disabled:bg-[#E2E8E5] disabled:text-slate-500 text-white flex items-center gap-1.5 cursor-pointer"
                             >
                               <UserPlus className="w-3.5 h-3.5" />
                               Oferecer Vaga
@@ -558,23 +558,23 @@ export const RegionalCapturePanel: React.FC<RegionalCapturePanelProps> = ({
                     </div>
 
                     {rep.offerFeedback && available && rep.offerStatus === 'recusada' && (
-                      <div className="text-xs text-amber-300 bg-amber-950/30 border border-amber-500/30 rounded-lg px-3 py-2">
+                      <div className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
                         {rep.offerFeedback}
                       </div>
                     )}
 
                     {/* Inline Offer Form */}
                     {isOfferOpen && available && (
-                      <div className="bg-[#0B1117] border border-emerald-500/30 rounded-lg p-3.5 flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+                      <div className="bg-[#F4F7F5] border border-emerald-200 rounded-lg p-3.5 flex flex-col sm:flex-row sm:items-end justify-between gap-3">
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 flex-1">
                           <div>
-                            <label className="block text-[11px] text-slate-400 mb-1">
+                            <label className="block text-[11px] text-slate-500 mb-1">
                               Categoria de destino
                             </label>
                             <select
                               value={offerCategory}
                               onChange={(e) => setOfferCategory(e.target.value as YouthCategoryId)}
-                              className="w-full px-3 py-2 text-xs rounded-lg bg-[#121A22] border border-white/12 text-white"
+                              className="w-full px-3 py-2 text-xs rounded-lg bg-white border border-[#E2E8E5] text-slate-900"
                             >
                               {compatibleCategories.map((cid) => {
                                 const u = categoryUsage[cid];
@@ -588,13 +588,13 @@ export const RegionalCapturePanel: React.FC<RegionalCapturePanelProps> = ({
                           </div>
 
                           <div>
-                            <label className="block text-[11px] text-slate-400 mb-1">
+                            <label className="block text-[11px] text-slate-500 mb-1">
                               Condição da proposta
                             </label>
                             <select
                               value={offerTier}
                               onChange={(e) => setOfferTier(e.target.value as CaptureOfferTier)}
-                              className="w-full px-3 py-2 text-xs rounded-lg bg-[#121A22] border border-white/12 text-white"
+                              className="w-full px-3 py-2 text-xs rounded-lg bg-white border border-[#E2E8E5] text-slate-900"
                             >
                               <option value="bolsa_padrao">{OFFER_TIER_LABELS.bolsa_padrao}</option>
                               <option value="bolsa_reforcada">{OFFER_TIER_LABELS.bolsa_reforcada}</option>
@@ -611,7 +611,7 @@ export const RegionalCapturePanel: React.FC<RegionalCapturePanelProps> = ({
                           <button
                             type="button"
                             onClick={() => setOfferDraftId(null)}
-                            className="px-3 py-2 rounded-lg text-xs font-medium bg-[#19232E] text-slate-300 cursor-pointer"
+                            className="px-3 py-2 rounded-lg text-xs font-medium bg-[#EDF2EF] text-slate-700 cursor-pointer"
                           >
                             Cancelar
                           </button>
@@ -621,7 +621,7 @@ export const RegionalCapturePanel: React.FC<RegionalCapturePanelProps> = ({
                               onOfferAcademySpot(prospect.id, offerCategory, offerTier);
                               setOfferDraftId(null);
                             }}
-                            className="px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
+                            className="px-4 py-2 rounded-lg text-xs font-semibold bg-[#0F764A] hover:bg-[#0B5E3A] text-white cursor-pointer"
                           >
                             Enviar Proposta
                           </button>
@@ -641,26 +641,26 @@ export const RegionalCapturePanel: React.FC<RegionalCapturePanelProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           {/* Open Trial Organizer */}
           <div className="lg:col-span-5 space-y-4">
-            <div className="bg-[#121A22] border border-white/10 rounded-xl p-5 space-y-4">
+            <div className="bg-white border border-[#E2E8E5] rounded-xl p-5 space-y-4">
               <div>
-                <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                  <ClipboardList className="w-4 h-4 text-emerald-400" />
+                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <ClipboardList className="w-4 h-4 text-emerald-700" />
                   Organizar Peneira Aberta
                 </h3>
-                <p className="text-xs text-slate-400 mt-1">
+                <p className="text-xs text-slate-500 mt-1">
                   Avalia jovens da cidade e municípios vizinhos conforme população, faixa etária e reputação do clube. Resultados dependem da leitura da sua equipe e podem conter erros.
                 </p>
               </div>
 
               <div className="space-y-3">
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">
+                  <label className="block text-xs text-slate-500 mb-1">
                     Localidade acessível
                   </label>
                   <select
                     value={effectiveTrialLocId}
                     onChange={(e) => setTrialLocationId(e.target.value)}
-                    className="w-full px-3 py-2 text-xs rounded-lg bg-[#0B1117] border border-white/12 text-white"
+                    className="w-full px-3 py-2 text-xs rounded-lg bg-[#F4F7F5] border border-[#E2E8E5] text-slate-900"
                   >
                     {unlockedLocations.map((loc) => (
                       <option key={loc.id} value={loc.id}>
@@ -671,13 +671,13 @@ export const RegionalCapturePanel: React.FC<RegionalCapturePanelProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">
+                  <label className="block text-xs text-slate-500 mb-1">
                     Categoria alvo
                   </label>
                   <select
                     value={effectiveTrialCat}
                     onChange={(e) => setTrialCategory(e.target.value as YouthCategoryId)}
-                    className="w-full px-3 py-2 text-xs rounded-lg bg-[#0B1117] border border-white/12 text-white"
+                    className="w-full px-3 py-2 text-xs rounded-lg bg-[#F4F7F5] border border-[#E2E8E5] text-slate-900"
                   >
                     {activeCategories.map((cid) => {
                       const spec = YOUTH_CATEGORY_SPECS[cid];
@@ -692,20 +692,20 @@ export const RegionalCapturePanel: React.FC<RegionalCapturePanelProps> = ({
                 </div>
 
                 {selectedTrialLoc && (
-                  <div className="bg-[#0B1117] border border-white/8 rounded-lg p-3 text-xs space-y-1 font-mono tabular-nums">
+                  <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg p-3 text-xs space-y-1 font-mono tabular-nums">
                     <div className="flex justify-between">
-                      <span className="text-slate-400 font-sans">Base demográfica jovem (13–19a)</span>
-                      <span className="text-white">
+                      <span className="text-slate-500 font-sans">Base demográfica jovem (13–19a)</span>
+                      <span className="text-slate-900">
                         ~{computeLocationYouthPool(selectedTrialLoc).toLocaleString('pt-BR')} atletas potenciais
                       </span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-slate-400 font-sans">Tradição futebolística local</span>
-                      <span className="text-emerald-400">{selectedTrialLoc.footballTradition}/100</span>
+                      <span className="text-slate-500 font-sans">Tradição futebolística local</span>
+                      <span className="text-emerald-700">{selectedTrialLoc.footballTradition}/100</span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-slate-400 font-sans">Custo operacional da peneira</span>
-                      <span className="text-amber-300">
+                      <span className="text-slate-500 font-sans">Custo operacional da peneira</span>
+                      <span className="text-amber-700">
                         {formatMoney(getOpenTrialCost(club, selectedTrialLoc), false)}
                       </span>
                     </div>
@@ -721,7 +721,7 @@ export const RegionalCapturePanel: React.FC<RegionalCapturePanelProps> = ({
                       setSubView('prospects');
                     }
                   }}
-                  className="w-full py-2.5 px-4 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-700 disabled:text-slate-400 text-white transition cursor-pointer"
+                  className="w-full py-2.5 px-4 rounded-lg text-xs font-semibold bg-[#0F764A] hover:bg-[#0B5E3A] disabled:bg-[#E2E8E5] disabled:text-slate-500 text-white transition cursor-pointer"
                 >
                   {trialCooldownLeft > 0
                     ? `Aguarde ${trialCooldownLeft} rodada(s) para nova peneira`
@@ -733,27 +733,27 @@ export const RegionalCapturePanel: React.FC<RegionalCapturePanelProps> = ({
             </div>
 
             {/* Recent Trials Log */}
-            <div className="bg-[#121A22] border border-white/10 rounded-xl p-5 space-y-3">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+            <div className="bg-white border border-[#E2E8E5] rounded-xl p-5 space-y-3">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
                 Peneiras Realizadas
               </h3>
               {net.trials.length === 0 ? (
-                <p className="text-xs text-slate-400">
+                <p className="text-xs text-slate-500">
                   Nenhuma peneira aberta realizada nesta carreira ainda.
                 </p>
               ) : (
-                <div className="divide-y divide-white/8">
+                <div className="divide-y divide-[#EDF2EF]">
                   {net.trials.slice(0, 6).map((t) => (
                     <div key={t.id} className="py-2.5 flex items-center justify-between gap-2 text-xs">
                       <div>
-                        <div className="font-semibold text-white">
+                        <div className="font-semibold text-slate-900">
                           {t.locationName} · {YOUTH_CATEGORY_SPECS[t.targetCategory].label}
                         </div>
-                        <div className="text-[11px] text-slate-400 font-mono tabular-nums">
+                        <div className="text-[11px] text-slate-500 font-mono tabular-nums">
                           T{t.season} R{t.round} · {t.participantsCount} inscritos · {t.discoveredProspectIds.length} destacados
                         </div>
                       </div>
-                      <span className="font-mono tabular-nums text-slate-300">
+                      <span className="font-mono tabular-nums text-slate-700">
                         {formatMoney(t.cost, false)}
                       </span>
                     </div>
@@ -764,14 +764,14 @@ export const RegionalCapturePanel: React.FC<RegionalCapturePanelProps> = ({
           </div>
 
           {/* Geographic Reach Map Table */}
-          <div className="lg:col-span-7 bg-[#121A22] border border-white/10 rounded-xl p-5 space-y-4">
+          <div className="lg:col-span-7 bg-white border border-[#E2E8E5] rounded-xl p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                <MapPin className="w-4 h-4 text-emerald-400" />
+              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <MapPin className="w-4 h-4 text-emerald-700" />
                 Regiões & Zonas de Captação
               </h3>
-              <span className="text-xs text-slate-400">
-                Alcance atual: <strong className="text-emerald-300">{CAPTURE_SCOPE_LABELS[net.maxScope]}</strong>
+              <span className="text-xs text-slate-500">
+                Alcance atual: <strong className="text-emerald-700">{CAPTURE_SCOPE_LABELS[net.maxScope]}</strong>
               </span>
             </div>
 
@@ -783,11 +783,11 @@ export const RegionalCapturePanel: React.FC<RegionalCapturePanelProps> = ({
                 return (
                   <div key={scope} className="space-y-2">
                     <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-slate-200 uppercase tracking-wider text-[11px]">
+                      <span className="font-semibold text-slate-800 uppercase tracking-wider text-[11px]">
                         Escala {CAPTURE_SCOPE_LABELS[scope]}
                       </span>
                       {!scopeUnlocked && (
-                        <span className="text-[11px] text-slate-400 flex items-center gap-1">
+                        <span className="text-[11px] text-slate-500 flex items-center gap-1">
                           <Lock className="w-3 h-3" />
                           {locs[0].unlockRequirement}
                         </span>
@@ -799,19 +799,19 @@ export const RegionalCapturePanel: React.FC<RegionalCapturePanelProps> = ({
                           key={loc.id}
                           className={`rounded-lg border p-3 text-xs ${
                             loc.unlocked
-                              ? 'bg-[#0B1117] border-white/10'
-                              : 'bg-[#0B1117]/50 border-white/6 opacity-65'
+                              ? 'bg-[#F4F7F5] border-[#E2E8E5]'
+                              : 'bg-[#F4F7F5]/50 border-[#E2E8E5] opacity-65'
                           }`}
                         >
                           <div className="flex items-center justify-between gap-2">
-                            <span className="font-semibold text-white truncate">
+                            <span className="font-semibold text-slate-900 truncate">
                               {loc.name}
                             </span>
-                            <span className="text-[11px] font-mono text-slate-400 shrink-0">
+                            <span className="text-[11px] font-mono text-slate-500 shrink-0">
                               {loc.distanceKm === 0 ? 'Sede' : `${loc.distanceKm} km`}
                             </span>
                           </div>
-                          <div className="text-[11px] text-slate-400 font-mono tabular-nums mt-1">
+                          <div className="text-[11px] text-slate-500 font-mono tabular-nums mt-1">
                             {loc.population.toLocaleString('pt-BR')} hab. · Jovens {Math.round(loc.youthAgeShare * 100)}% · Tradição {loc.footballTradition}
                           </div>
                         </div>
@@ -828,12 +828,12 @@ export const RegionalCapturePanel: React.FC<RegionalCapturePanelProps> = ({
       {/* SUB-VIEW 3: GRASSROOTS SCHOOLS & PARTNERSHIPS */}
       {subView === 'partners' && (
         <div className="space-y-3">
-          <div className="bg-[#121A22] border border-white/10 rounded-xl p-4 text-xs text-slate-300 flex flex-wrap items-center justify-between gap-2">
+          <div className="bg-white border border-[#E2E8E5] rounded-xl p-4 text-xs text-slate-700 flex flex-wrap items-center justify-between gap-2">
             <span>
               Convênios com escolinhas, escolas e projetos ampliam o universo de jovens observados e a fidelidade local — sem gerar craques automáticos.
             </span>
-            <span className="font-mono tabular-nums text-slate-400">
-              Custo semanal atual: <strong className="text-amber-300">{formatMoney(costBreakdown.partnershipsWeekly, false)}</strong>
+            <span className="font-mono tabular-nums text-slate-500">
+              Custo semanal atual: <strong className="text-amber-700">{formatMoney(costBreakdown.partnershipsWeekly, false)}</strong>
             </span>
           </div>
 
@@ -847,58 +847,58 @@ export const RegionalCapturePanel: React.FC<RegionalCapturePanelProps> = ({
               return (
                 <div
                   key={partner.id}
-                  className={`bg-[#121A22] border rounded-xl p-4 space-y-3 ${
-                    partner.active ? 'border-emerald-500/35' : 'border-white/10'
+                  className={`bg-white border rounded-xl p-4 space-y-3 ${
+                    partner.active ? 'border-emerald-200' : 'border-[#E2E8E5]'
                   }`}
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
-                        <Building2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                        <h4 className="text-sm font-bold text-white truncate">
+                        <Building2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                        <h4 className="text-sm font-bold text-slate-900 truncate">
                           {partner.name}
                         </h4>
                       </div>
-                      <div className="text-xs text-slate-400 mt-0.5">
+                      <div className="text-xs text-slate-500 mt-0.5">
                         {PARTNER_TYPE_LABELS[partner.type]} · {partner.locationName} ({CAPTURE_SCOPE_LABELS[partner.scope]}) · {partner.ageRange[0]}–{partner.ageRange[1]} anos
                       </div>
                     </div>
                     <span
                       className={`text-[11px] font-semibold shrink-0 ${
                         partner.active
-                          ? 'text-emerald-400'
+                          ? 'text-emerald-700'
                           : locked
                             ? 'text-slate-500'
-                            : 'text-slate-400'
+                            : 'text-slate-500'
                       }`}
                     >
                       {partner.active ? 'Convênio Ativo' : locked ? 'Região Bloqueada' : 'Disponível'}
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-3 gap-2 bg-[#0B1117] border border-white/8 rounded-lg p-2.5 text-xs font-mono tabular-nums">
+                  <div className="grid grid-cols-3 gap-2 bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg p-2.5 text-xs font-mono tabular-nums">
                     <div>
-                      <div className="text-[10px] text-slate-400 font-sans">Jovens / Cap.</div>
-                      <div className="font-bold text-white">
+                      <div className="text-[10px] text-slate-500 font-sans">Jovens / Cap.</div>
+                      <div className="font-bold text-slate-900">
                         ~{partner.estimatedYouthTracked} · {partner.observationCapacity}/temp
                       </div>
                     </div>
                     <div>
-                      <div className="text-[10px] text-slate-400 font-sans">Estrutura / Rel.</div>
-                      <div className="font-bold text-sky-300">
+                      <div className="text-[10px] text-slate-500 font-sans">Estrutura / Rel.</div>
+                      <div className="font-bold text-sky-700">
                         {partner.structureQuality} / {partner.relationship}
                       </div>
                     </div>
                     <div>
-                      <div className="text-[10px] text-slate-400 font-sans">Manutenção</div>
-                      <div className="font-bold text-amber-300">
+                      <div className="text-[10px] text-slate-500 font-sans">Manutenção</div>
+                      <div className="font-bold text-amber-700">
                         {formatMoney(partner.weeklyCost, false)}/sem
                       </div>
                     </div>
                   </div>
 
                   {partner.isMunicipalHometown && (
-                    <div className="text-[11px] text-emerald-300/90">
+                    <div className="text-[11px] text-emerald-700/90">
                       Integrada diretamente às Escolinhas Comunitárias da Cidade (Nv.{state.town.projects.communityYouth}/5 em Cidade &amp; Dono).
                     </div>
                   )}
@@ -909,7 +909,7 @@ export const RegionalCapturePanel: React.FC<RegionalCapturePanelProps> = ({
                         type="button"
                         onClick={() => onInvestPartnership(partner.id)}
                         disabled={partner.structureQuality >= 94 && partner.relationship >= 96}
-                        className="px-3 py-1.5 rounded-lg text-xs font-medium bg-[#19232E] hover:bg-[#233140] disabled:opacity-45 border border-white/10 text-sky-300 cursor-pointer"
+                        className="px-3 py-1.5 rounded-lg text-xs font-medium bg-[#EDF2EF] hover:bg-[#E2E8E5] disabled:opacity-45 border border-[#E2E8E5] text-sky-700 cursor-pointer"
                       >
                         Reforçar Estrutura ({formatMoney(investCost, false)})
                       </button>
@@ -921,8 +921,8 @@ export const RegionalCapturePanel: React.FC<RegionalCapturePanelProps> = ({
                       onClick={() => onTogglePartnership(partner.id)}
                       className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-40 ${
                         partner.active
-                          ? 'bg-[#19232E] hover:bg-rose-950/60 border border-white/10 text-slate-300 hover:text-rose-300'
-                          : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                          ? 'bg-[#EDF2EF] hover:bg-rose-50 border border-[#E2E8E5] text-slate-700 hover:text-rose-700'
+                          : 'bg-[#0F764A] hover:bg-[#0B5E3A] text-white'
                       }`}
                     >
                       {partner.active
@@ -942,12 +942,12 @@ export const RegionalCapturePanel: React.FC<RegionalCapturePanelProps> = ({
       {/* SUB-VIEW 4: CAPTURE SCOUTS STAFF */}
       {subView === 'scouts' && (
         <div className="space-y-3">
-          <div className="bg-[#121A22] border border-white/10 rounded-xl p-4 text-xs text-slate-300 flex flex-wrap items-center justify-between gap-2">
+          <div className="bg-white border border-[#E2E8E5] rounded-xl p-4 text-xs text-slate-700 flex flex-wrap items-center justify-between gap-2">
             <span>
               Profissionais de captação observam localidades continuamente, refinam relatórios e ampliam o alcance geográfico da base.
             </span>
-            <span className="font-mono tabular-nums text-slate-400">
-              Folha de captação: <strong className="text-amber-300">{formatMoney(costBreakdown.scoutsWeekly, false)}/sem</strong>
+            <span className="font-mono tabular-nums text-slate-500">
+              Folha de captação: <strong className="text-amber-700">{formatMoney(costBreakdown.scoutsWeekly, false)}/sem</strong>
             </span>
           </div>
 
@@ -961,42 +961,42 @@ export const RegionalCapturePanel: React.FC<RegionalCapturePanelProps> = ({
               return (
                 <div
                   key={scout.id}
-                  className={`bg-[#121A22] border rounded-xl p-4 space-y-3 ${
-                    scout.hired ? 'border-emerald-500/35' : 'border-white/10'
+                  className={`bg-white border rounded-xl p-4 space-y-3 ${
+                    scout.hired ? 'border-emerald-200' : 'border-[#E2E8E5]'
                   }`}
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div>
-                      <div className="text-sm font-bold text-white flex items-center gap-2">
-                        <UserCheck className="w-4 h-4 text-emerald-400" />
+                      <div className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                        <UserCheck className="w-4 h-4 text-emerald-700" />
                         {scout.name}
                       </div>
-                      <div className="text-xs text-slate-400 mt-0.5">
+                      <div className="text-xs text-slate-500 mt-0.5">
                         {scout.role} · Alcance {CAPTURE_SCOPE_LABELS[scout.networkReach]}
                       </div>
                     </div>
                     <div className="text-right font-mono tabular-nums text-xs">
-                      <div className="text-amber-300 font-bold">
+                      <div className="text-amber-700 font-bold">
                         {formatMoney(scout.weeklyWage, false)}/sem
                       </div>
-                      <div className="text-[11px] text-slate-400">
+                      <div className="text-[11px] text-slate-500">
                         {scout.hired ? 'Contratado' : 'Disponível'}
                       </div>
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-3 gap-2 bg-[#0B1117] border border-white/8 rounded-lg p-2.5 text-xs font-mono tabular-nums">
+                  <div className="grid grid-cols-3 gap-2 bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg p-2.5 text-xs font-mono tabular-nums">
                     <div>
-                      <div className="text-[10px] text-slate-400 font-sans">Aval. Atual</div>
-                      <div className="font-bold text-white">{scout.judgingAbility}/20</div>
+                      <div className="text-[10px] text-slate-500 font-sans">Aval. Atual</div>
+                      <div className="font-bold text-slate-900">{scout.judgingAbility}/20</div>
                     </div>
                     <div>
-                      <div className="text-[10px] text-slate-400 font-sans">Aval. Potencial</div>
-                      <div className="font-bold text-emerald-400">{scout.judgingPotential}/20</div>
+                      <div className="text-[10px] text-slate-500 font-sans">Aval. Potencial</div>
+                      <div className="font-bold text-emerald-700">{scout.judgingPotential}/20</div>
                     </div>
                     <div>
-                      <div className="text-[10px] text-slate-400 font-sans">Progresso</div>
-                      <div className="font-bold text-sky-300">
+                      <div className="text-[10px] text-slate-500 font-sans">Progresso</div>
+                      <div className="font-bold text-sky-700">
                         {scout.hired ? `${scout.missionProgress}%` : '—'}
                       </div>
                     </div>
@@ -1004,7 +1004,7 @@ export const RegionalCapturePanel: React.FC<RegionalCapturePanelProps> = ({
 
                   {scout.hired && (
                     <div>
-                      <label className="block text-[11px] text-slate-400 mb-1">
+                      <label className="block text-[11px] text-slate-500 mb-1">
                         Localidade designada
                       </label>
                       <select
@@ -1012,7 +1012,7 @@ export const RegionalCapturePanel: React.FC<RegionalCapturePanelProps> = ({
                         onChange={(e) =>
                           onAssignScout(scout.id, e.target.value || null)
                         }
-                        className="w-full px-3 py-2 text-xs rounded-lg bg-[#0B1117] border border-white/12 text-white"
+                        className="w-full px-3 py-2 text-xs rounded-lg bg-[#F4F7F5] border border-[#E2E8E5] text-slate-900"
                       >
                         <option value="">Sem destino fixo</option>
                         {eligibleLocs.map((loc) => (
@@ -1026,12 +1026,12 @@ export const RegionalCapturePanel: React.FC<RegionalCapturePanelProps> = ({
 
                   <div className="flex items-center justify-between pt-1">
                     {scout.hired ? (
-                      <span className="text-[11px] text-emerald-400 flex items-center gap-1">
+                      <span className="text-[11px] text-emerald-700 flex items-center gap-1">
                         <CheckCircle2 className="w-3.5 h-3.5" />
                         Em atividade na rede
                       </span>
                     ) : (
-                      <span className="text-[11px] text-slate-400">
+                      <span className="text-[11px] text-slate-500">
                         Taxa inicial: {formatMoney(hiringFee, false)}
                       </span>
                     )}
@@ -1041,8 +1041,8 @@ export const RegionalCapturePanel: React.FC<RegionalCapturePanelProps> = ({
                       onClick={() => onToggleHireScout(scout.id)}
                       className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
                         scout.hired
-                          ? 'bg-[#19232E] hover:bg-rose-950/60 border border-white/10 text-slate-300 hover:text-rose-300'
-                          : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                          ? 'bg-[#EDF2EF] hover:bg-rose-50 border border-[#E2E8E5] text-slate-700 hover:text-rose-700'
+                          : 'bg-[#0F764A] hover:bg-[#0B5E3A] text-white'
                       }`}
                     >
                       {scout.hired ? 'Desligar' : 'Contratar'}

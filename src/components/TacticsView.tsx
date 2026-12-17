@@ -32,7 +32,7 @@ interface TacticsViewProps {
   onToggleDelegateCoach: () => void;
   onTalkToCoach: () => void;
   onUpdateTactics: (next: TacticsConfig) => void;
-  onStartMatch3D: () => void;
+  onPlayMatch: () => void;
 }
 
 const ALL_ROLES: PlayerRole[] = [
@@ -59,7 +59,7 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
   onToggleDelegateCoach,
   onTalkToCoach,
   onUpdateTactics,
-  onStartMatch3D,
+  onPlayMatch,
 }) => {
   const tactics = club.tactics;
   const [selectedSlotIdx, setSelectedSlotIdx] = useState<number | null>(null);
@@ -138,10 +138,10 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
       {/* Header Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="font-display text-2xl font-bold text-white">
+          <h1 className="font-display text-2xl font-bold text-slate-900">
             Diretrizes Táticas · Presidência & Comissão Técnica
           </h1>
-          <p className="text-xs text-slate-400 mt-0.5">
+          <p className="text-xs text-slate-500 mt-0.5">
             O técnico {coach.name} ({coach.style}) comanda a equipe em campo. Como Presidente, você pode deixá-lo autônomo ou intervir na filosofia e escalação.
           </p>
         </div>
@@ -150,35 +150,35 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
           <button
             type="button"
             onClick={onTalkToCoach}
-            className="px-3.5 py-2 rounded-lg bg-[#19232E] hover:bg-[#22303F] border border-white/10 text-xs font-semibold text-slate-100 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            className="px-3.5 py-2 rounded-lg bg-[#EDF2EF] hover:bg-[#E2E8E5] border border-[#E2E8E5] text-xs font-semibold text-slate-900 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
-            <MessageSquare className="w-3.5 h-3.5 text-emerald-400" />
+            <MessageSquare className="w-3.5 h-3.5 text-emerald-700" />
             Conversar com {coach.name}
           </button>
           <button
             type="button"
             onClick={handleAutoPick}
-            className="px-3.5 py-2 rounded-lg bg-[#19232E] hover:bg-[#22303F] border border-white/10 text-xs font-semibold text-slate-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            className="px-3.5 py-2 rounded-lg bg-[#EDF2EF] hover:bg-[#E2E8E5] border border-[#E2E8E5] text-xs font-semibold text-slate-800 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
-            <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+            <Sparkles className="w-3.5 h-3.5 text-emerald-700" />
             Escalação Ideal
           </button>
           <button
             type="button"
-            onClick={onStartMatch3D}
-            className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            onClick={onPlayMatch}
+            className="px-4 py-2 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <Play className="w-3.5 h-3.5 fill-current" />
-            Assistir em 3D
+            Jogar Partida
           </button>
         </div>
       </div>
 
       {/* Coach Autonomy Governance Strip */}
-      <div className="bg-[#121A22] border border-white/10 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-        <div className="text-slate-300">
+      <div className="bg-white border border-[#E2E8E5] rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div className="text-slate-700">
           Status da Comissão Técnica:{' '}
-          <strong className={delegateCoach ? 'text-emerald-400' : 'text-amber-300'}>
+          <strong className={delegateCoach ? 'text-emerald-700' : 'text-amber-700'}>
             {delegateCoach
               ? `Autonomia Ativa — ${coach.name} define automaticamente os 11 titulares no ${coach.preferredFormation}`
               : 'Intervenção Presidencial — Sua escalação manual abaixo será usada na próxima partida'}
@@ -187,7 +187,7 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
         <button
           type="button"
           onClick={onToggleDelegateCoach}
-          className="px-3 py-1.5 rounded-lg bg-[#19232E] hover:bg-[#22303F] border border-white/10 text-xs font-semibold text-slate-200 cursor-pointer whitespace-nowrap"
+          className="px-3 py-1.5 rounded-lg bg-[#EDF2EF] hover:bg-[#E2E8E5] border border-[#E2E8E5] text-xs font-semibold text-slate-800 cursor-pointer whitespace-nowrap"
         >
           {delegateCoach ? 'Intervir Manualmente' : 'Devolver Autonomia ao Técnico'}
         </button>
@@ -196,7 +196,7 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
       {/* Main 3-Column Tactical Workbench */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         {/* Left: Interactive 2D Pitch + Passing Network + Zone Projection */}
-        <div className="xl:col-span-5 bg-[#121A22] border border-white/10 rounded-xl p-4">
+        <div className="xl:col-span-5 bg-white border border-[#E2E8E5] rounded-xl p-4">
           <div className="flex items-center justify-between mb-3">
             <div className="flex items-center gap-2">
               {(Object.keys(FORMATION_SLOTS) as FormationKey[]).map((f) => (
@@ -206,8 +206,8 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
                   onClick={() => handleFormationChange(f)}
                   className={`px-2.5 py-1 text-xs font-mono font-semibold rounded-md cursor-pointer transition-colors ${
                     tactics.formation === f
-                      ? 'bg-emerald-600 text-white'
-                      : 'bg-[#0B1117] text-slate-300 hover:bg-[#19232E]'
+                      ? 'bg-[#0F764A] text-white'
+                      : 'bg-[#F4F7F5] text-slate-700 hover:bg-[#EDF2EF]'
                   }`}
                 >
                   {f}
@@ -217,7 +217,7 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
           </div>
 
           {/* Interactive SVG Pitch (Vertical orientation: own goal bottom, attacking top) */}
-          <div className="relative rounded-xl overflow-hidden border border-white/15 bg-[#144724]">
+          <div className="relative rounded-xl overflow-hidden border border-[#CBD5D0] bg-[#144724]">
             <svg viewBox="0 0 360 500" className="w-full h-auto block">
               {/* Turf Stripes */}
               {Array.from({ length: 10 }).map((_, idx) => (
@@ -334,8 +334,8 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
                       isSelected
                         ? 'scale-115 border-amber-400 bg-amber-500 text-slate-950'
                         : fit < 0.85
-                          ? 'border-amber-400 bg-[#121A22] text-amber-300'
-                          : 'border-white bg-[#0B1117] text-white group-hover:scale-105'
+                          ? 'border-amber-400 bg-white text-amber-700'
+                          : 'border-white bg-[#F4F7F5] text-slate-900 group-hover:scale-105'
                     }`}
                     style={{
                       backgroundColor: isSelected ? undefined : club.primaryColor,
@@ -343,7 +343,7 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
                   >
                     {player ? player.position : slot.label}
                   </div>
-                  <span className="mt-0.5 px-1.5 py-0.5 rounded bg-[#09111A]/90 text-[10px] font-semibold text-white whitespace-nowrap max-w-[78px] truncate">
+                  <span className="mt-0.5 px-1.5 py-0.5 rounded bg-slate-900/90 text-[11px] font-semibold text-white whitespace-nowrap max-w-[78px] truncate">
                     {player ? player.name.split(' ').slice(-1)[0] : slot.label}
                   </span>
                 </button>
@@ -357,8 +357,8 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
               onClick={() => setShowPassingNetwork((v) => !v)}
               className={`px-2.5 py-1.5 rounded-lg border cursor-pointer ${
                 showPassingNetwork
-                  ? 'bg-emerald-600/20 border-emerald-500/50 text-emerald-300'
-                  : 'bg-[#0B1117] border-white/10 text-slate-400'
+                  ? 'bg-[#0F764A]/20 border-emerald-200 text-emerald-300'
+                  : 'bg-[#F4F7F5] border-[#E2E8E5] text-slate-500'
               }`}
             >
               Rede de Passes
@@ -368,8 +368,8 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
               onClick={() => setShowZoneOverlay((v) => !v)}
               className={`px-2.5 py-1.5 rounded-lg border cursor-pointer ${
                 showZoneOverlay
-                  ? 'bg-sky-600/20 border-sky-500/50 text-sky-300'
-                  : 'bg-[#0B1117] border-white/10 text-slate-400'
+                  ? 'bg-sky-50 border-sky-200 text-sky-700'
+                  : 'bg-[#F4F7F5] border-[#E2E8E5] text-slate-500'
               }`}
             >
               Zonas de Domínio
@@ -379,13 +379,13 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
 
         {/* Middle: Tactical Instructions & Selected Slot Role */}
         <div className="xl:col-span-4 space-y-4">
-          <div className="bg-[#121A22] border border-white/10 rounded-xl p-5 space-y-4">
-            <h2 className="font-display text-base font-bold text-white">
+          <div className="bg-white border border-[#E2E8E5] rounded-xl p-5 space-y-4">
+            <h2 className="font-display text-base font-bold text-slate-900">
               Instruções Coletivas
             </h2>
 
             <div>
-              <div className="text-xs text-slate-400 mb-1.5">Mentalidade da Equipe</div>
+              <div className="text-xs text-slate-500 mb-1.5">Mentalidade da Equipe</div>
               <div className="grid grid-cols-2 gap-1.5">
                 {(
                   [
@@ -401,8 +401,8 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
                     onClick={() => onUpdateTactics({ ...tactics, mentality: m.id })}
                     className={`px-3 py-2 text-xs font-semibold rounded-lg border cursor-pointer ${
                       tactics.mentality === m.id
-                        ? 'bg-emerald-600 border-emerald-500 text-white'
-                        : 'bg-[#0B1117] border-white/10 text-slate-300 hover:bg-[#19232E]'
+                        ? 'bg-[#0F764A] border-emerald-500 text-white'
+                        : 'bg-[#F4F7F5] border-[#E2E8E5] text-slate-700 hover:bg-[#EDF2EF]'
                     }`}
                   >
                     {m.label}
@@ -412,7 +412,7 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
             </div>
 
             <div>
-              <div className="text-xs text-slate-400 mb-1.5">Altura da Linha Defensiva</div>
+              <div className="text-xs text-slate-500 mb-1.5">Altura da Linha Defensiva</div>
               <div className="grid grid-cols-3 gap-1.5">
                 {(
                   [
@@ -427,8 +427,8 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
                     onClick={() => onUpdateTactics({ ...tactics, defensiveLine: d.id })}
                     className={`px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${
                       tactics.defensiveLine === d.id
-                        ? 'bg-emerald-600 border-emerald-500 text-white'
-                        : 'bg-[#0B1117] border-white/10 text-slate-300 hover:bg-[#19232E]'
+                        ? 'bg-[#0F764A] border-emerald-500 text-white'
+                        : 'bg-[#F4F7F5] border-[#E2E8E5] text-slate-700 hover:bg-[#EDF2EF]'
                     }`}
                   >
                     {d.label}
@@ -438,7 +438,7 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
             </div>
 
             <div>
-              <div className="text-xs text-slate-400 mb-1.5">Intensidade de Marcação</div>
+              <div className="text-xs text-slate-500 mb-1.5">Intensidade de Marcação</div>
               <div className="grid grid-cols-3 gap-1.5">
                 {(
                   [
@@ -453,8 +453,8 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
                     onClick={() => onUpdateTactics({ ...tactics, pressing: p.id })}
                     className={`px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${
                       tactics.pressing === p.id
-                        ? 'bg-emerald-600 border-emerald-500 text-white'
-                        : 'bg-[#0B1117] border-white/10 text-slate-300 hover:bg-[#19232E]'
+                        ? 'bg-[#0F764A] border-emerald-500 text-white'
+                        : 'bg-[#F4F7F5] border-[#E2E8E5] text-slate-700 hover:bg-[#EDF2EF]'
                     }`}
                   >
                     {p.label}
@@ -464,7 +464,7 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
             </div>
 
             <div>
-              <div className="text-xs text-slate-400 mb-1.5">Estilo de Passe & Largura</div>
+              <div className="text-xs text-slate-500 mb-1.5">Estilo de Passe & Largura</div>
               <div className="grid grid-cols-3 gap-1.5 mb-2">
                 {(
                   [
@@ -479,8 +479,8 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
                     onClick={() => onUpdateTactics({ ...tactics, passingStyle: ps.id })}
                     className={`px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${
                       tactics.passingStyle === ps.id
-                        ? 'bg-emerald-600 border-emerald-500 text-white'
-                        : 'bg-[#0B1117] border-white/10 text-slate-300 hover:bg-[#19232E]'
+                        ? 'bg-[#0F764A] border-emerald-500 text-white'
+                        : 'bg-[#F4F7F5] border-[#E2E8E5] text-slate-700 hover:bg-[#EDF2EF]'
                     }`}
                   >
                     {ps.label}
@@ -502,7 +502,7 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
                     className={`px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${
                       tactics.width === w.id
                         ? 'bg-sky-600 border-sky-500 text-white'
-                        : 'bg-[#0B1117] border-white/10 text-slate-300 hover:bg-[#19232E]'
+                        : 'bg-[#F4F7F5] border-[#E2E8E5] text-slate-700 hover:bg-[#EDF2EF]'
                     }`}
                   >
                     {w.label}
@@ -512,7 +512,7 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
             </div>
 
             <div>
-              <div className="text-xs text-slate-400 mb-1.5">Ritmo de Transição</div>
+              <div className="text-xs text-slate-500 mb-1.5">Ritmo de Transição</div>
               <div className="grid grid-cols-3 gap-1.5">
                 {(
                   [
@@ -527,8 +527,8 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
                     onClick={() => onUpdateTactics({ ...tactics, tempo: t.id })}
                     className={`px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${
                       tactics.tempo === t.id
-                        ? 'bg-emerald-600 border-emerald-500 text-white'
-                        : 'bg-[#0B1117] border-white/10 text-slate-300 hover:bg-[#19232E]'
+                        ? 'bg-[#0F764A] border-emerald-500 text-white'
+                        : 'bg-[#F4F7F5] border-[#E2E8E5] text-slate-700 hover:bg-[#EDF2EF]'
                     }`}
                   >
                     {t.label}
@@ -540,15 +540,15 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
 
           {/* Selected Player Role Config */}
           {selectedSlotIdx !== null && (
-            <div className="bg-[#121A22] border border-amber-500/40 rounded-xl p-4">
-              <div className="text-xs text-amber-400 font-semibold mb-1">
+            <div className="bg-white border border-amber-200 rounded-xl p-4">
+              <div className="text-xs text-amber-700 font-semibold mb-1">
                 Função Individual · {slots[selectedSlotIdx].label}
               </div>
-              <div className="text-sm font-bold text-white mb-0.5">
+              <div className="text-sm font-bold text-slate-900 mb-0.5">
                 {playersMap[tactics.starterIds[selectedSlotIdx]]?.name}
               </div>
-              <div className="text-[11px] text-slate-400 mb-2">
-                Perfil natural: <span className="text-emerald-300 font-medium">{playersMap[tactics.starterIds[selectedSlotIdx]]?.playingProfile}</span>
+              <div className="text-[11px] text-slate-500 mb-2">
+                Perfil natural: <span className="text-emerald-700 font-medium">{playersMap[tactics.starterIds[selectedSlotIdx]]?.playingProfile}</span>
               </div>
               <select
                 value={tactics.slotRoles[selectedSlotIdx] || slots[selectedSlotIdx].defaultRole}
@@ -562,7 +562,7 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
                   })
                 }
                 aria-label="Selecionar função do jogador"
-                className="w-full bg-[#0B1117] border border-white/12 rounded-lg px-3 py-2 text-xs text-white"
+                className="w-full bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg px-3 py-2 text-xs text-slate-900"
               >
                 {ALL_ROLES.map((r) => (
                   <option key={r} value={r}>
@@ -576,13 +576,13 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
 
         {/* Right: Real-Time Tactical Performance Visualizer & Bench */}
         <div className="xl:col-span-3 space-y-4">
-          <div className="bg-[#121A22] border border-white/10 rounded-xl p-5 space-y-4">
+          <div className="bg-white border border-[#E2E8E5] rounded-xl p-5 space-y-4">
             <div className="flex items-center justify-between">
-              <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
-                <Activity className="w-4 h-4 text-emerald-400" />
+              <h2 className="font-display text-base font-bold text-slate-900 flex items-center gap-2">
+                <Activity className="w-4 h-4 text-emerald-700" />
                 Desempenho Tático
               </h2>
-              <span className="font-mono text-xs font-bold text-emerald-400 tabular-nums">
+              <span className="font-mono text-xs font-bold text-emerald-700 tabular-nums">
                 {metrics.tacticalFit}% Encaixe
               </span>
             </div>
@@ -599,12 +599,12 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
               ].map((m) => (
                 <div key={m.label}>
                   <div className="flex justify-between mb-1">
-                    <span className="text-slate-300">{m.label}</span>
-                    <span className="font-mono font-bold text-white tabular-nums">
+                    <span className="text-slate-700">{m.label}</span>
+                    <span className="font-mono font-bold text-slate-900 tabular-nums">
                       {m.val}{m.suffix || ''}
                     </span>
                   </div>
-                  <div className="h-2 bg-[#0B1117] rounded-full overflow-hidden">
+                  <div className="h-2 bg-[#F4F7F5] rounded-full overflow-hidden">
                     <div className={`h-full ${m.color} transition-all duration-200`} style={{ width: `${m.val}%` }} />
                   </div>
                 </div>
@@ -612,16 +612,16 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
             </div>
 
             {/* Zone Dominance Distribution */}
-            <div className="pt-2 border-t border-white/8">
-              <div className="text-xs text-slate-400 mb-1.5">
+            <div className="pt-2 border-t border-[#E2E8E5]">
+              <div className="text-xs text-slate-500 mb-1.5">
                 Ocupação por Terço de Campo
               </div>
-              <div className="h-3 rounded-full overflow-hidden flex bg-[#0B1117] mb-1.5">
+              <div className="h-3 rounded-full overflow-hidden flex bg-[#F4F7F5] mb-1.5">
                 <div className="bg-amber-500" style={{ width: `${metrics.zoneControl.defensiveThird}%` }} />
                 <div className="bg-sky-500" style={{ width: `${metrics.zoneControl.middleThird}%` }} />
                 <div className="bg-emerald-500" style={{ width: `${metrics.zoneControl.attackingThird}%` }} />
               </div>
-              <div className="flex justify-between text-[11px] font-mono tabular-nums text-slate-400">
+              <div className="flex justify-between text-[11px] font-mono tabular-nums text-slate-500">
                 <span>Def {metrics.zoneControl.defensiveThird}%</span>
                 <span>Meio {metrics.zoneControl.middleThird}%</span>
                 <span>Atq {metrics.zoneControl.attackingThird}%</span>
@@ -630,8 +630,8 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
           </div>
 
           {/* Bench & Reserves */}
-          <div className="bg-[#121A22] border border-white/10 rounded-xl p-4">
-            <div className="text-xs font-semibold text-white mb-2.5">
+          <div className="bg-white border border-[#E2E8E5] rounded-xl p-4">
+            <div className="text-xs font-semibold text-slate-900 mb-2.5">
               Banco & Reservas {selectedSlotIdx !== null ? '(Clique para entrar)' : ''}
             </div>
             <div className="space-y-1.5 max-h-[240px] overflow-y-auto pr-1">
@@ -643,18 +643,18 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
                     type="button"
                     disabled={selectedSlotIdx === null}
                     onClick={() => handleBenchSwap(p.id)}
-                    className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#0B1117] border border-white/8 hover:border-emerald-500/60 disabled:opacity-75 text-xs cursor-pointer transition-colors"
+                    className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#F4F7F5] border border-[#E2E8E5] hover:border-emerald-500/60 disabled:opacity-75 text-xs cursor-pointer transition-colors"
                   >
                     <div className="flex items-center gap-2 min-w-0">
-                      <span className="font-mono text-[11px] text-slate-400 w-7 text-left shrink-0">
+                      <span className="font-mono text-[11px] text-slate-500 w-7 text-left shrink-0">
                         {p.position}
                       </span>
                       <div className="min-w-0 text-left">
-                        <div className="text-slate-100 font-medium truncate">{p.name}</div>
+                        <div className="text-slate-900 font-medium truncate">{p.name}</div>
                         <div className="text-[10px] text-slate-500 truncate">{p.playingProfile}</div>
                       </div>
                     </div>
-                    <span className="font-mono text-[11px] font-semibold text-emerald-400 tabular-nums shrink-0">
+                    <span className="font-mono text-[11px] font-semibold text-emerald-700 tabular-nums shrink-0">
                       {topSkill ? formatTenScale(topSkill.value) : '—'}
                     </span>
                   </button>

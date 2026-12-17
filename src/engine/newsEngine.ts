@@ -219,6 +219,13 @@ export function generateRoundNewsArticles(
     const compLabel = userFixture.competitionName || league?.name || 'Campeonato';
     const penSuffix = userFixture.penaltiesScore ? ` (${userFixture.penaltiesScore})` : '';
 
+    const report = userFixture.report;
+    const myReportStats = report ? report.teamStats[isHome ? 'home' : 'away'] : undefined;
+    const reportCoachQuote = report?.reactions.find((r) => r.source === 'treinador')?.text;
+    const reportMvp = report?.highlights.mvpPlayerId
+      ? report.players[report.highlights.mvpPlayerId]
+      : undefined;
+
     let headline = '';
     let summary = '';
     if (won) {
@@ -227,15 +234,15 @@ export function generateRoundNewsArticles(
         : myGoals - oppGoals >= 3
           ? `Goleada de autoridade: ${club.name} atropela o ${opp?.name || 'adversário'} por ${myGoals}x${oppGoals}`
           : `${club.name} vence o ${opp?.name || 'adversário'} (${myGoals}x${oppGoals}) e ganha embalo ${inComp(compLabel)}`;
-      summary = `Atuando ${isHome ? `diante da torcida no ${club.stadiumName}` : `como visitante`}, a equipe de ${state.owner.coach.name} somou resultado crucial (xG ${(isHome ? userFixture.homeXg : userFixture.awayXg).toFixed(2)}). ${scorerNote} No campeonato, o clube ocupa agora a ${rank}ª colocação.`;
+      summary = `Atuando ${isHome ? `diante da torcida no ${club.stadiumName}` : `como visitante`}, a equipe de ${state.owner.coach.name} somou resultado crucial (${myReportStats ? `${myReportStats.possessionPct}% posse, ${myReportStats.shots} chutes, ` : ''}xG ${(isHome ? userFixture.homeXg : userFixture.awayXg).toFixed(2)}). ${scorerNote}${reportMvp ? ` Destaque para ${reportMvp.playerName} (${reportMvp.rating.toFixed(1)}).` : ''} No campeonato, o clube ocupa agora a ${rank}ª colocação.`;
     } else if (drew) {
       headline = `Tudo igual: ${club.name} e ${opp?.name || 'adversário'} empatam em ${myGoals}x${oppGoals} ${inComp(compLabel)}`;
-      summary = `Em confronto equilibrado, o ${club.shortName} somou um ponto importante e segue em ${rank}º lugar ${inComp(league?.name || 'tabela')}. ${scorerNote}`;
+      summary = `Em confronto equilibrado${myReportStats ? ` (${myReportStats.shots} finalizações, xG ${myReportStats.xg.toFixed(2)})` : ''}, o ${club.shortName} somou um ponto importante e segue em ${rank}º lugar ${inComp(league?.name || 'tabela')}. ${scorerNote}`;
     } else {
       headline = userFixture.isKnockout
         ? `Fim de linha ${inComp(compLabel)}: ${club.name} cai diante do ${opp?.name || 'rival'} (${myGoals}x${oppGoals}${penSuffix})`
         : `Alerta ligado: ${club.name} sofre revés contra o ${opp?.name || 'adversário'} por ${myGoals}x${oppGoals}`;
-      summary = `Apesar do esforço na ${userFixture.stageName || `Semana ${completedRound}`}, o ${club.name} saiu derrotado e aparece em ${rank}º ${inComp(league?.name || 'tabela')}. A cobrança da arquibancada aumenta para a próxima rodada.`;
+      summary = `Apesar do esforço na ${userFixture.stageName || `Semana ${completedRound}`}${myReportStats ? ` (${myReportStats.shots} chutes, xG ${myReportStats.xg.toFixed(2)})` : ''}, o ${club.name} saiu derrotado e aparece em ${rank}º ${inComp(league?.name || 'tabela')}. A cobrança da arquibancada aumenta para a próxima rodada.`;
     }
 
     articles.push({
@@ -248,18 +255,48 @@ export function generateRoundNewsArticles(
       isBreaking: Boolean(userFixture.isKnockout),
       read: false,
       relatedClubId: club.id,
+      relatedPlayerId: reportMvp?.playerId,
       headline,
       summary,
       quote: {
         speaker: state.owner.coach.name,
         role: `Técnico do ${club.shortName}`,
-        text: won
-          ? `O grupo executou o plano com perfeição. Vamos manter os pés no chão para buscar ainda mais na temporada.`
-          : drew
-            ? `Competimos bem, mas sabemos que podemos ser mais eficientes no último terço do campo.`
-            : `Assumo a responsabilidade pelo resultado. Vamos corrigir os erros no CT e responder já no próximo compromisso.`,
+        text:
+          reportCoachQuote ||
+          (won
+            ? `O grupo executou o plano com perfeição. Vamos manter os pés no chão para buscar ainda mais na temporada.`
+            : drew
+              ? `Competimos bem, mas sabemos que podemos ser mais eficientes no último terço do campo.`
+              : `Assumo a responsabilidade pelo resultado. Vamos corrigir os erros no CT e responder já no próximo compromisso.`),
       },
     });
+
+    // Rare match controversy dedicated press piece (deduplicated via deterministic ID)
+    const controversy = report?.controversies?.[0];
+    if (controversy) {
+      const fanReaction = report?.reactions.find((r) => r.source === 'torcida');
+      articles.push({
+        id: `news_controversy_s${state.season}_r${completedRound}`,
+        season: state.season,
+        round: completedRound,
+        dayLabel: makeDayLabel(state.season, completedRound, 0),
+        category: 'desempenho',
+        outlet: 'Arena 360',
+        isBreaking: true,
+        read: false,
+        relatedClubId: club.id,
+        relatedPlayerId: controversy.playerId,
+        headline: `Bastidores quentes: ${controversy.headline}`,
+        summary: `${controversy.description} O lance no duelo entre ${report.homeClubName} e ${report.awayClubName} dominou os debates pós-jogo.`,
+        quote: fanReaction
+          ? {
+              speaker: fanReaction.authorName,
+              role: fanReaction.authorRole,
+              text: fanReaction.text,
+            }
+          : undefined,
+      });
+    }
   } else {
     // Cup-bye week: highlight another decisive fixture from this round
     const cupFixture = state.fixtures.find(
@@ -742,3 +779,38 @@ export function publishBoardStatement(
     summary: impactNote,
   };
 }
+
+/**
+ * Builds a deterministic, deduplication-safe news article for behavioral,
+ * dressing-room, personal life, conversation, or agent events.
+ */
+export function createBehavioralNewsArticle(params: {
+  id: string;
+  season: number;
+  round: number;
+  category: NewsArticle['category'];
+  headline: string;
+  summary: string;
+  relatedClubId?: string;
+  relatedPlayerId?: string;
+  outlet?: NewsArticle['outlet'];
+  isBreaking?: boolean;
+  quote?: { speaker: string; role: string; text: string };
+}): NewsArticle {
+  return {
+    id: params.id,
+    season: params.season,
+    round: params.round,
+    dayLabel: makeDayLabel(params.season, params.round, 0),
+    category: params.category,
+    outlet: params.outlet ?? 'Diário da Bola BR',
+    isBreaking: params.isBreaking ?? false,
+    read: false,
+    relatedClubId: params.relatedClubId,
+    relatedPlayerId: params.relatedPlayerId,
+    headline: params.headline,
+    summary: params.summary,
+    quote: params.quote,
+  };
+}
+

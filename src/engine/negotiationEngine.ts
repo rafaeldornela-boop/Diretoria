@@ -31,6 +31,7 @@ import {
 } from './worldPopulationEngine';
 import { applyPermanentTransferWithEcosystem, computeClubEffectiveWeeklyWages } from './footballEcosystemEngine';
 import { createConversationNewsArticle, createTransferNewsArticle, prependNewsArticles } from './newsEngine';
+import { canExecuteMarketOperation } from './transferWindowRules';
 
 export const NEGOTIATION_SYSTEM_VERSION = 1;
 
@@ -466,6 +467,17 @@ export function validateNegotiationEligibility(
       ok: false,
       reason: `${player.name} ainda está em formação inicial (${player.age} anos) e não está liberado para negociação profissional.`,
     };
+  }
+
+  // Enforce seasonal transfer window for inter-club negotiations; free agents stay open year-round
+  if (player.clubId !== null) {
+    const winCheck = canExecuteMarketOperation(state, 'transfer');
+    if (!winCheck.allowed) {
+      return {
+        ok: false,
+        reason: winCheck.reason,
+      };
+    }
   }
 
   const existing = state.negotiations?.sessions?.[playerId];

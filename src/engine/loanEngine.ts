@@ -32,6 +32,7 @@ import {
 } from './negotiationEngine';
 import { createEcosystemNewsArticle, prependNewsArticles } from './newsEngine';
 import { autoPickBestLineup } from './tacticsEngine';
+import { canExecuteMarketOperation } from './transferWindowRules';
 import { isPlayerActive, isSeniorSquadPlayer } from './worldPopulationEngine';
 
 function clamp(val: number, min: number, max: number): number {
@@ -827,6 +828,15 @@ export function executeLoanAgreement(params: {
   }
   if (player.activeLoan) {
     return { state: migrated, ok: false, message: 'Atleta já está emprestado.' };
+  }
+
+  const winCheck = canExecuteMarketOperation(migrated, 'loan');
+  if (!winCheck.allowed) {
+    return {
+      state: migrated,
+      ok: false,
+      message: winCheck.reason || 'Janela de transferências fechada para novos empréstimos.',
+    };
   }
 
   const originClub = migrated.clubs[player.clubId];

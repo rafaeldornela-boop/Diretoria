@@ -35,6 +35,7 @@ import {
   recomputeFormativeWeights,
 } from './footballEcosystemEngine';
 import { isPlayerRefusingRenewalDueToPromise } from './negotiationEngine';
+import { getBehavioralRenewalModifiers, recordPlayerMemory } from './playerBehaviorEngine';
 
 export const COACH_CONTACT_ID = 'head_coach';
 
@@ -614,30 +615,54 @@ export function executePresidentConversation(
       impactSummary = `Bicho ${formatMoney(cost)} · Moral +${moraleGain} · Confiança +10`;
     } else if (topicId === 'player_renew') {
       const renewalCheck = isPlayerRefusingRenewalDueToPromise(state, player.id);
-      if (renewalCheck.refusing) {
+      const behavioralRenewal = getBehavioralRenewalModifiers(state, player.id);
+      if (renewalCheck.refusing || behavioralRenewal.refusingRenewal) {
         presidentLine = `Queremos construir história com você aqui no ${club.name} e propor uma renovação de contrato.`;
         contactReply =
           renewalCheck.reason ||
-          `Com todo respeito, Presidente, não me sinto seguro para renovar enquanto a promessa feita na minha contratação não for cumprida.`;
+          behavioralRenewal.refusalReason ||
+          `Com todo respeito, Presidente, não me sinto seguro para renovar enquanto a confiança não for reconstruída.`;
         nextPlayerTrust[player.id] = clamp(prevTrust - 2, 10, 100);
-        impactSummary = `${player.name} recusou renovar devido à promessa descumprida.`;
+        impactSummary = `${player.name} recusou renovar devido ao desgaste e promessas pendentes.`;
       } else {
-        const isLoyal = player.specialTraits?.includes('Leal ao clube');
+        const isLoyal =
+          player.specialTraits?.includes('Leal ao clube') ||
+          (player.personality?.loyalty ?? 50) >= 76;
         const wantsRaise = player.ambition === 'Deseja aumentar seu salário' || player.ambition === 'Quer ser a estrela do time';
-        const wageMultiplier = isLoyal ? 1.05 : wantsRaise ? 1.18 : 1.1;
+        const baseMult = isLoyal ? 1.04 : wantsRaise ? 1.18 : 1.1;
+        const wageMultiplier = Math.max(0.98, baseMult * behavioralRenewal.wageToleranceMultiplier);
         const newWage = Math.round((player.wage * wageMultiplier) / 500) * 500;
         const newYears = Math.min(5, player.contractYears + 2);
         presidentLine = `Queremos construir história com você aqui no ${club.name}. Proponho renovar seu vínculo para ${newYears} anos com reajuste salarial para ${formatMoney(newWage, false)}/sem.`;
         contactReply = isLoyal
-          ? `Nem precisa insistir, Presidente! Sou leal a este escudo e à cidade de ${state.town.cityName}. Contrato assinado!`
+          ? `Nem precisa insistir, Presidente! Sou leal a este escudo e aceito condições equilibradas para permanecer em ${state.town.cityName}. Contrato assinado!`
           : `Negócio fechado, Presidente! Estou muito feliz no clube e em ${state.town.cityName}. Vamos conquistar títulos juntos!`;
-        nextPlayers[player.id] = {
+        const renewedPlayer: Player = {
           ...player,
           contractYears: newYears,
           wage: newWage,
           isTransferListed: false,
           morale: clamp(player.morale + 12, 25, 100),
+          behavior: player.behavior
+            ? {
+                ...player.behavior,
+                coachRelation: {
+                  ...player.behavior.coachRelation,
+                  trust: clamp(player.behavior.coachRelation.trust + 8, 5, 100),
+                  projectIdentification: clamp(player.behavior.coachRelation.projectIdentification + 10, 5, 100),
+                },
+              }
+            : undefined,
         };
+        nextPlayers[player.id] = recordPlayerMemory(renewedPlayer, {
+          id: `mem_renew_${state.season}_${state.currentRound}_${player.id}`,
+          season: state.season,
+          round: state.currentRound,
+          kind: 'decisao',
+          summary: `Renovou contrato com o ${club.shortName} por ${newYears} temporadas.`,
+          sentiment: 'positivo',
+          impactWeight: 7,
+        });
         nextPlayerTrust[player.id] = clamp(prevTrust + 12, 10, 100);
         impactSummary = `Contrato renovado (${newYears} anos · ${formatMoney(newWage, false)}/sem) · Moral +12`;
         generatedNews = createConversationNewsArticle(

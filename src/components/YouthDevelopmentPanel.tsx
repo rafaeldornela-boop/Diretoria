@@ -77,25 +77,25 @@ const OUTFIELD_ADAPTATION_POSITIONS: Position[] = [
 ];
 
 const CONDITION_TONE_CLASS: Record<'emerald' | 'sky' | 'amber' | 'rose', string> = {
-  emerald: 'text-emerald-400',
-  sky: 'text-sky-300',
-  amber: 'text-amber-400',
-  rose: 'text-rose-400',
+  emerald: 'text-emerald-700',
+  sky: 'text-sky-700',
+  amber: 'text-amber-700',
+  rose: 'text-rose-700',
 };
 
 const EVOLUTION_TONE_CLASS: Record<'emerald' | 'sky' | 'slate' | 'amber' | 'rose', string> = {
-  emerald: 'text-emerald-400',
-  sky: 'text-sky-300',
-  slate: 'text-slate-400',
-  amber: 'text-amber-400',
-  rose: 'text-rose-400',
+  emerald: 'text-emerald-700',
+  sky: 'text-sky-700',
+  slate: 'text-slate-500',
+  amber: 'text-amber-700',
+  rose: 'text-rose-700',
 };
 
 const OUTCOME_LABEL: Record<YouthSpecialProgramOutcome, { label: string; className: string }> = {
-  excelente: { label: 'Excelente resposta', className: 'text-emerald-300' },
-  positivo: { label: 'Retorno positivo', className: 'text-sky-300' },
-  neutro: { label: 'Retorno discreto', className: 'text-slate-400' },
-  desgaste: { label: 'Desgaste elevado', className: 'text-rose-400' },
+  excelente: { label: 'Excelente resposta', className: 'text-emerald-700' },
+  positivo: { label: 'Retorno positivo', className: 'text-sky-700' },
+  neutro: { label: 'Retorno discreto', className: 'text-slate-500' },
+  desgaste: { label: 'Desgaste elevado', className: 'text-rose-700' },
 };
 
 export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
@@ -255,7 +255,7 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
 
   if (!academy || allYouth.length === 0) {
     return (
-      <div className="bg-[#121A22] border border-white/10 rounded-xl p-8 text-center text-xs text-slate-400">
+      <div className="bg-white border border-[#E2E8E5] rounded-xl p-8 text-center text-xs text-slate-500">
         Nenhum jovem ativo nas categorias de base para acompanhar o desenvolvimento individual.
       </div>
     );
@@ -298,58 +298,58 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
     <div className="space-y-5">
       {/* 4 KPI Summary Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 font-mono tabular-nums">
-        <div className="bg-[#121A22] border border-white/10 rounded-xl p-4">
-          <div className="text-[11px] font-sans text-slate-400">Programas Especiais Ativos</div>
-          <div className="text-lg sm:text-xl font-bold text-white mt-0.5">
+        <div className="bg-white border border-[#E2E8E5] rounded-xl p-4">
+          <div className="text-[11px] font-sans text-slate-500">Programas Especiais Ativos</div>
+          <div className="text-lg sm:text-xl font-bold text-slate-900 mt-0.5">
             {usedSlots}
-            <span className="text-xs text-slate-400 font-normal"> / {maxSlots} vagas</span>
+            <span className="text-xs text-slate-500 font-normal"> / {maxSlots} vagas</span>
           </div>
-          <div className="text-[11px] font-sans text-slate-400 mt-0.5">
+          <div className="text-[11px] font-sans text-slate-500 mt-0.5">
             Base Nível {club.facilities.youth}/5 · Saldo {formatMoney(club.balance)}
           </div>
         </div>
 
-        <div className="bg-[#121A22] border border-white/10 rounded-xl p-4">
-          <div className="text-[11px] font-sans text-slate-400">Saúde & Carga Física</div>
-          <div className="text-lg sm:text-xl font-bold text-white mt-0.5">
-            <span className={kpis.overloaded > 0 ? 'text-amber-400' : 'text-white'}>
+        <div className="bg-white border border-[#E2E8E5] rounded-xl p-4">
+          <div className="text-[11px] font-sans text-slate-500">Saúde & Carga Física</div>
+          <div className="text-lg sm:text-xl font-bold text-slate-900 mt-0.5">
+            <span className={kpis.overloaded > 0 ? 'text-amber-700' : 'text-slate-900'}>
               {kpis.overloaded}
             </span>
-            <span className="text-xs font-sans text-slate-400 font-normal"> sobrecarga · </span>
-            <span className={kpis.injured > 0 ? 'text-rose-400' : 'text-white'}>
+            <span className="text-xs font-sans text-slate-500 font-normal"> sobrecarga · </span>
+            <span className={kpis.injured > 0 ? 'text-rose-700' : 'text-slate-900'}>
               {kpis.injured}
             </span>
-            <span className="text-xs font-sans text-slate-400 font-normal"> lesão</span>
+            <span className="text-xs font-sans text-slate-500 font-normal"> lesão</span>
           </div>
-          <div className="text-[11px] font-sans text-slate-400 mt-0.5">
+          <div className="text-[11px] font-sans text-slate-500 mt-0.5">
             {allYouth.length} jovens sob monitoramento semanal
           </div>
         </div>
 
-        <div className="bg-[#121A22] border border-white/10 rounded-xl p-4">
-          <div className="text-[11px] font-sans text-slate-400">Estagnação & Aderência</div>
-          <div className="text-lg sm:text-xl font-bold text-white mt-0.5">
-            <span className={kpis.stagnated > 0 ? 'text-amber-400' : 'text-white'}>
+        <div className="bg-white border border-[#E2E8E5] rounded-xl p-4">
+          <div className="text-[11px] font-sans text-slate-500">Estagnação & Aderência</div>
+          <div className="text-lg sm:text-xl font-bold text-slate-900 mt-0.5">
+            <span className={kpis.stagnated > 0 ? 'text-amber-700' : 'text-slate-900'}>
               {kpis.stagnated}
             </span>
-            <span className="text-xs font-sans text-slate-400 font-normal"> estagnados · </span>
-            <span className={kpis.lowCompat > 0 ? 'text-rose-400' : 'text-white'}>
+            <span className="text-xs font-sans text-slate-500 font-normal"> estagnados · </span>
+            <span className={kpis.lowCompat > 0 ? 'text-rose-700' : 'text-slate-900'}>
               {kpis.lowCompat}
             </span>
-            <span className="text-xs font-sans text-slate-400 font-normal"> alerta</span>
+            <span className="text-xs font-sans text-slate-500 font-normal"> alerta</span>
           </div>
-          <div className="text-[11px] font-sans text-slate-400 mt-0.5">
+          <div className="text-[11px] font-sans text-slate-500 mt-0.5">
             Planos desalinhados ou sem minutos
           </div>
         </div>
 
-        <div className="bg-[#121A22] border border-white/10 rounded-xl p-4">
-          <div className="text-[11px] font-sans text-slate-400">Em Ascensão na Base</div>
-          <div className="text-lg sm:text-xl font-bold text-emerald-400 mt-0.5">
+        <div className="bg-white border border-[#E2E8E5] rounded-xl p-4">
+          <div className="text-[11px] font-sans text-slate-500">Em Ascensão na Base</div>
+          <div className="text-lg sm:text-xl font-bold text-emerald-700 mt-0.5">
             {kpis.rising}
-            <span className="text-xs font-sans text-slate-400 font-normal"> destaques</span>
+            <span className="text-xs font-sans text-slate-500 font-normal"> destaques</span>
           </div>
-          <div className="text-[11px] font-sans text-slate-400 mt-0.5">
+          <div className="text-[11px] font-sans text-slate-500 mt-0.5">
             Investido na base: {formatMoney(kpis.totalInvestedClub)}
           </div>
         </div>
@@ -358,16 +358,16 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
       {/* Main Master-Detail Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Left: Youth Selector List */}
-        <div className="lg:col-span-5 bg-[#121A22] border border-white/10 rounded-xl overflow-hidden flex flex-col">
-          <div className="p-3.5 border-b border-white/10 space-y-2.5 bg-[#0F161E]">
+        <div className="lg:col-span-5 bg-white border border-[#E2E8E5] rounded-xl overflow-hidden flex flex-col">
+          <div className="p-3.5 border-b border-[#E2E8E5] space-y-2.5 bg-[#F8FAF9]">
             <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filtrar por categoria">
               <button
                 type="button"
                 onClick={() => setCategoryFilter('all')}
                 className={`px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
                   categoryFilter === 'all'
-                    ? 'bg-emerald-600 text-white'
-                    : 'bg-[#0B1117] text-slate-300 hover:text-white'
+                    ? 'bg-[#0F764A] text-white'
+                    : 'bg-[#F4F7F5] text-slate-700 hover:text-slate-900'
                 }`}
               >
                 Todas ({allYouth.length})
@@ -379,8 +379,8 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                   onClick={() => setCategoryFilter(cid)}
                   className={`px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
                     categoryFilter === cid
-                      ? 'bg-emerald-600 text-white'
-                      : 'bg-[#0B1117] text-slate-300 hover:text-white'
+                      ? 'bg-[#0F764A] text-white'
+                      : 'bg-[#F4F7F5] text-slate-700 hover:text-slate-900'
                   }`}
                 >
                   {YOUTH_CATEGORY_SPECS[cid].label}
@@ -404,7 +404,7 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                   className={`px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
                     statusFilter === f.id
                       ? 'bg-sky-600 text-white'
-                      : 'bg-[#0B1117] text-slate-400 hover:text-slate-200'
+                      : 'bg-[#F4F7F5] text-slate-500 hover:text-slate-800'
                   }`}
                 >
                   {f.label}
@@ -413,21 +413,21 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
             </div>
 
             <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Buscar jovem, posição ou plano..."
                 aria-label="Buscar jovem no painel de desenvolvimento"
-                className="w-full bg-[#0B1117] border border-white/12 rounded-lg pl-8 pr-3 py-1.5 text-xs text-white placeholder:text-slate-500"
+                className="w-full bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-500"
               />
             </div>
           </div>
 
-          <div className="divide-y divide-white/6 max-h-[680px] overflow-y-auto">
+          <div className="divide-y divide-[#EDF2EF] max-h-[680px] overflow-y-auto">
             {filteredYouth.length === 0 ? (
-              <div className="p-6 text-center text-xs text-slate-400">
+              <div className="p-6 text-center text-xs text-slate-500">
                 Nenhum atleta corresponde aos filtros atuais.
               </div>
             ) : (
@@ -441,7 +441,7 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                     onClick={() => setSelectedId(p.id)}
                     className={`w-full text-left px-3.5 py-3 flex items-start gap-2.5 transition-colors cursor-pointer ${
                       isSelected
-                        ? 'bg-[#172532] border-l-2 border-emerald-500'
+                        ? 'bg-[#E9F7F0] border border-[#B8E6CF]'
                         : 'hover:bg-white/[0.025]'
                     }`}
                   >
@@ -456,20 +456,20 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                     />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold text-xs text-white truncate">{p.name}</span>
+                        <span className="font-semibold text-xs text-slate-900 truncate">{p.name}</span>
                         <span
                           className={`text-[11px] font-semibold shrink-0 ${CONDITION_TONE_CLASS[diag.conditionTone]}`}
                         >
                           {diag.conditionLabel}
                         </span>
                       </div>
-                      <div className="text-[11px] text-slate-400 mt-0.5 truncate">
-                        <span className="font-mono text-slate-300">{p.position}</span> · {p.age}a ·{' '}
+                      <div className="text-[11px] text-slate-500 mt-0.5 truncate">
+                        <span className="font-mono text-slate-700">{p.position}</span> · {p.age}a ·{' '}
                         {p.youthCategory ? YOUTH_CATEGORY_SPECS[p.youthCategory].label : 'Base'} ·{' '}
                         {p.playingProfile}
                       </div>
                       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 mt-1 text-[11px]">
-                        <span className="text-slate-300 truncate">
+                        <span className="text-slate-700 truncate">
                           {diag.planShortLabel} ({diag.intensityLabel})
                         </span>
                         <span
@@ -492,7 +492,7 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
         {selectedPlayer && selectedDiag && selectedObs && (
           <div className="lg:col-span-7 space-y-4">
             {/* Athlete Executive Header */}
-            <div className="bg-[#121A22] border border-white/10 rounded-xl p-4 sm:p-5 space-y-4">
+            <div className="bg-white border border-[#E2E8E5] rounded-xl p-4 sm:p-5 space-y-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="flex items-center gap-3.5 min-w-0">
                   <CharacterPortrait
@@ -505,8 +505,8 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                     age={selectedPlayer.age}
                   />
                   <div className="min-w-0">
-                    <div className="text-[11px] text-slate-400 font-mono">
-                      <span className="text-emerald-300 font-semibold">
+                    <div className="text-[11px] text-slate-500 font-mono">
+                      <span className="text-emerald-700 font-semibold">
                         {selectedPlayer.position}
                         {selectedPlayer.secondaryPositions?.[0]
                           ? `/${selectedPlayer.secondaryPositions[0]}`
@@ -517,10 +517,10 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                         ? YOUTH_CATEGORY_SPECS[selectedPlayer.youthCategory].label
                         : 'Base'}
                     </div>
-                    <h2 className="font-display text-lg sm:text-xl font-bold text-white truncate">
+                    <h2 className="font-display text-lg sm:text-xl font-bold text-slate-900 truncate">
                       {selectedPlayer.name}
                     </h2>
-                    <div className="text-xs text-slate-300 mt-0.5">
+                    <div className="text-xs text-slate-700 mt-0.5">
                       {selectedPlayer.playingProfile} · {selectedPlayer.personality.archetype}
                     </div>
                   </div>
@@ -528,10 +528,10 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
 
                 <div className="flex items-center gap-3 shrink-0">
                   <div className="text-right">
-                    <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                    <div className="text-[10px] uppercase tracking-wider text-slate-500">
                       Projeção Estimada
                     </div>
-                    <div className="text-xs font-bold text-emerald-300">
+                    <div className="text-xs font-bold text-emerald-700">
                       {selectedObs.estimatedPotentialBand}
                     </div>
                     <div className="text-[11px] text-slate-500 font-mono tabular-nums">
@@ -541,7 +541,7 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                   <button
                     type="button"
                     onClick={() => onInspectPlayer(selectedPlayer)}
-                    className="px-3 py-2 rounded-lg bg-[#19232E] hover:bg-[#233140] border border-white/10 text-xs font-semibold text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
+                    className="px-3 py-2 rounded-lg bg-[#EDF2EF] hover:bg-[#E2E8E5] border border-[#E2E8E5] text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <ExternalLink className="w-3.5 h-3.5" />
                     Dossiê
@@ -551,8 +551,8 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
 
               {/* 3-Metric Condition / Evolution / Minutes Strip */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                <div className="bg-[#0B1117] border border-white/8 rounded-lg p-3 space-y-1.5">
-                  <div className="flex items-center justify-between text-[11px] text-slate-400">
+                <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg p-3 space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] text-slate-500">
                     <span className="inline-flex items-center gap-1">
                       <HeartPulse className="w-3.5 h-3.5" />
                       Condição & Carga
@@ -561,7 +561,7 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                       {selectedDiag.conditionLabel}
                     </span>
                   </div>
-                  <div className="h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                  <div className="h-1.5 bg-[#EDF2EF] rounded-full overflow-hidden">
                     <div
                       className={`h-full transition-all ${
                         selectedDiag.dev.trainingLoad >= 78
@@ -573,35 +573,35 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                       style={{ width: `${selectedDiag.dev.trainingLoad}%` }}
                     />
                   </div>
-                  <div className="text-[11px] text-slate-400 font-mono tabular-nums">
+                  <div className="text-[11px] text-slate-500 font-mono tabular-nums">
                     {selectedDiag.dev.injuryRoundsRemaining > 0
                       ? `${selectedDiag.dev.injuryDescription || 'Lesão'} · ${selectedDiag.dev.injuryRoundsRemaining} sem.`
                       : `Carga ${selectedDiag.dev.trainingLoad}% · Fadiga ${selectedDiag.dev.fatigue}%`}
                   </div>
                 </div>
 
-                <div className="bg-[#0B1117] border border-white/8 rounded-lg p-3 space-y-1">
-                  <div className="flex items-center justify-between text-[11px] text-slate-400">
+                <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg p-3 space-y-1">
+                  <div className="flex items-center justify-between text-[11px] text-slate-500">
                     <span className="inline-flex items-center gap-1">
                       <TrendingUp className="w-3.5 h-3.5" />
                       Evolução Recente
                     </span>
-                    <span className="font-mono tabular-nums text-slate-300">
+                    <span className="font-mono tabular-nums text-slate-700">
                       {selectedDiag.dev.continuityRounds} sem.
                     </span>
                   </div>
                   <div className={`font-semibold ${EVOLUTION_TONE_CLASS[selectedDiag.recentEvolutionTone]}`}>
                     {selectedDiag.recentEvolutionLabel}
                   </div>
-                  <div className="text-[11px] text-slate-400">
+                  <div className="text-[11px] text-slate-500">
                     Aderência:{' '}
                     <span
                       className={
                         selectedDiag.compatibility.level === 'alta'
-                          ? 'text-emerald-400'
+                          ? 'text-emerald-700'
                           : selectedDiag.compatibility.level === 'moderada'
-                            ? 'text-sky-300'
-                            : 'text-amber-400'
+                            ? 'text-sky-700'
+                            : 'text-amber-700'
                       }
                     >
                       {selectedDiag.compatibility.level === 'alta'
@@ -613,14 +613,14 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                   </div>
                 </div>
 
-                <div className="bg-[#0B1117] border border-white/8 rounded-lg p-3 space-y-1">
-                  <div className="flex items-center justify-between text-[11px] text-slate-400">
+                <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg p-3 space-y-1">
+                  <div className="flex items-center justify-between text-[11px] text-slate-500">
                     <span className="inline-flex items-center gap-1">
                       <Activity className="w-3.5 h-3.5" />
                       Ritmo Competitivo
                     </span>
                   </div>
-                  <div className="text-[11px] text-slate-200 leading-relaxed">
+                  <div className="text-[11px] text-slate-800 leading-relaxed">
                     {selectedDiag.competitiveSummary}
                   </div>
                 </div>
@@ -628,14 +628,14 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
             </div>
 
             {/* Individual Training Plan Editor */}
-            <div className="bg-[#121A22] border border-white/10 rounded-xl p-4 sm:p-5 space-y-4">
+            <div className="bg-white border border-[#E2E8E5] rounded-xl p-4 sm:p-5 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
                 <div className="min-w-0">
-                  <h3 className="text-sm font-semibold text-white flex items-center gap-1.5">
-                    <Target className="w-4 h-4 text-emerald-400" />
+                  <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+                    <Target className="w-4 h-4 text-emerald-700" />
                     Plano Individual de Treinamento
                   </h3>
-                  <p className="text-[11px] text-slate-400 mt-0.5">
+                  <p className="text-[11px] text-slate-500 mt-0.5">
                     Escolha um único foco prioritário. Mudar de foco com frequência reduz continuidade e atrasa a assimilação.
                   </p>
                 </div>
@@ -643,7 +643,7 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                   type="button"
                   disabled={!isPlanDirty}
                   onClick={handleApplyPlan}
-                  className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-800 disabled:text-slate-500 text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 self-start"
+                  className="px-3.5 py-2 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] disabled:bg-[#EDF2EF] disabled:text-slate-500 text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 self-start"
                 >
                   {isPlanDirty ? 'Aplicar Plano Individual' : 'Plano Ativo'}
                 </button>
@@ -667,19 +667,19 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                       onClick={() => setDraftPlan(planId)}
                       className={`text-left p-3 rounded-lg border transition-colors cursor-pointer ${
                         active
-                          ? 'bg-[#162634] border-emerald-500'
-                          : 'bg-[#0B1117] border-white/8 hover:border-white/20'
+                          ? 'bg-[#E9F7F0] border-[#0F764A]'
+                          : 'bg-[#F4F7F5] border-[#E2E8E5] hover:border-[#CBD5D0]'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-white">{spec.label}</span>
+                        <span className="text-xs font-semibold text-slate-900">{spec.label}</span>
                         {isIncompatible && (
-                          <span className="text-[10px] text-amber-400 font-semibold shrink-0">
+                          <span className="text-[10px] text-amber-700 font-semibold shrink-0">
                             Fora de perfil
                           </span>
                         )}
                       </div>
-                      <p className="text-[11px] text-slate-400 mt-1 leading-snug">
+                      <p className="text-[11px] text-slate-500 mt-1 leading-snug">
                         {spec.description}
                       </p>
                     </button>
@@ -689,11 +689,11 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
 
               {/* Role / Position adaptation options when funcao_especifica is selected */}
               {draftPlan === 'funcao_especifica' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-[#0B1117] border border-white/10 rounded-lg p-3.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg p-3.5">
                   <div className="space-y-1">
                     <label
                       htmlFor="youth-target-profile"
-                      className="block text-[11px] font-semibold text-slate-300"
+                      className="block text-[11px] font-semibold text-slate-700"
                     >
                       Perfil de Jogo Desejado
                     </label>
@@ -701,7 +701,7 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                       id="youth-target-profile"
                       value={draftTargetProfile ?? availableProfiles[0] ?? ''}
                       onChange={(e) => setDraftTargetProfile(e.target.value as PlayingProfile)}
-                      className="w-full bg-[#121A22] border border-white/12 rounded-md px-2.5 py-1.5 text-xs text-white cursor-pointer"
+                      className="w-full bg-white border border-[#E2E8E5] rounded-md px-2.5 py-1.5 text-xs text-slate-900 cursor-pointer"
                     >
                       {availableProfiles.map((prof) => (
                         <option key={prof} value={prof}>
@@ -715,7 +715,7 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                     <div className="space-y-1">
                       <label
                         htmlFor="youth-target-position"
-                        className="block text-[11px] font-semibold text-slate-300"
+                        className="block text-[11px] font-semibold text-slate-700"
                       >
                         Adaptação de Posição (opcional)
                       </label>
@@ -723,7 +723,7 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                         id="youth-target-position"
                         value={draftTargetPosition}
                         onChange={(e) => setDraftTargetPosition(e.target.value as Position | '')}
-                        className="w-full bg-[#121A22] border border-white/12 rounded-md px-2.5 py-1.5 text-xs text-white cursor-pointer"
+                        className="w-full bg-white border border-[#E2E8E5] rounded-md px-2.5 py-1.5 text-xs text-slate-900 cursor-pointer"
                       >
                         <option value="">Manter {selectedPlayer.position}</option>
                         {OUTFIELD_ADAPTATION_POSITIONS.filter(
@@ -741,7 +741,7 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
 
               {/* 3-tier Intensity Selector */}
               <div className="space-y-2">
-                <div className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
+                <div className="text-[11px] uppercase tracking-wider text-slate-500 font-semibold">
                   Intensidade Semanal de Treino
                 </div>
                 <div className="grid grid-cols-3 gap-2" role="group" aria-label="Intensidade do treino">
@@ -756,13 +756,13 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                         className={`p-2.5 rounded-lg border text-left transition-colors cursor-pointer ${
                           active
                             ? intKey === 'intensa'
-                              ? 'bg-amber-950/40 border-amber-500 text-white'
-                              : 'bg-[#162634] border-emerald-500 text-white'
-                            : 'bg-[#0B1117] border-white/8 text-slate-300 hover:border-white/20'
+                              ? 'bg-amber-50 border-amber-500 text-slate-900'
+                              : 'bg-[#E9F7F0] border-[#0F764A] text-slate-900'
+                            : 'bg-[#F4F7F5] border-[#E2E8E5] text-slate-700 hover:border-[#CBD5D0]'
                         }`}
                       >
                         <div className="text-xs font-semibold">{spec.label}</div>
-                        <div className="text-[10px] text-slate-400 mt-0.5 leading-snug">
+                        <div className="text-[10px] text-slate-500 mt-0.5 leading-snug">
                           {intKey === 'leve'
                             ? 'Foco em recuperação'
                             : intKey === 'padrao'
@@ -780,16 +780,16 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                 <div
                   className={`rounded-lg border px-3.5 py-2.5 text-xs flex items-start gap-2 ${
                     draftCompatibility.level === 'baixa'
-                      ? 'bg-amber-950/30 border-amber-500/35 text-amber-200'
+                      ? 'bg-amber-50 border-amber-200 text-amber-700'
                       : draftCompatibility.level === 'moderada'
-                        ? 'bg-[#0B1117] border-white/10 text-slate-300'
-                        : 'bg-emerald-950/25 border-emerald-500/30 text-emerald-200'
+                        ? 'bg-[#F4F7F5] border-[#E2E8E5] text-slate-700'
+                        : 'bg-[#E9F7F0] border-emerald-200 text-emerald-700'
                   }`}
                 >
                   {draftCompatibility.level === 'baixa' ? (
-                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
                   ) : (
-                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-400" />
+                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-700" />
                   )}
                   <span>{draftCompatibility.reason}</span>
                 </div>
@@ -797,24 +797,24 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
             </div>
 
             {/* Qualitative Staff Analysis & Recommendations */}
-            <div className="bg-[#121A22] border border-white/10 rounded-xl p-4 sm:p-5 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+            <div className="bg-white border border-[#E2E8E5] rounded-xl p-4 sm:p-5 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
               <div className="space-y-2.5">
-                <h3 className="font-semibold text-white text-xs uppercase tracking-wider">
+                <h3 className="font-semibold text-slate-900 text-xs uppercase tracking-wider">
                   Observações da Comissão Técnica
                 </h3>
                 <div className="space-y-1">
-                  <div className="text-[11px] text-emerald-400 font-semibold">Pontos fortes</div>
-                  <ul className="space-y-1 text-slate-300">
+                  <div className="text-[11px] text-emerald-700 font-semibold">Pontos fortes</div>
+                  <ul className="space-y-1 text-slate-700">
                     {selectedDiag.observedStrengths.map((item, i) => (
                       <li key={i}>· {item}</li>
                     ))}
                   </ul>
                 </div>
                 <div className="space-y-1 pt-1">
-                  <div className="text-[11px] text-amber-400 font-semibold">
+                  <div className="text-[11px] text-amber-700 font-semibold">
                     Dificuldades e pontos de atenção
                   </div>
-                  <ul className="space-y-1 text-slate-300">
+                  <ul className="space-y-1 text-slate-700">
                     {selectedDiag.observedDifficulties.map((item, i) => (
                       <li key={i}>· {item}</li>
                     ))}
@@ -822,16 +822,16 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                 </div>
               </div>
 
-              <div className="space-y-2.5 md:border-l md:border-white/10 md:pl-4">
-                <h3 className="font-semibold text-white text-xs uppercase tracking-wider flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-sky-400" />
+              <div className="space-y-2.5 md:border-l md:border-[#E2E8E5] md:pl-4">
+                <h3 className="font-semibold text-slate-900 text-xs uppercase tracking-wider flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-sky-700" />
                   Recomendações de Gestão
                 </h3>
-                <ul className="space-y-2 text-slate-300 leading-relaxed">
+                <ul className="space-y-2 text-slate-700 leading-relaxed">
                   {selectedDiag.staffRecommendations.map((rec, i) => (
                     <li
                       key={i}
-                      className="bg-[#0B1117] border border-white/8 rounded-lg px-3 py-2 text-[11px]"
+                      className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg px-3 py-2 text-[11px]"
                     >
                       {rec}
                     </li>
@@ -841,40 +841,40 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
             </div>
 
             {/* Special Training & Targeted Investment */}
-            <div className="bg-[#121A22] border border-white/10 rounded-xl p-4 sm:p-5 space-y-3.5">
+            <div className="bg-white border border-[#E2E8E5] rounded-xl p-4 sm:p-5 space-y-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h3 className="text-sm font-semibold text-white flex items-center gap-1.5">
-                    <Dumbbell className="w-4 h-4 text-amber-400" />
+                  <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+                    <Dumbbell className="w-4 h-4 text-amber-700" />
                     Treinamento Especial & Investimento Direcionado
                   </h3>
-                  <p className="text-[11px] text-slate-400 mt-0.5">
+                  <p className="text-[11px] text-slate-500 mt-0.5">
                     Programas opcionais com retorno incerto. Investir ajuda na rotina, mas não garante salto técnico nem supera o limite natural do jovem.
                   </p>
                 </div>
-                <div className="text-right font-mono tabular-nums text-[11px] text-slate-300">
+                <div className="text-right font-mono tabular-nums text-[11px] text-slate-700">
                   <div>
-                    Vagas no clube: <strong className="text-white">{usedSlots}/{maxSlots}</strong>
+                    Vagas no clube: <strong className="text-slate-900">{usedSlots}/{maxSlots}</strong>
                   </div>
-                  <div className="text-slate-400">
+                  <div className="text-slate-500">
                     Limite/época: {selectedDiag.dev.seasonSpecialProgramsCount}/2
                   </div>
                 </div>
               </div>
 
               {selectedDiag.dev.activeSpecialProgram ? (
-                <div className="bg-[#0B1117] border border-emerald-500/35 rounded-lg p-4 space-y-2">
+                <div className="bg-[#F4F7F5] border border-emerald-200 rounded-lg p-4 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="text-xs font-semibold text-emerald-300">
+                    <div className="text-xs font-semibold text-emerald-700">
                       Em andamento: {selectedDiag.dev.activeSpecialProgram.focusLabel}
                     </div>
-                    <div className="text-xs font-mono tabular-nums text-white flex items-center gap-1">
-                      <Clock className="w-3.5 h-3.5 text-emerald-400" />
+                    <div className="text-xs font-mono tabular-nums text-slate-900 flex items-center gap-1">
+                      <Clock className="w-3.5 h-3.5 text-emerald-700" />
                       {selectedDiag.dev.activeSpecialProgram.roundsRemaining} de{' '}
                       {selectedDiag.dev.activeSpecialProgram.totalRounds} sem. restantes
                     </div>
                   </div>
-                  <div className="h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                  <div className="h-1.5 bg-[#EDF2EF] rounded-full overflow-hidden">
                     <div
                       className="h-full bg-emerald-500"
                       style={{
@@ -887,12 +887,12 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                       }}
                     />
                   </div>
-                  <div className="text-[11px] text-slate-400">
+                  <div className="text-[11px] text-slate-500">
                     Investimento alocado: {formatMoney(selectedDiag.dev.activeSpecialProgram.cost)} · O resultado será avaliado pela comissão ao fim do ciclo.
                   </div>
                 </div>
               ) : (
-                <div className="divide-y divide-white/8 border border-white/10 rounded-lg overflow-hidden bg-[#0B1117]">
+                <div className="divide-y divide-[#EDF2EF] border border-[#E2E8E5] rounded-lg overflow-hidden bg-[#F4F7F5]">
                   {YOUTH_SPECIAL_PROGRAM_ORDER.map((progType) => {
                     const spec = YOUTH_SPECIAL_PROGRAMS[progType];
                     const cost = getSpecialProgramCost(club, progType);
@@ -931,12 +931,12 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                       >
                         <div className="min-w-0 space-y-0.5">
                           <div className="flex flex-wrap items-center gap-x-2 text-xs">
-                            <span className="font-semibold text-white">{spec.label}</span>
-                            <span className="font-mono tabular-nums text-[11px] text-slate-400">
+                            <span className="font-semibold text-slate-900">{spec.label}</span>
+                            <span className="font-mono tabular-nums text-[11px] text-slate-500">
                               · {spec.durationRounds} sem. · {formatMoney(cost)}
                             </span>
                           </div>
-                          <p className="text-[11px] text-slate-300 leading-snug">
+                          <p className="text-[11px] text-slate-700 leading-snug">
                             {spec.description}
                           </p>
                           <p className="text-[10px] text-slate-500 leading-snug">{spec.riskNote}</p>
@@ -947,7 +947,7 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                           disabled={disabled}
                           onClick={() => onStartSpecialProgram(selectedPlayer.id, progType)}
                           aria-label={`Contratar ${spec.label} para ${selectedPlayer.name}`}
-                          className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-800 disabled:text-slate-500 text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+                          className="px-3 py-1.5 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] disabled:bg-[#EDF2EF] disabled:text-slate-500 text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
                         >
                           {disabledReason || 'Contratar'}
                         </button>
@@ -959,14 +959,14 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
             </div>
 
             {/* Development Timeline & Completed Investments */}
-            <div className="bg-[#121A22] border border-white/10 rounded-xl p-4 sm:p-5 space-y-3">
+            <div className="bg-white border border-[#E2E8E5] rounded-xl p-4 sm:p-5 space-y-3">
               <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold text-white flex items-center gap-1.5">
-                  <Award className="w-4 h-4 text-sky-400" />
+                <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+                  <Award className="w-4 h-4 text-sky-700" />
                   Histórico Individual & Investimentos
                 </h3>
                 {selectedDiag.totalInvested > 0 && (
-                  <span className="text-[11px] font-mono tabular-nums text-amber-300">
+                  <span className="text-[11px] font-mono tabular-nums text-amber-700">
                     Total investido: {formatMoney(selectedDiag.totalInvested)}
                   </span>
                 )}
@@ -974,10 +974,10 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
 
               {selectedDiag.dev.completedSpecialPrograms.length > 0 && (
                 <div className="space-y-1.5">
-                  <div className="text-[11px] text-slate-400 font-semibold">
+                  <div className="text-[11px] text-slate-500 font-semibold">
                     Programas concluídos
                   </div>
-                  <div className="divide-y divide-white/8 border border-white/10 rounded-lg overflow-hidden bg-[#0B1117]">
+                  <div className="divide-y divide-[#EDF2EF] border border-[#E2E8E5] rounded-lg overflow-hidden bg-[#F4F7F5]">
                     {selectedDiag.dev.completedSpecialPrograms
                       .slice()
                       .reverse()
@@ -987,7 +987,7 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                         return (
                           <div key={rec.id} className="p-2.5 text-xs space-y-0.5">
                             <div className="flex flex-wrap items-center justify-between gap-2">
-                              <span className="font-semibold text-white">
+                              <span className="font-semibold text-slate-900">
                                 {YOUTH_SPECIAL_PROGRAMS[rec.type].label} · T{rec.season} S
                                 {rec.completedRound}
                               </span>
@@ -995,7 +995,7 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                                 {out.label} · {formatMoney(rec.cost)}
                               </span>
                             </div>
-                            <p className="text-[11px] text-slate-400">{rec.summary}</p>
+                            <p className="text-[11px] text-slate-500">{rec.summary}</p>
                           </div>
                         );
                       })}
@@ -1004,7 +1004,7 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
               )}
 
               {selectedDiag.dev.recentEvents.length > 0 ? (
-                <div className="divide-y divide-white/6 border border-white/10 rounded-lg overflow-hidden bg-[#0B1117]">
+                <div className="divide-y divide-[#EDF2EF] border border-[#E2E8E5] rounded-lg overflow-hidden bg-[#F4F7F5]">
                   {selectedDiag.dev.recentEvents
                     .slice()
                     .reverse()
@@ -1012,17 +1012,17 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                     .map((ev, idx) => (
                       <div key={`${ev.season}_${ev.round}_${idx}`} className="p-2.5 text-xs">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="font-semibold text-slate-100">{ev.title}</span>
+                          <span className="font-semibold text-slate-900">{ev.title}</span>
                           <span className="font-mono text-[10px] text-slate-500 tabular-nums shrink-0">
                             T{ev.season} S{ev.round}
                           </span>
                         </div>
-                        <p className="text-[11px] text-slate-400 mt-0.5">{ev.detail}</p>
+                        <p className="text-[11px] text-slate-500 mt-0.5">{ev.detail}</p>
                       </div>
                     ))}
                 </div>
               ) : (
-                <div className="text-xs text-slate-400 bg-[#0B1117] border border-white/8 rounded-lg p-3">
+                <div className="text-xs text-slate-500 bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg p-3">
                   Ainda sem marcos registrados nesta temporada. Avance semanas ou ajuste o plano individual para acompanhar a trajetória de {selectedPlayer.name}.
                 </div>
               )}

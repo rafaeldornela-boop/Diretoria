@@ -14,7 +14,13 @@ import {
   StateCupId,
 } from '../types/game';
 import { generateWorldDatabase } from '../data/worldDatabase';
-import { autoPickBestLineup, computeTacticalMetrics } from './tacticsEngine';
+import { autoPickBestLineup } from './tacticsEngine';
+import {
+  MatchSimulationContext,
+  MatchSimulationOutput,
+  simulateMatch,
+} from './matchSimulationEngine';
+import { generatePostMatchReactions } from './matchReportNarrative';
 import {
   createInitialTownAndOwner,
   generateRoundProposals,
@@ -73,6 +79,17 @@ import {
   processRoundLoanUpdates,
   processSeasonEndLoans,
 } from './loanEngine';
+import {
+  advanceBehavioralRound,
+  advanceBehavioralSeason,
+  computeMatchBehavioralModifiers,
+  initializeBehavioralSystem,
+} from './playerBehaviorEngine';
+import {
+  advanceAutonomousMarketRound,
+  advanceAutonomousMarketSeason,
+  initializeAutonomousMarketState,
+} from './autonomousMarketEngine';
 import { formatMoney } from '../utils/format';
 
 export const TOTAL_SEASON_ROUNDS = 32;
@@ -533,374 +550,37 @@ export function createNewGameState(
   baseState.proposals = generateRoundProposals(baseState);
   baseState.conversations = createInitialConversations(baseState);
   baseState.newsFeed = createInitialNewsFeed(baseState);
-  return initializeFootballEcosystem(baseState);
+  return initializeAutonomousMarketState(
+    initializeBehavioralSystem(initializeFootballEcosystem(baseState)),
+  );
 }
 
 export function simulateMatchInstant(
   fixture: Fixture,
   clubs: Record<string, Club>,
   players: Record<string, Player>,
-  rng: () => number = Math.random,
-): {
-  homeGoals: number;
-  awayGoals: number;
-  homeXg: number;
-  awayXg: number;
-  winnerClubId?: string;
-  penaltiesScore?: string;
-  events: MatchEvent[];
-  playerMatchStats: Record<string, {
-    minutes: number;
-    goals: number;
-    assists: number;
-    xg: number;
-    xa: number;
-    shots: number;
-    shotsOnTarget: number;
-    passesAttempted: number;
-    passesCompleted: number;
-    tackles: number;
-    interceptions: number;
-    saves: number;
-    yellowCards: number;
-    redCards: number;
-    rating: number;
-  }>;
-} {
-  const homeClub = clubs[fixture.homeClubId];
-  const awayClub = clubs[fixture.awayClubId];
-
-  const homeMetrics = computeTacticalMetrics(homeClub.tactics, players);
-  const awayMetrics = computeTacticalMetrics(awayClub.tactics, players);
-
-  const homeAttack = (homeMetrics.attackPower + homeMetrics.midfieldControl * 0.45) / 1.45 + 3.0;
-  const awayAttack = (awayMetrics.attackPower + awayMetrics.midfieldControl * 0.45) / 1.45;
-
-  const homeDef = homeMetrics.defenseSolidity;
-  const awayDef = awayMetrics.defenseSolidity;
-
-  const homeExpected = Math.max(0.4, Math.min(3.5, 1.35 + (homeAttack - awayDef) * 0.05));
-  const awayExpected = Math.max(0.35, Math.min(3.2, 1.15 + (awayAttack - homeDef) * 0.05));
-
-  const homeStarters = homeClub.tactics.starterIds.map((id) => players[id]).filter(Boolean);
-  const awayStarters = awayClub.tactics.starterIds.map((id) => players[id]).filter(Boolean);
-
-  const statsMap: Record<string, {
-    minutes: number;
-    goals: number;
-    assists: number;
-    xg: number;
-    xa: number;
-    shots: number;
-    shotsOnTarget: number;
-    passesAttempted: number;
-    passesCompleted: number;
-    tackles: number;
-    interceptions: number;
-    saves: number;
-    yellowCards: number;
-    redCards: number;
-    rating: number;
-  }> = {};
-
-  for (const p of [...homeStarters, ...awayStarters]) {
-    const isMid = p.position === 'MC' || p.position === 'VOL' || p.position === 'MEI';
-    const builderBonus =
-      p.playingProfile === 'Zagueiro Construtor' ||
-      p.playingProfile === 'Volante Construtor' ||
-      p.playingProfile === 'Armador'
-        ? 10
-        : 0;
-    const basePasses =
-      (isMid ? 44 + Math.floor(rng() * 24) : p.position === 'GOL' ? 22 + Math.floor(rng() * 12) : 26 + Math.floor(rng() * 20)) +
-      builderBonus;
-    const passAcc = Math.min(
-      0.96,
-      0.66 + (p.attributes.passing - 56) * 0.0046 + (p.attributes.vision - 60) * 0.0018,
-    );
-    const defBase =
-      p.position === 'ZAG' || p.position === 'VOL' || p.position === 'LD' || p.position === 'LE'
-        ? 1 + Math.floor(((p.attributes.tackling + p.attributes.marking) / 140) * 3.2 + rng() * 2.4)
-        : Math.floor(rng() * 2);
-    const destroyerBonus =
-      p.playingProfile === 'Zagueiro Destruidor' ||
-      p.playingProfile === 'Volante Marcador' ||
-      p.playingProfile === 'Zagueiro de Antecipação'
-        ? 1
-        : 0;
-    const inconsistentSwing = p.specialTraits?.includes('Inconsistente')
-      ? (rng() - 0.5) * 1.1
-      : 0;
-
-    statsMap[p.id] = {
-      minutes: 90,
-      goals: 0,
-      assists: 0,
-      xg: 0,
-      xa: 0,
-      shots: 0,
-      shotsOnTarget: 0,
-      passesAttempted: basePasses,
-      passesCompleted: Math.round(basePasses * passAcc),
-      tackles: defBase + destroyerBonus,
-      interceptions:
-        p.position === 'ZAG' || p.position === 'VOL'
-          ? 1 + Math.floor((p.attributes.marking / 85) * 2.5 + rng() * 2) + (p.playingProfile === 'Zagueiro de Antecipação' ? 1 : 0)
-          : Math.floor(rng() * 2),
-      saves: 0,
-      yellowCards: 0,
-      redCards: 0,
-      rating: 6.5 + (rng() - 0.45) * 0.75 + inconsistentSwing,
-    };
-  }
-
-  const pickShooter = (squad: Player[]): Player => {
-    const weights = squad.map((p) => {
-      let w =
-        p.position === 'ATA'
-          ? 6
-          : p.position === 'PD' || p.position === 'PE'
-            ? 4.4
-            : p.position === 'MEI'
-              ? 3.4
-              : p.position === 'MC'
-                ? 2
-                : p.position === 'GOL'
-                  ? 0.02
-                  : 0.55;
-      if (p.playingProfile === 'Finalizador' || p.playingProfile === 'Centroavante de Referência') w *= 1.2;
-      if (p.specialTraits?.includes('Individualista')) w *= 1.18;
-      w *= 0.75 + (p.attributes.finishing / 100) * 0.45 + (p.attributes.pace / 100) * 0.15;
-      return w;
-    });
-    const total = weights.reduce((a, b) => a + b, 0);
-    let r = rng() * total;
-    for (let i = 0; i < squad.length; i++) {
-      r -= weights[i];
-      if (r <= 0) return squad[i];
-    }
-    return squad[squad.length - 1];
-  };
-
-  const pickAssister = (squad: Player[], scorerId: string): Player | null => {
-    const candidates = squad.filter((p) => p.id !== scorerId && p.position !== 'GOL');
-    if (candidates.length === 0) return null;
-    const weights = candidates.map((p) => {
-      let w =
-        p.position === 'MEI' || p.position === 'MC'
-          ? 3.8
-          : p.position === 'PD' || p.position === 'PE' || p.position === 'LD' || p.position === 'LE'
-            ? 2.8
-            : 1.0;
-      if (p.playingProfile === 'Armador' || p.playingProfile === 'Lateral Ofensivo') w *= 1.3;
-      if (p.specialTraits?.includes('Individualista')) w *= 0.8;
-      w *= 0.7 + (p.attributes.vision / 100) * 0.45 + (p.attributes.passing / 100) * 0.35;
-      return w;
-    });
-    const total = weights.reduce((a, b) => a + b, 0);
-    let r = rng() * total;
-    for (let i = 0; i < candidates.length; i++) {
-      r -= weights[i];
-      if (r <= 0) return candidates[i];
-    }
-    return candidates[0];
-  };
-
-  let homeGoals = 0;
-  let awayGoals = 0;
-  let homeXg = 0;
-  let awayXg = 0;
-  const events: MatchEvent[] = [];
-
-  const totalChances = 10 + Math.floor(rng() * 8);
-  const homeShare = homeExpected / (homeExpected + awayExpected);
-
-  for (let i = 0; i < totalChances; i++) {
-    const minute = Math.max(2, Math.min(90, Math.round(((i + 0.5) / totalChances) * 88 + (rng() - 0.5) * 4)));
-    const isHome = rng() < homeShare;
-    const team = isHome ? 'home' : 'away';
-    const attackers = isHome ? homeStarters : awayStarters;
-    const defenders = isHome ? awayStarters : homeStarters;
-    if (attackers.length === 0 || defenders.length === 0) continue;
-    const shooter = pickShooter(attackers);
-    const gk = defenders.find((p) => p.position === 'GOL') || defenders[0];
-
-    const shotXg = Number((0.06 + rng() * 0.28).toFixed(2));
-    if (isHome) homeXg += shotXg;
-    else awayXg += shotXg;
-
-    const shooterStats = statsMap[shooter.id];
-    if (shooterStats) {
-      shooterStats.shots++;
-      shooterStats.xg += shotXg;
-    }
-
-    const isPressure = Boolean(fixture.isKnockout) || (minute >= 70 && Math.abs(homeGoals - awayGoals) <= 1);
-    let mentalAdj = 0;
-    if (isPressure) {
-      if (shooter.specialTraits?.includes('Decisivo')) mentalAdj += 0.04;
-      if (shooter.specialTraits?.includes('Bom em jogos decisivos') && fixture.isKnockout) mentalAdj += 0.045;
-      if (shooter.specialTraits?.includes('Treme em grandes jogos')) mentalAdj -= 0.05;
-    }
-    // Late stamina fade if player has low stamina
-    const lateFade = minute >= 75 && shooter.attributes.stamina < 65 ? -0.025 : 0;
-
-    const conversionProb = Math.min(
-      0.52,
-      Math.max(
-        0.06,
-        shotXg * (0.94 + (shooter.attributes.finishing - 70) * 0.013) -
-          (gk.attributes.goalkeeping - 70) * 0.0044 +
-          mentalAdj +
-          lateFade,
-      ),
-    );
-    const roll = rng();
-
-    if (roll < conversionProb) {
-      if (isHome) homeGoals++;
-      else awayGoals++;
-
-      const assister = rng() < 0.78 ? pickAssister(attackers, shooter.id) : null;
-      if (shooterStats) {
-        shooterStats.goals++;
-        shooterStats.shotsOnTarget++;
-        shooterStats.rating += 1.05;
-      }
-      if (assister && statsMap[assister.id]) {
-        statsMap[assister.id].assists++;
-        statsMap[assister.id].xa += Number((shotXg * 0.85).toFixed(2));
-        statsMap[assister.id].rating += 0.65;
-      }
-
-      events.push({
-        minute,
-        team,
-        type: 'goal',
-        playerId: shooter.id,
-        playerName: shooter.name,
-        assistPlayerId: assister?.id,
-        assistPlayerName: assister?.name,
-        xg: shotXg,
-        description: assister
-          ? `GOL! ${shooter.name} finaliza com precisão após passe de ${assister.name}.`
-          : `GOL! ${shooter.name} abre espaço e manda no fundo da rede.`,
-        x: isHome ? 88 + rng() * 8 : 4 + rng() * 8,
-        y: 35 + rng() * 30,
-      });
-    } else if (roll < conversionProb + 0.38) {
-      if (shooterStats) shooterStats.shotsOnTarget++;
-      if (gk && statsMap[gk.id]) {
-        statsMap[gk.id].saves++;
-        statsMap[gk.id].rating += 0.28;
-      }
-      events.push({
-        minute,
-        team,
-        type: 'shot_saved',
-        playerId: shooter.id,
-        playerName: shooter.name,
-        xg: shotXg,
-        description: `Grande defesa de ${gk?.name || 'Goleiro'} após finalização de ${shooter.name}.`,
-      });
-    } else {
-      events.push({
-        minute,
-        team,
-        type: 'shot_off',
-        playerId: shooter.id,
-        playerName: shooter.name,
-        xg: shotXg,
-        description: `${shooter.name} arrisca o chute, mas a bola sai pela linha de fundo.`,
-      });
-    }
-  }
-
-  for (const p of [...homeStarters, ...awayStarters]) {
-    const cardRisk =
-      0.075 +
-      (p.specialTraits?.includes('Temperamental') ? 0.065 : 0) +
-      (p.playingProfile === 'Zagueiro Destruidor' || p.playingProfile === 'Volante Marcador' ? 0.025 : 0) -
-      (p.specialTraits?.includes('Profissional exemplar') ? 0.02 : 0);
-    if (p.position !== 'GOL' && rng() < cardRisk) {
-      statsMap[p.id].yellowCards = 1;
-      statsMap[p.id].rating -= 0.25;
-      events.push({
-        minute: 15 + Math.floor(rng() * 72),
-        team: homeStarters.includes(p) ? 'home' : 'away',
-        type: 'yellow_card',
-        playerId: p.id,
-        playerName: p.name,
-        description: `Cartão amarelo para ${p.name} por falta tática.`,
-      });
-    }
-  }
-
-  for (const p of homeStarters) {
-    if (awayGoals === 0 && (p.position === 'GOL' || p.position === 'ZAG')) {
-      statsMap[p.id].rating += 0.55;
-    }
-    statsMap[p.id].rating = Number(Math.max(4.8, Math.min(9.9, statsMap[p.id].rating)).toFixed(1));
-  }
-  for (const p of awayStarters) {
-    if (homeGoals === 0 && (p.position === 'GOL' || p.position === 'ZAG')) {
-      statsMap[p.id].rating += 0.55;
-    }
-    statsMap[p.id].rating = Number(Math.max(4.8, Math.min(9.9, statsMap[p.id].rating)).toFixed(1));
-  }
-
-  let winnerClubId: string | undefined;
-  let penaltiesScore: string | undefined;
-  if (fixture.isKnockout) {
-    if (homeGoals > awayGoals) {
-      winnerClubId = fixture.homeClubId;
-    } else if (awayGoals > homeGoals) {
-      winnerClubId = fixture.awayClubId;
-    } else {
-      const homeWinsPen = rng() < 0.52;
-      const winScore = 4 + Math.floor(rng() * 2); // 4 or 5
-      const loseScore = winScore - 1 - Math.floor(rng() * 2);
-      const hp = homeWinsPen ? winScore : Math.max(2, loseScore);
-      const ap = homeWinsPen ? Math.max(2, loseScore) : winScore;
-      winnerClubId = homeWinsPen ? fixture.homeClubId : fixture.awayClubId;
-      penaltiesScore = `${hp}-${ap} pên.`;
-      events.push({
-        minute: 90,
-        team: homeWinsPen ? 'home' : 'away',
-        type: 'goal',
-        playerId: (homeWinsPen ? homeStarters[0] : awayStarters[0])?.id || '',
-        playerName: homeWinsPen ? homeClub.shortName : awayClub.shortName,
-        description: `Decisão nos pênaltis! ${homeWinsPen ? homeClub.name : awayClub.name} vence por ${hp}-${ap}.`,
-      });
-    }
-  }
-
-  events.sort((a, b) => a.minute - b.minute);
-
-  return {
-    homeGoals,
-    awayGoals,
-    homeXg: Number(homeXg.toFixed(2)),
-    awayXg: Number(awayXg.toFixed(2)),
-    winnerClubId,
-    penaltiesScore,
-    events,
-    playerMatchStats: statsMap,
-  };
+  rng?: () => number,
+  context?: MatchSimulationContext,
+): MatchSimulationOutput {
+  return simulateMatch(fixture, clubs, players, {
+    ...context,
+    rng: rng ?? context?.rng,
+    includeFullReport: context?.includeFullReport ?? true,
+  });
 }
 
 export function applyMatchResultToState(
   state: GameState,
   fixtureId: string,
-  result: ReturnType<typeof simulateMatchInstant>,
+  result: Omit<MatchSimulationOutput, 'seed'> & { seed?: number },
 ): GameState {
+  const targetBefore = state.fixtures.find((f) => f.id === fixtureId);
+  // Strict idempotency guard: never apply an already played fixture twice
+  if (!targetBefore || targetBefore.played) return state;
+
   const nextPlayers = { ...state.players };
   const nextStandings = structuredClone(state.standings);
 
-  const targetBefore = state.fixtures.find((f) => f.id === fixtureId);
-  if (!targetBefore) return state;
-
-  // Ensure knockout ties from 3D live match also resolve penalties if tied
   let winnerClubId = result.winnerClubId;
   let penaltiesScore = result.penaltiesScore;
   if (targetBefore.isKnockout && !winnerClubId) {
@@ -927,6 +607,7 @@ export function applyMatchResultToState(
       winnerClubId,
       penaltiesScore,
       events: result.events,
+      report: result.report ?? f.report,
     };
   });
 
@@ -973,10 +654,17 @@ export function applyMatchResultToState(
     const prev = nextPlayers[playerId];
     if (!prev) continue;
     const s = prev.seasonStats;
+    const computedEndFitness =
+      typeof mStats.endFitness === 'number'
+        ? Math.max(58, Math.min(prev.fitness, mStats.endFitness - (mStats.injured ? 8 : 0)))
+        : Math.max(66, prev.fitness - 6);
     nextPlayers[playerId] = {
       ...prev,
-      fitness: Math.max(66, prev.fitness - 6),
-      morale: Math.min(99, Math.max(40, prev.morale + (mStats.rating >= 7.2 ? 3 : mStats.rating < 6.0 ? -3 : 0))),
+      fitness: computedEndFitness,
+      morale: Math.min(
+        99,
+        Math.max(40, prev.morale + (mStats.rating >= 7.2 ? 3 : mStats.rating < 6.0 ? -3 : 0)),
+      ),
       form: [...prev.form.slice(-4), mStats.rating],
       seasonStats: {
         ...s,
@@ -1146,7 +834,7 @@ function advanceCupBracketsAfterRound(state: GameState, completedRound: number):
 export function advanceRoundAndSimulateOthers(
   state: GameState,
   userMatchFixtureId?: string,
-  userMatchResult?: ReturnType<typeof simulateMatchInstant>,
+  userMatchResult?: Omit<MatchSimulationOutput, 'seed'> & { seed?: number },
 ): GameState {
   let working = state;
 
@@ -1179,17 +867,75 @@ export function advanceRoundAndSimulateOthers(
     working = applyMatchResultToState(working, userMatchFixtureId, userMatchResult);
   }
 
-  // Simulate all remaining unplayed fixtures for currentRound
+  // Precompute league rank lookup for competitive context in simulation
+  const rankByLeague: Record<string, { ranks: Record<string, number>; size: number }> = {};
+  for (const [lgId, tableObj] of Object.entries(working.standings)) {
+    const sorted = sortLeagueStandings(tableObj);
+    const ranks: Record<string, number> = {};
+    sorted.forEach((entry, idx) => {
+      ranks[entry.clubId] = idx + 1;
+    });
+    rankByLeague[lgId] = { ranks, size: sorted.length };
+  }
+  const leagueNameMap = new Map(working.leagues.map((l) => [l.id, l.name]));
+
+  // Simulate all remaining unplayed fixtures for currentRound through the unified engine
   const roundFixtures = working.fixtures.filter(
     (f) => f.round === working.currentRound && !f.played,
   );
   for (const fx of roundFixtures) {
-    const sim = simulateMatchInstant(fx, working.clubs, working.players);
+    const isUserFx = fx.homeClubId === working.userClubId || fx.awayClubId === working.userClubId;
+    const lgMeta = rankByLeague[fx.leagueId];
+    const sim = simulateMatch(fx, working.clubs, working.players, {
+      season: working.season,
+      worldSeed: working.worldSeed ?? DEFAULT_WORLD_SEED,
+      competitionName: fx.competitionName || leagueNameMap.get(fx.leagueId) || 'Campeonato',
+      stageName: fx.stageName || `Rodada ${fx.round}`,
+      homeRank: lgMeta?.ranks[fx.homeClubId],
+      awayRank: lgMeta?.ranks[fx.awayClubId],
+      leagueSize: lgMeta?.size,
+      includeFullReport: isUserFx,
+      homeBehavioral:
+        fx.homeClubId === working.userClubId
+          ? computeMatchBehavioralModifiers(working, fx.homeClubId)
+          : undefined,
+      awayBehavioral:
+        fx.awayClubId === working.userClubId
+          ? computeMatchBehavioralModifiers(working, fx.awayClubId)
+          : undefined,
+    });
     working = applyMatchResultToState(working, fx.id, sim);
   }
 
   // Advance any Cup brackets that just completed a stage in currentRound
   working = advanceCupBracketsAfterRound(working, working.currentRound);
+
+  // Enrich user's completed fixture report with contextual multi-character post-match reactions
+  const completedUserFx = working.fixtures.find(
+    (f) =>
+      f.round === working.currentRound &&
+      f.played &&
+      f.report &&
+      (f.homeClubId === working.userClubId || f.awayClubId === working.userClubId),
+  );
+  if (completedUserFx && completedUserFx.report && completedUserFx.report.reactions.length === 0) {
+    const reactions = generatePostMatchReactions(completedUserFx.report, working);
+    const enrichedFixture: Fixture = {
+      ...completedUserFx,
+      report: {
+        ...completedUserFx.report,
+        reactions,
+      },
+    };
+    working = {
+      ...working,
+      fixtures: working.fixtures.map((f) => (f.id === enrichedFixture.id ? enrichedFixture : f)),
+      lastMatchResult:
+        working.lastMatchResult?.id === enrichedFixture.id
+          ? enrichedFixture
+          : working.lastMatchResult,
+    };
+  }
 
   // Recover player fitness & update ambition/personality morale dynamics
   const parkBonus = working.town.projects.healthPark;
@@ -1506,19 +1252,25 @@ export function advanceRoundAndSimulateOthers(
   // Etapa 3: Track loan stats, trigger buy obligations, and resolve option deadlines
   const afterLoans = processRoundLoanUpdates(afterNegotiations, working.currentRound);
 
+  // Behavioral layer: personality reactions, coach relations, dressing room, personal life & agents
+  const afterBehavior = advanceBehavioralRound(afterLoans, working.currentRound);
+
+  // Autonomous transfer market: windows, AI transfers/loans/free agents, replacements, incoming offers & agent pitches
+  const afterMarket = advanceAutonomousMarketRound(afterBehavior, working.currentRound);
+
   // Refresh President's Desk executive proposals if low
-  if (afterLoans.proposals.length < 2 && nextRound <= afterLoans.totalRounds) {
-    const fresh = generateRoundProposals(afterLoans);
-    const existingTypes = new Set(afterLoans.proposals.map((p) => p.type));
-    const toAdd = fresh.filter((p) => !existingTypes.has(p.type)).slice(0, 2 - afterLoans.proposals.length);
-    afterLoans.proposals = [...afterLoans.proposals, ...toAdd];
+  if (afterMarket.proposals.length < 2 && nextRound <= afterMarket.totalRounds) {
+    const fresh = generateRoundProposals(afterMarket);
+    const existingTypes = new Set(afterMarket.proposals.map((p) => p.type));
+    const toAdd = fresh.filter((p) => !existingTypes.has(p.type)).slice(0, 2 - afterMarket.proposals.length);
+    afterMarket.proposals = [...afterMarket.proposals, ...toAdd];
   }
 
   // Daily Sports Press: generate round match report, transfer buzz, and board pulse
-  const roundNews = generateRoundNewsArticles(afterLoans, working.currentRound);
-  afterLoans.newsFeed = prependNewsArticles(afterLoans.newsFeed, roundNews);
+  const roundNews = generateRoundNewsArticles(afterMarket, working.currentRound);
+  afterMarket.newsFeed = prependNewsArticles(afterMarket.newsFeed, roundNews);
 
-  return afterLoans;
+  return afterMarket;
 }
 
 export function sortLeagueStandings(
@@ -1895,12 +1647,14 @@ export function startNextSeason(state: GameState): GameState {
     championClubIds,
     finishedAwards: [userLeagueAward],
   });
-  return processAnnualNegotiationCommitments(afterEcosystem, {
+  const afterNegs = processAnnualNegotiationCommitments(afterEcosystem, {
     finishedSeason: state.season,
     nextSeason: nextSeasonNum,
     userWonLeague: leagueRank === 1,
     userPromoted,
   });
+  const afterBehaviorSeason = advanceBehavioralSeason(afterNegs, state.season, nextSeasonNum);
+  return advanceAutonomousMarketSeason(afterBehaviorSeason, state.season, nextSeasonNum);
 }
 
 export function evaluateTransferOffer(
