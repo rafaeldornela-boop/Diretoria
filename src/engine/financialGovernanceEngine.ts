@@ -312,6 +312,9 @@ export function evaluateInstitutionalObjectives(state: GameState): GameState {
   const minReserve = gov.financialPolicy?.minCashReserve ?? 0;
 
   const updatedObjectives: InstitutionalObjective[] = gov.objectives.map((obj) => {
+    if (obj.season < state.season) {
+      return obj;
+    }
     const currentValue = computeObjectiveMetricValue(state, obj.metricKey);
     const met = obj.lowerIsBetter
       ? currentValue <= obj.targetValue
@@ -360,10 +363,13 @@ export function ensureFinancialGovernanceFields(state: GameState): GameState {
     gov.lastFinancialEvalSeason !== undefined && gov.lastFinancialEvalSeason !== migrated.season;
 
   const financialPolicy = gov.financialPolicy || deriveDefaultFinancialPolicy(migrated, club);
-  const objectives =
-    gov.objectives && gov.objectives.length > 0
-      ? gov.objectives
-      : buildDefaultObjectives(migrated, club);
+  const existingObjectives = gov.objectives || [];
+  const hasCurrentSeasonObjectives = existingObjectives.some(
+    (o) => o.season === migrated.season,
+  );
+  const objectives = hasCurrentSeasonObjectives
+    ? existingObjectives
+    : [...buildDefaultObjectives(migrated, club), ...existingObjectives.slice(0, 10)];
 
   const withFields: GameState = {
     ...migrated,
@@ -383,10 +389,13 @@ export function ensureFinancialGovernanceFields(state: GameState): GameState {
   const refreshedProjects = (withFields.governance!.projects || []).map((p) => {
     if (p.status === 'proposto' || p.status === 'aguardando_aprovacao' || p.status === 'aprovado') {
       const viability = evaluateProjectViability(withFields, p);
+      const ceoAdjustmentIndex = p.cfoViabilityNote?.indexOf('[Ajuste CEO]:') ?? -1;
+      const preservedAdjustment =
+        ceoAdjustmentIndex >= 0 ? ` | ${p.cfoViabilityNote!.slice(ceoAdjustmentIndex)}` : '';
       return {
         ...p,
         cfoViabilityStatus: viability.status,
-        cfoViabilityNote: viability.note,
+        cfoViabilityNote: `${viability.note}${preservedAdjustment}`,
       };
     }
     return p;

@@ -876,12 +876,16 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
     `Diretor da Base: treinos, categorias e desenvolvimento cotidiano sem exigir aprovação do CEO.`,
   ];
 
+  const currentSeasonObjectives = (gov.objectives || []).filter(
+    (o) => o.season === prepared.season,
+  );
+
   return {
     snapshot,
     pendingDecisions: sortByPriority(pendingDecisions),
     staffReports: sortByPriority(staffReports),
     projections,
-    objectives: gov.objectives || [],
+    objectives: currentSeasonObjectives.length > 0 ? currentSeasonObjectives : gov.objectives || [],
     activeProjects: allProjects.filter((p) => p.status !== 'cancelado'),
     agendaItems: sortByPriority(agendaItems),
     delegatedAutonomySummary,

@@ -1,10 +1,11 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { createNewGameState } from './seasonEngine';
+import { createNewGameState, advanceRoundAndSimulateOthers } from './seasonEngine';
 import { buildCEOCabinetData } from './ceoCabinetEngine';
 import { resolveExecutiveProposal } from './hometownEngine';
 import {
   approveAndStartStrategicProject,
+  ensureFinancialGovernanceFields,
   proposeStrategicProject,
   requestGovernanceAdjustment,
   updateFinancialPolicy,
@@ -421,5 +422,74 @@ describe('Etapa 4 — Gabinete do CEO (Agregação, Priorização, Autonomia e A
     assert.ok(cabinet.snapshot.squad.summary.toLowerCase().includes('desgaste físico'));
     assert.ok(cabinet.agendaItems.some((item) => item.id === 'exp_contracts'));
     assert.ok(cabinet.agendaItems.some((item) => item.id.startsWith('fx_upc_')));
+  });
+
+  it('10. Etapa 5 end-to-end integration: legacy save migration, CEO adjustment persistence across refreshes, round progression without double charge, and season rollover objectives', () => {
+    const fresh = createNewGameState('flamengo', undefined, { worldSeed: 8010 });
+    const clubId = fresh.userClubId;
+    const personalWealthBefore = fresh.owner.personalWealth;
+
+    // 1. Legacy save without governance migrates cleanly and preserves personalWealth
+    let state = ensureFinancialGovernanceFields(migrateGovernanceState({ ...fresh, governance: undefined }));
+    assert.equal(state.owner.personalWealth, personalWealthBefore);
+
+    // 2. Propose project, request CEO adjustment, verify note survives ensureFinancialGovernanceFields & buildCEOCabinetData
+    state = proposeStrategicProject(state, {
+      id: 'proj_int_5',
+      name: 'Centro de Fisiologia',
+      description: 'Prevenção de lesões e desgaste.',
+      proposerName: 'CFO',
+      proposerRole: 'Diretoria Financeira',
+      area: 'infraestrutura',
+      estimatedCost: 500_000,
+      durationRounds: 2,
+      expectedBenefits: '+1 Nível CT',
+      targetEffect: { kind: 'facility_upgrade', facilityKey: 'training' },
+      submitImmediately: true,
+    });
+    state = requestGovernanceAdjustment(state, {
+      title: 'Centro de Fisiologia',
+      category: 'infrastructure_investment',
+      projectId: 'proj_int_5',
+      requestedBy: 'CFO',
+      financialImpact: 500_000,
+      note: 'Priorizar entrega em 2 semanas.',
+    });
+    state = ensureFinancialGovernanceFields(state);
+    const cabAfterAdj = buildCEOCabinetData(state);
+    const adjProject = cabAfterAdj.activeProjects.find((p) => p.id === 'proj_int_5');
+    assert.ok(adjProject);
+    assert.equal(adjProject.status, 'proposto');
+    assert.ok(adjProject.cfoViabilityNote?.includes('[Ajuste CEO]: Priorizar entrega em 2 semanas.'));
+
+    // 3. Approve project once, advance 2 rounds, verify completion without double-charging
+    const balanceBeforeApprove = state.clubs[clubId].balance;
+    const approved = approveAndStartStrategicProject(state, 'proj_int_5', true);
+    assert.equal(approved.ok, true);
+    state = approved.state;
+    assert.equal(state.clubs[clubId].balance, balanceBeforeApprove - 500_000);
+
+    state = advanceRoundAndSimulateOthers(state);
+    state = advanceRoundAndSimulateOthers(state);
+    const completedProj = state.governance?.projects?.find((p) => p.id === 'proj_int_5');
+    assert.ok(completedProj);
+    assert.equal(completedProj.status, 'concluido');
+    assert.equal(completedProj.chargedCost, 500_000);
+    assert.ok((state.governance?.infrastructureBudgetSpentSeason ?? 0) >= 500_000);
+
+    // 4. Season rollover generates next-season objectives, freezes previous-season objectives, and resets season spending counters
+    const nextSeasonState = ensureFinancialGovernanceFields({
+      ...state,
+      season: state.season + 1,
+      currentRound: 1,
+    });
+    assert.equal(nextSeasonState.governance?.infrastructureBudgetSpentSeason, 0);
+    assert.equal(nextSeasonState.governance?.youthBudgetSpentSeason, 0);
+    assert.ok(
+      nextSeasonState.governance?.objectives?.some((o) => o.season === state.season + 1),
+      'New season objectives should be generated on rollover',
+    );
+    const nextCab = buildCEOCabinetData(nextSeasonState);
+    assert.ok(nextCab.objectives.every((o) => o.season === state.season + 1));
   });
 });
