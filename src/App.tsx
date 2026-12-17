@@ -1804,6 +1804,14 @@ export default function App() {
             onOpenPresidentOffice={() =>
               handleOpenConversation('president', CLUB_PRESIDENT_CONTACT_ID)
             }
+            onOpenConversation={handleOpenConversation}
+            onResolveProposal={handleResolveProposal}
+            onApproveProject={handleApproveStrategicProject}
+            onCancelProject={handleCancelStrategicProject}
+            onRequestAdjustment={(item) => {
+              showToast(`Ajuste solicitado para "${item.title}".`);
+              setActiveTab(item.targetTab);
+            }}
             onMarkNewsRead={handleMarkNewsRead}
             onPlayMatch={handlePlayMatch}
             onOpenMatchReport={handleOpenMatchReport}

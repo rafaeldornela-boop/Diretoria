@@ -824,6 +824,12 @@ export function migrateGovernanceState(state: GameState): GameState {
     executedProposalIds: executedIds,
     authorizationLog: (existingGov?.authorizationLog || []).slice(0, MAX_AUTHORIZATION_LOG),
     recentCEODecisions: (existingGov?.recentCEODecisions || []).slice(0, MAX_CEO_DECISIONS),
+    financialPolicy: existingGov?.financialPolicy,
+    projects: existingGov?.projects,
+    objectives: existingGov?.objectives,
+    infrastructureBudgetSpentSeason: existingGov?.infrastructureBudgetSpentSeason,
+    youthBudgetSpentSeason: existingGov?.youthBudgetSpentSeason,
+    lastFinancialEvalSeason: existingGov?.lastFinancialEvalSeason,
   };
 
   const withGov: GameState = {
