@@ -11,6 +11,12 @@ import type {
 import { AI_RESPONSE_SCHEMAS, getSchemaByKey } from '../src/ai/aiResponseValidator.ts';
 import { AIUsageManager, DEFAULT_AI_USAGE_LIMITS } from '../src/ai/aiUsageManager.ts';
 import { GeminiProvider, resolveGeminiModel } from './geminiProvider.ts';
+import {
+  AISessionManager,
+  FileAIUsagePersistence,
+  sanitizePromptInput,
+  sanitizeSessionId,
+} from './aiSessionManager.ts';
 
 const ALLOWED_TASK_KINDS = new Set<AITaskKind>([
   'character_dialogue',
@@ -38,6 +44,27 @@ function parseLimitEnv(name: string, fallback: number, min: number, max: number)
   const parsed = Number.parseInt(raw, 10);
   if (!Number.isFinite(parsed)) return fallback;
   return Math.max(min, Math.min(max, parsed));
+}
+
+function isAuthorizedAdminRequest(req: Request): boolean {
+  const configuredToken = (process.env.AI_ADMIN_TOKEN || '').trim();
+  if (!configuredToken) {
+    // In local single-player mode without AI_ADMIN_TOKEN, rely on cooldown + rate limits
+    return true;
+  }
+  const headerToken =
+    (typeof req.headers['x-ai-admin-token'] === 'string'
+      ? req.headers['x-ai-admin-token']
+      : undefined) ||
+    (typeof req.headers.authorization === 'string' && req.headers.authorization.startsWith('Bearer ')
+      ? req.headers.authorization.slice(7)
+      : undefined);
+
+  if (!headerToken) return false;
+  const expectedBuf = Buffer.from(configuredToken, 'utf8');
+  const providedBuf = Buffer.from(headerToken.trim(), 'utf8');
+  if (expectedBuf.length !== providedBuf.length) return false;
+  return crypto.timingSafeEqual(expectedBuf, providedBuf);
 }
 
 function serializeIncomingContextSafe(context: AICharacterContext | undefined, maxChars = 3200): string {
@@ -71,43 +98,69 @@ function serializeIncomingContextSafe(context: AICharacterContext | undefined, m
 export function createAIRouter(deps?: {
   provider?: GeminiProvider;
   usageManager?: AIUsageManager;
+  sessionManager?: AISessionManager;
+  testConnectionCooldownMs?: number;
 }): express.Router {
   const router = express.Router();
 
   const provider = deps?.provider ?? new GeminiProvider();
   const usageManager =
     deps?.usageManager ??
-    new AIUsageManager({
-      maxRequestsPerMinute: parseLimitEnv(
-        'AI_RATE_LIMIT_PER_MINUTE',
-        DEFAULT_AI_USAGE_LIMITS.maxRequestsPerMinute,
-        1,
-        120,
-      ),
-      maxRequestsPerDay: parseLimitEnv(
-        'AI_DAILY_REQUEST_LIMIT',
-        DEFAULT_AI_USAGE_LIMITS.maxRequestsPerDay,
-        1,
-        5000,
-      ),
-      maxTokensPerDay: parseLimitEnv(
-        'AI_DAILY_TOKEN_BUDGET',
-        DEFAULT_AI_USAGE_LIMITS.maxTokensPerDay,
-        2000,
-        5_000_000,
-      ),
-    });
+    new AIUsageManager(
+      {
+        maxRequestsPerMinute: parseLimitEnv(
+          'AI_RATE_LIMIT_PER_MINUTE',
+          DEFAULT_AI_USAGE_LIMITS.maxRequestsPerMinute,
+          1,
+          120,
+        ),
+        maxRequestsPerDay: parseLimitEnv(
+          'AI_DAILY_REQUEST_LIMIT',
+          DEFAULT_AI_USAGE_LIMITS.maxRequestsPerDay,
+          1,
+          5000,
+        ),
+        maxTokensPerDay: parseLimitEnv(
+          'AI_DAILY_TOKEN_BUDGET',
+          DEFAULT_AI_USAGE_LIMITS.maxTokensPerDay,
+          2000,
+          5_000_000,
+        ),
+      },
+      Date.now(),
+      process.env.NODE_ENV === 'test' ? undefined : new FileAIUsagePersistence(),
+    );
+
+  const sessionManager = deps?.sessionManager ?? new AISessionManager();
+  const testConnectionCooldownMs = deps?.testConnectionCooldownMs ?? 15_000;
+  let lastTestConnectionMs = 0;
 
   // GET /api/ai/health — Non-sensitive status & model configuration (never exposes API keys)
   router.get('/health', (_req: Request, res: Response) => {
     const configured = provider.isConfigured();
+    const snapshot = usageManager.getSnapshot();
     const body: AIHealthResponse = {
       status: configured ? 'ready' : 'unconfigured',
       configured,
       defaultModel: provider.getDefaultModel(),
       supportedModels: provider.getSupportedModels(),
-      usage: usageManager.getSnapshot(),
+      usage: snapshot,
       phase: 'phase_1_infrastructure',
+      modules: {
+        presidentAI: true,
+        playerAI: true,
+        staffAI: true,
+        pressAI: true,
+        actionGateway: true,
+        responseValidator: true,
+      },
+      security: {
+        serverOnlyKey: true,
+        adminTokenConfigured: Boolean((process.env.AI_ADMIN_TOKEN || '').trim()),
+        rateLimitingActive: true,
+        concurrencyLimitActive: true,
+        sessionTrackingActive: true,
+      },
     };
     res.status(200).json(body);
   });
@@ -117,8 +170,37 @@ export function createAIRouter(deps?: {
     res.status(200).json(usageManager.getSnapshot());
   });
 
-  // POST /api/ai/test-connection — Real minimal structured probe against Google Gemini
+  // POST /api/ai/test-connection — Protected minimal structured probe against Google Gemini
   router.post('/test-connection', async (req: Request, res: Response) => {
+    if (!isAuthorizedAdminRequest(req)) {
+      res.status(401).json({
+        ok: false,
+        error: {
+          code: 'API_KEY_INVALID',
+          message: 'Autorização administrativa necessária para testar conexão.',
+          statusCode: 401,
+          retryable: false,
+          attempts: 0,
+        },
+      });
+      return;
+    }
+
+    const nowMs = Date.now();
+    if (nowMs - lastTestConnectionMs < testConnectionCooldownMs) {
+      res.status(429).json({
+        ok: false,
+        error: {
+          code: 'RATE_LIMITED',
+          message: 'Teste de conexão em cooldown. Aguarde alguns segundos antes de tentar novamente.',
+          statusCode: 429,
+          retryable: true,
+          attempts: 0,
+        },
+      });
+      return;
+    }
+
     const requestedModel =
       typeof req.body?.model === 'string' && req.body.model.trim().length > 0
         ? req.body.model.trim()
@@ -161,24 +243,52 @@ export function createAIRouter(deps?: {
       return;
     }
 
-    const result = await provider.generateStructured({
-      prompt,
-      schema: getSchemaByKey('health_probe'),
-      model: requestedModel,
-      thinkingLevel: 'low',
-    });
-
-    if (!result.ok) {
-      res.status(result.error.statusCode).json(result);
+    if (!usageManager.acquireConcurrencySlot()) {
+      res.status(429).json({
+        ok: false,
+        error: {
+          code: 'RATE_LIMITED',
+          message: 'Muitas requisições simultâneas. Aguarde.',
+          statusCode: 429,
+          retryable: true,
+          attempts: 0,
+        },
+      });
       return;
     }
 
-    usageManager.recordUsage({
-      inputTokens: result.usage.estimatedInputTokens,
-      outputTokens: result.usage.estimatedOutputTokens,
-    });
+    lastTestConnectionMs = nowMs;
+    try {
+      const result = await provider.generateStructured({
+        prompt,
+        schema: getSchemaByKey('health_probe'),
+        model: requestedModel,
+        thinkingLevel: 'low',
+      });
 
-    res.status(200).json(result);
+      if (!result.ok) {
+        usageManager.recordFailure({
+          code: result.error.code,
+          statusCode: result.error.statusCode,
+          retryable: result.error.retryable,
+          taskKind: 'health_probe',
+          attempts: result.error.attempts,
+        });
+        res.status(result.error.statusCode).json(result);
+        return;
+      }
+
+      usageManager.recordUsage({
+        inputTokens: result.usage.estimatedInputTokens,
+        outputTokens: result.usage.estimatedOutputTokens,
+        model: result.model,
+        taskKind: 'health_probe',
+      });
+
+      res.status(200).json(result);
+    } finally {
+      usageManager.releaseConcurrencySlot();
+    }
   });
 
   // POST /api/ai/generate — Structured, validated, quota-controlled Gemini endpoint for Phases 2-7
@@ -200,14 +310,33 @@ export function createAIRouter(deps?: {
 
     const taskKind = typeof body.taskKind === 'string' ? (body.taskKind as AITaskKind) : null;
     const schemaKey = typeof body.schemaKey === 'string' ? (body.schemaKey as AISchemaKey) : null;
-    const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+    const rawPrompt = typeof body.prompt === 'string' ? body.prompt : '';
+    const prompt = sanitizePromptInput(rawPrompt, 12_000);
     const systemInstruction =
-      typeof body.systemInstruction === 'string' ? body.systemInstruction.trim().slice(0, 3500) : undefined;
+      typeof body.systemInstruction === 'string'
+        ? sanitizePromptInput(body.systemInstruction, 3500)
+        : undefined;
     const model = typeof body.model === 'string' ? body.model.trim() : undefined;
     const thinkingLevel =
       typeof body.thinkingLevel === 'string'
         ? (body.thinkingLevel as GeminiThinkingLevel)
         : undefined;
+
+    const hasSessionId = body.sessionId !== undefined && body.sessionId !== null && body.sessionId !== '';
+    const sessionId = hasSessionId ? sanitizeSessionId(body.sessionId) : undefined;
+    if (hasSessionId && !sessionId) {
+      res.status(400).json({
+        ok: false,
+        error: {
+          code: 'INVALID_REQUEST',
+          message: 'Campo sessionId inválido. Use apenas letras, números, _, : ou -.',
+          statusCode: 400,
+          retryable: false,
+          attempts: 0,
+        },
+      });
+      return;
+    }
 
     if (!taskKind || !ALLOWED_TASK_KINDS.has(taskKind)) {
       res.status(400).json({
@@ -274,13 +403,14 @@ export function createAIRouter(deps?: {
 
     const fingerprint = crypto
       .createHash('sha256')
-      .update(`${taskKind}|${schemaKey}|${model || ''}|${fullPrompt}`)
+      .update(`${sessionId || ''}|${taskKind}|${schemaKey}|${model || ''}|${fullPrompt}`)
       .digest('hex')
       .slice(0, 24);
 
     const quotaCheck = usageManager.checkCanConsume({
       promptChars: fullPrompt.length + (systemInstruction?.length ?? 0),
       fingerprint,
+      sessionId,
     });
 
     if (!quotaCheck.allowed) {
@@ -298,26 +428,64 @@ export function createAIRouter(deps?: {
       return;
     }
 
-    const result = await provider.generateStructured({
-      prompt: fullPrompt,
-      systemInstruction,
-      schema: getSchemaByKey(schemaKey),
-      model,
-      thinkingLevel: thinkingLevel ?? 'low',
-    });
-
-    if (!result.ok) {
-      res.status(result.error.statusCode).json(result);
+    if (!usageManager.acquireConcurrencySlot()) {
+      res.status(429).json({
+        ok: false,
+        error: {
+          code: 'RATE_LIMITED',
+          message: 'Muitas requisições simultâneas. Aguarde.',
+          statusCode: 429,
+          retryable: true,
+          attempts: 0,
+        },
+      });
       return;
     }
 
-    usageManager.recordUsage({
-      inputTokens: result.usage.estimatedInputTokens,
-      outputTokens: result.usage.estimatedOutputTokens,
-      fingerprint,
-    });
+    if (sessionId) {
+      const ctx = body.context as AICharacterContext | undefined;
+      sessionManager.touchSession({
+        sessionId,
+        characterRole: ctx?.character?.role,
+        characterId: ctx?.character?.entityId,
+        taskKind,
+      });
+    }
 
-    res.status(200).json(result);
+    try {
+      const result = await provider.generateStructured({
+        prompt: fullPrompt,
+        systemInstruction,
+        schema: getSchemaByKey(schemaKey),
+        model,
+        thinkingLevel: thinkingLevel ?? 'low',
+      });
+
+      if (!result.ok) {
+        usageManager.recordFailure({
+          code: result.error.code,
+          statusCode: result.error.statusCode,
+          retryable: result.error.retryable,
+          taskKind,
+          attempts: result.error.attempts,
+        });
+        res.status(result.error.statusCode).json(result);
+        return;
+      }
+
+      usageManager.recordUsage({
+        inputTokens: result.usage.estimatedInputTokens,
+        outputTokens: result.usage.estimatedOutputTokens,
+        fingerprint,
+        sessionId,
+        model: result.model,
+        taskKind,
+      });
+
+      res.status(200).json(result);
+    } finally {
+      usageManager.releaseConcurrencySlot();
+    }
   });
 
   return router;

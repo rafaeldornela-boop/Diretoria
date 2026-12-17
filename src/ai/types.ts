@@ -332,6 +332,17 @@ export interface AIUsageLimits {
   maxTokensPerDay: number;
   maxPromptChars: number;
   duplicateCooldownMs: number;
+  maxConcurrentRequests?: number;
+  maxRequestsPerSessionPerMinute?: number;
+}
+
+export interface AIUsageFailureRecord {
+  timestamp: string;
+  code: AIProviderErrorCode;
+  statusCode: number;
+  taskKind?: AITaskKind;
+  model?: GeminiModelId;
+  retryable: boolean;
 }
 
 export interface AIUsageSnapshot {
@@ -339,6 +350,15 @@ export interface AIUsageSnapshot {
   requestsLastMinute: number;
   requestsToday: number;
   tokensToday: number;
+  inputTokensToday?: number;
+  outputTokensToday?: number;
+  failedRequestsToday?: number;
+  retriesToday?: number;
+  activeRequests?: number;
+  activeSessionsCount?: number;
+  byModel?: Record<string, { requests: number; inputTokens: number; outputTokens: number }>;
+  byTaskKind?: Record<string, { requests: number; inputTokens: number; outputTokens: number }>;
+  recentFailures?: AIUsageFailureRecord[];
   limits: AIUsageLimits;
   remainingRequestsToday: number;
   remainingTokensToday: number;
@@ -356,10 +376,25 @@ export interface AIGenerateRequestPayload {
 }
 
 export interface AIHealthResponse {
-  status: 'ready' | 'unconfigured';
+  status: 'ready' | 'unconfigured' | 'degraded';
   configured: boolean;
   defaultModel: GeminiModelId;
   supportedModels: GeminiModelId[];
   usage: AIUsageSnapshot;
   phase: 'phase_1_infrastructure';
+  modules?: {
+    presidentAI: boolean;
+    playerAI: boolean;
+    staffAI: boolean;
+    pressAI: boolean;
+    actionGateway: boolean;
+    responseValidator: boolean;
+  };
+  security?: {
+    serverOnlyKey: boolean;
+    adminTokenConfigured: boolean;
+    rateLimitingActive: boolean;
+    concurrencyLimitActive: boolean;
+    sessionTrackingActive: boolean;
+  };
 }
