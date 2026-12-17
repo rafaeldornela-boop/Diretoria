@@ -74,7 +74,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           </h1>
 
           <p className="text-base sm:text-lg text-slate-600 mt-4 leading-relaxed [text-wrap:balance]">
-            Assuma a presidência do clube, gerencie finanças, categorias de base e elenco, tome decisões com técnico e diretoria e acompanhe cada rodada com simulação tática profunda e relatórios pós-jogo completos.
+            Assuma como CEO e proprietário do clube, gerencie finanças, categorias de base e elenco, tome decisões com técnico e diretoria e acompanhe cada rodada com simulação tática profunda e relatórios pós-jogo completos.
           </p>
         </div>
 

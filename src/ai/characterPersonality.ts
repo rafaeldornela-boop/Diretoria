@@ -166,6 +166,10 @@ export function buildStaffPersonalityProfile(employee: ClubEmployee): CharacterP
       style: 'Cauteloso, objetivo e focado em fluxo de caixa, folha salarial e margem de segurança.',
       focus: 'Preservar solvência e evitar endividamento do clube',
     },
+    'Diretor de Base': {
+      style: 'Formador, paciente e orientado ao desenvolvimento técnico, mental e à transição de jovens.',
+      focus: 'Revelar talentos sustentáveis e integrar a base ao projeto esportivo',
+    },
     'Preparador Físico': {
       style: 'Técnico, preventivo e focado em carga de jogos, recuperação e risco de lesões.',
       focus: 'Manter a disponibilidade física do elenco nas sequências decisivas',
@@ -306,7 +310,7 @@ export function buildOwnerPersonalityProfile(owner: OwnerProfile): CharacterPers
     role: 'owner',
     entityId: 'owner',
     displayName: owner.name,
-    archetypeLabel: `Presidente · ${owner.generation}ª Geração`,
+    archetypeLabel: `${owner.roleTitle || 'CEO & Proprietário'} · ${owner.generation}ª Geração`,
     traits: {
       idade: owner.age,
       autonomiaTecnico: owner.delegateLineupToCoach ? 'Delega escalação ao técnico' : 'Participação direta na gestão',

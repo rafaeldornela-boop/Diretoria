@@ -36,6 +36,7 @@ import {
 } from './footballEcosystemEngine';
 import { isPlayerRefusingRenewalDueToPromise } from './negotiationEngine';
 import { getBehavioralRenewalModifiers, recordPlayerMemory } from './playerBehaviorEngine';
+import { enrichExecutiveProposal } from './governanceEngine';
 
 export const COACH_CONTACT_ID = 'head_coach';
 
@@ -85,7 +86,7 @@ export function createInitialConversations(state: GameState): Record<string, Con
           season: 1,
           sender: 'contact',
           senderName: coach.name,
-          text: `Presidente ${state.owner.name}, é uma honra comandar o ${club.name}. Já montei a base tática no ${coach.preferredFormation} com estilo ${coach.style.toLowerCase()}. Sempre que quiser alinhar filosofia de jogo, cobrar desempenho ou dar respaldo ao grupo, estarei à disposição no seu gabinete.`,
+          text: `CEO ${state.owner.name}, é uma honra comandar o ${club.name}. Já montei a base tática no ${coach.preferredFormation} com estilo ${coach.style.toLowerCase()}. Sempre que quiser alinhar filosofia de jogo, cobrar desempenho ou dar respaldo ao grupo, estarei à disposição no seu gabinete.`,
         },
       ],
     },
@@ -104,7 +105,7 @@ export function createInitialConversations(state: GameState): Record<string, Con
           season: 1,
           sender: 'contact',
           senderName: director.name,
-          text: `Bom dia, Presidente! Já mapeamos o elenco do ${club.name} e deixei sugestões na Mesa do Presidente. Quando quiser discutir prioridades de mercado ou reforçar nossa rede de olheiros, é só chamar.`,
+          text: `Bom dia, CEO! Já mapeamos o elenco do ${club.name} e deixei sugestões na Mesa do CEO. Quando quiser discutir prioridades de mercado ou reforçar nossa rede de olheiros, é só chamar.`,
         },
       ],
     };
@@ -219,13 +220,13 @@ export function getTopicsForContact(
           id: 'staff_dir_targets',
           label: 'Alinhar busca por reforços imediatos',
           tone: 'estrategia',
-          description: 'Pedir nova recomendação de contratação na Mesa do Presidente.',
+          description: 'Pedir nova recomendação de contratação na Mesa do CEO.',
         },
         {
           id: 'staff_dir_praise',
           label: 'Elogiar gestão do departamento de futebol',
           tone: 'apoio',
-          description: 'Reforçar sintonia entre presidência e diretoria executiva.',
+          description: 'Reforçar sintonia entre CEO e departamento de futebol.',
         },
         {
           id: 'staff_dir_scout_boost',
@@ -262,6 +263,29 @@ export function getTopicsForContact(
           label: 'Aplicar corte emergencial de despesas',
           tone: 'cobranca',
           description: 'Reduzir custos administrativos e recuperar R$ 220 mil imediatamente.',
+        },
+      ];
+
+    case 'Diretor de Base':
+      return [
+        {
+          id: 'staff_youth_report',
+          label: 'Pedir relatório das categorias de base',
+          tone: 'estrategia',
+          description: 'Avaliar evolução da base e jovens próximos da transição ao profissional.',
+        },
+        {
+          id: 'staff_youth_transition',
+          label: 'Alinhar integração com o time principal',
+          tone: 'apoio',
+          description: 'Fortalecer sintonia entre base e comissão técnica, elevando confiança e moral juvenil.',
+        },
+        {
+          id: 'staff_youth_clinic',
+          label: 'Autorizar módulo especial de formação',
+          tone: 'beneficio',
+          description: 'Investimento pontual para elevar moral e preparo dos jovens da academia.',
+          cost: 120_000,
         },
       ];
 
@@ -322,7 +346,7 @@ export function getTopicsForContact(
         },
         {
           id: 'staff_mkt_press',
-          label: 'Organizar coletiva institucional do Presidente',
+          label: 'Organizar coletiva institucional do CEO',
           tone: 'apoio',
           description: 'Aumenta a reputação do clube e a aprovação junto à prefeitura e empresários.',
         },
@@ -384,7 +408,7 @@ export function executePresidentConversation(
     .filter((p) => p.clubId === club.id && isSeniorSquadPlayer(p))
     .map((p) => p.id);
 
-  const presName = `Presidente ${state.owner.name}`;
+  const presName = `CEO ${state.owner.name}`;
   let contactName = '';
   let presidentLine = '';
   let contactReply = '';
@@ -727,7 +751,7 @@ export function executePresidentConversation(
         const fee = Math.round(candidate.marketValue * 0.86);
         const potBand = potentialToBand(candidate.potential, candidate.age);
         nextProposals = [
-          {
+          enrichExecutiveProposal(state, {
             id: `prop_dir_talk_${Date.now()}`,
             round: state.currentRound,
             type: 'transfer_recommendation',
@@ -739,19 +763,19 @@ export function executePresidentConversation(
             playerId: candidate.id,
             npcId: 'npc_director',
             npcApprovalDelta: 5,
-          },
+          }),
           ...nextProposals,
         ];
-        contactReply = `Já acionei meus contatos, Presidente! Coloquei na sua Mesa do Presidente uma indicação com desconto por ${candidate.name} (${candidate.playingProfile} · projeção: ${potBand}).`;
-        impactSummary = `Nova proposta enviada à Mesa do Presidente: ${candidate.name} · Confiança +6`;
+        contactReply = `Já acionei meus contatos, CEO! Coloquei na sua Mesa do CEO uma indicação com desconto por ${candidate.name} (${candidate.playingProfile} · projeção: ${potBand}).`;
+        impactSummary = `Nova solicitação enviada à Mesa do CEO: ${candidate.name} · Confiança +6`;
       } else {
-        contactReply = `O mercado está aquecido hoje, Presidente, mas deixei nossos agentes de prontidão para assim que abrir uma brecha no orçamento.`;
+        contactReply = `O mercado está aquecido hoje, CEO, mas deixei nossos agentes de prontidão para assim que abrir uma brecha no orçamento.`;
         impactSummary = 'Confiança do Diretor de Futebol +6';
       }
       emp.trust = clamp(emp.trust + 6, 10, 100);
     } else if (topicId === 'staff_dir_praise') {
       presidentLine = `Estou satisfeito com a organização do departamento de futebol, ${emp.name}. Continue conduzindo o dia a dia com firmeza.`;
-      contactReply = `Obrigado, Presidente! Com essa sintonia entre presidência e executivo, o ${club.shortName} vai crescer muito.`;
+      contactReply = `Obrigado, CEO! Com essa sintonia entre diretoria executiva e futebol, o ${club.shortName} vai crescer muito.`;
       emp.trust = clamp(emp.trust + 8, 10, 100);
       for (const pid of userSquadIds) {
         nextPlayers[pid] = {
@@ -1044,14 +1068,14 @@ export function executePresidentConversation(
         'diretoria',
         {
           speaker: state.owner.name,
-          role: `Presidente do ${club.shortName}`,
+          role: `CEO do ${club.shortName}`,
           text: `Estamos construindo um projeto sustentável dentro e fora de campo para orgulhar ${state.town.cityName}.`,
         },
       );
     } else if (topicId === 'staff_mkt_activation') {
       const revenue = 260_000;
       presidentLine = `Precisamos monetizar o momento do clube. Negocie uma ação comercial relâmpago com parceiros de ${state.town.cityName}.`;
-      contactReply = `Fechado, Presidente! Três marcas locais assinaram ativação especial de matchday, garantindo ${formatMoney(revenue)} direto no caixa.`;
+      contactReply = `Fechado, CEO! Três marcas locais assinaram ativação especial de matchday, garantindo ${formatMoney(revenue)} direto no caixa.`;
       updatedClub = { ...updatedClub, balance: updatedClub.balance + revenue };
       nextFinances.unshift({
         id: `fin_conv_mkt_${Date.now()}`,
@@ -1066,6 +1090,39 @@ export function executePresidentConversation(
       );
       emp.trust = clamp(emp.trust + 7, 10, 100);
       impactSummary = `Receita comercial +${formatMoney(revenue)} · Empresários +5%`;
+    } else if (topicId === 'staff_youth_report') {
+      const youthList = Object.values(nextPlayers).filter(
+        (p) => p.clubId === club.id && p.squadLevel === 'youth',
+      );
+      const topYouth = [...youthList].sort((a, b) => b.overall - a.overall)[0];
+      presidentLine = `${emp.name}, me passe um panorama atualizado da nossa formação de base.`;
+      contactReply = topYouth
+        ? `Temos ${youthList.length} atletas em formação na academia, CEO. O principal destaque hoje é ${topYouth.name} (${topYouth.position}, ${topYouth.age} anos), que evolui muito bem.`
+        : `Nossa academia está em reestruturação nesta temporada, CEO. Vamos intensificar a captação regional para revelar novos nomes.`;
+      emp.trust = clamp(emp.trust + 4, 10, 100);
+      impactSummary = `Relatório da base concluído (${youthList.length} jovens) · Confiança +4`;
+    } else if (topicId === 'staff_youth_transition') {
+      presidentLine = `Quero a base trabalhando em total alinhamento com o elenco profissional, ${emp.name}.`;
+      contactReply = `Excelente diretriz, CEO! Já alinhei a metodologia de transição para preparar nossos jovens ao ritmo do time principal.`;
+      emp.trust = clamp(emp.trust + 6, 10, 100);
+      nextOwner.coach.trust = clamp((nextOwner.coach.trust ?? 76) + 2, 10, 100);
+      impactSummary = 'Confiança do Diretor de Base +6 · Sintonia com treinador +2';
+    } else if (topicId === 'staff_youth_clinic') {
+      const cost = topic.cost || 120_000;
+      presidentLine = `Autorizo ${formatMoney(cost)} para um módulo especial de formação técnica e física nas categorias de base.`;
+      contactReply = `Investimento aprovado na hora certa, CEO! Os garotos da base já entraram no programa especial de desenvolvimento.`;
+      applyClubCost(cost, 'Infraestrutura', 'Módulo especial de formação nas categorias de base');
+      for (const p of Object.values(nextPlayers)) {
+        if (p.clubId === club.id && p.squadLevel === 'youth') {
+          nextPlayers[p.id] = {
+            ...p,
+            morale: clamp(p.morale + 5, 25, 100),
+            fitness: clamp(p.fitness + 5, 25, 100),
+          };
+        }
+      }
+      emp.trust = clamp(emp.trust + 7, 10, 100);
+      impactSummary = 'Base: Moral +5 · Físico +5 · Confiança +7';
     }
 
     nextOwner.staff[idx] = emp;

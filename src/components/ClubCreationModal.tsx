@@ -244,7 +244,7 @@ export const ClubCreationModal: React.FC<ClubCreationModalProps> = ({
 
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1" htmlFor="ht-owner">
-                    Nome do Presidente
+                    Nome do CEO / Proprietário
                   </label>
                   <input
                     id="ht-owner"

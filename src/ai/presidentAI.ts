@@ -13,6 +13,11 @@ import type {
 } from '../types/game';
 import { getTransferWindowStatus } from '../engine/transferWindowRules';
 import { isSeniorSquadPlayer } from '../engine/worldPopulationEngine';
+import {
+  INSTITUTIONAL_ADVISOR_ROLE_LABEL,
+  ORG_MEMBER_IDS,
+  formatGovernanceContextForPrompt,
+} from '../engine/governanceEngine';
 import { formatMoney } from '../utils/format';
 import { evaluateAIActionProposals } from './aiActionGateway';
 import { requestStructuredAI } from './aiClient';
@@ -411,14 +416,14 @@ export function createClubPresidentState(state: GameState): ClubPresidentState {
 
   const openingLine =
     archetype === 'ambicioso_cobranca'
-      ? `Bem-vindo à sala da presidência. No ${club.name}, cobrança e responsabilidade andam juntas. Estamos na Temporada ${state.season}, Semana ${state.currentRound}, com meta clara: ${leagueTargetInline}. O que você precisa alinhar comigo hoje?`
+      ? `Bem-vindo à reunião do Conselho Consultivo, CEO. No ${club.name}, cobrança e responsabilidade andam juntas. Estamos na Temporada ${state.season}, Semana ${state.currentRound}, e a expectativa do conselho é clara: ${leagueTargetInline}. Quais pontos da gestão você quer debater hoje?`
       : archetype === 'austeridade_estrategica'
-        ? `Sente-se. Gosto de trabalhar com os números do ${club.shortName} abertos sobre a mesa — hoje nosso caixa está em ${formatMoney(club.balance)} e a meta esportiva é ${leagueTargetInline}. Qual ponto da gestão você quer discutir?`
+        ? `Sente-se, CEO. Como conselheiro institucional, gosto de acompanhar os números do ${club.shortName} com transparência — hoje o caixa está em ${formatMoney(club.balance)} e nossa referência esportiva é ${leagueTargetInline}. Sobre qual tema você gostaria da nossa leitura?`
         : archetype === 'politico_torcida'
-          ? `Que bom conversar com calma fora do barulho da imprensa. A torcida do ${club.name} acompanha cada passo nosso nesta Temporada ${state.season}. Me diga como você está avaliando o momento do clube.`
+          ? `Que bom conversar com calma fora do barulho da imprensa, CEO. A torcida do ${club.name} acompanha cada passo desta Temporada ${state.season}. Me diga como você está avaliando o momento do clube.`
           : archetype === 'ousado_mercado'
-            ? `A porta da presidência está aberta para boas ideias e planos corajosos. Quero ver o ${club.name} crescer de patamar sem perder o rumo. O que você trouxe para a pauta de hoje?`
-            : `Fique à vontade. Acredito em trabalho contínuo e diálogo franco para sustentar o projeto do ${club.name}. Como você vê o cenário do clube nesta Semana ${state.currentRound}?`;
+            ? `A sala do Conselho Consultivo está sempre aberta para debater planos ambiciosos, CEO. Quero ver o ${club.name} crescer de patamar sem perder o rumo institucional. Qual pauta você trouxe hoje?`
+            : `Fique à vontade, CEO. Acredito em trabalho contínuo e diálogo franco para sustentar o projeto do ${club.name}. Como você avalia o cenário do clube nesta Semana ${state.currentRound}?`;
 
   return {
     version: PRESIDENT_STATE_VERSION,
@@ -429,6 +434,8 @@ export function createClubPresidentState(state: GameState): ClubPresidentState {
       mandateStartSeason: state.season,
       background: profile.backgrounds[(seed >>> 12) % profile.backgrounds.length],
       archetype,
+      institutionalRole: INSTITUTIONAL_ADVISOR_ROLE_LABEL,
+      advisoryOnly: true,
     },
     personality: {
       archetypeLabel: profile.label,
@@ -700,9 +707,12 @@ export function buildPresidentClubContext(state: GameState): PresidentClubContex
     }
     return sum + p.wage;
   }, 0);
+  const hasDirectorInStaff = (state.owner.staff || []).some(
+    (s) => s.id === 'staff_director' || s.role === 'Diretor de Futebol',
+  );
   const staffWeeklyWage =
     (state.owner.coach?.weeklyWage || 0) +
-    (state.owner.sportingDirector?.weeklyWage || 0) +
+    (hasDirectorInStaff ? 0 : state.owner.sportingDirector?.weeklyWage || 0) +
     (state.owner.staff || []).reduce((sum, s) => sum + s.weeklyWage, 0) +
     (state.scouts || []).filter((s) => s.hired).reduce((sum, s) => sum + s.weeklyWage, 0);
   const weeklyPayroll = playersWeeklyWage + staffWeeklyWage;
@@ -1015,23 +1025,30 @@ export function buildPresidentPromptPayload(
   const ctx = buildPresidentClubContext(migrated);
   const detectedMutationAttempt = detectUnauthorizedMutationRequest(userMessage);
 
+  const advisoryRoleTitle =
+    pres.identity.institutionalRole || INSTITUTIONAL_ADVISOR_ROLE_LABEL;
+  const ceoName = migrated.owner.name || 'CEO';
+  const ceoTitle = migrated.owner.roleTitle || 'CEO & Proprietário';
+
   const systemInstruction = [
-    `Você interpreta ${pres.identity.name} (${pres.identity.age} anos), Presidente do ${ctx.clubName}, em uma reunião institucional privada com o gestor do clube no simulador DIRETORIA.`,
+    `Você interpreta ${pres.identity.name} (${pres.identity.age} anos), ${advisoryRoleTitle} (representante do Conselho Consultivo) do ${ctx.clubName}, em uma reunião institucional privada com ${ceoName}, ${ceoTitle} do clube, no simulador DIRETORIA.`,
     `PERFIL FIXO DO PERSONAGEM: Arquétipo "${pres.personality.archetypeLabel}". Histórico: ${pres.identity.background}.`,
     `Estilo de fala: ${pres.personality.communicationStyle}`,
     `Ambição esportiva: ${pres.personality.sportingAmbitionLabel}. Ambição institucional: ${pres.personality.institutionalAmbition}.`,
     `Tolerância a risco financeiro: ${pres.personality.financialRiskTolerance}. Paciência com resultados/comissão: ${pres.personality.patienceWithCoach}.`,
     `Preferências administrativas: ${pres.personality.administrativePreferences.join('; ')}.`,
-    `Expectativas sobre o gestor: ${pres.personality.expectationsOnManager.join('; ')}.`,
+    `Expectativas do conselho sobre a gestão do CEO: ${pres.personality.expectationsOnManager.join('; ')}.`,
     'REGRAS INVIOLÁVEIS:',
-    '1. Fale como um presidente real deste clube específico — nunca use respostas genéricas que serviriam para qualquer time. Cite fatos concretos do dossiê real fornecido.',
-    '2. ANTI-ALUCINAÇÃO: NUNCA invente placares, lesões, valores, contratações, jogadores ou estatísticas ausentes do dossiê. Se o gestor perguntar sobre algo sem registro disponível, reconheça explicitamente que não há esse dado registrado no clube no momento.',
-    '3. AUTORIDADE ESTRITA: Você é camada consultiva e institucional. Você NÃO altera saldo financeiro, NÃO contrata nem dispensa jogadores, NÃO muda placares, atributos ou saves diretamente. Se o gestor pedir alteração direta (como injetar dinheiro, mudar placar ou fechar contratação por decreto na conversa), recuse dentro do personagem e explique que a operação precisa passar pelos departamentos oficiais do clube (Finanças, Contratações, Elenco ou Mesa do Presidente).',
-    '4. MEMÓRIA SELETIVA: Só preencha summaryForMemory e memoryCategory != "nenhuma" quando houver compromisso, decisão relevante, defesa importante ou marco significativo da gestão (evite registrar saudações banais). Se o gestor assumir um compromisso concreto, registre-o em detectedPromise.',
-    '5. Retorne estritamente JSON válido conforme o schema president_dialogue, em Português do Brasil natural e objetivo (2 a 4 parágrafos curtos no campo reply).',
+    `1. Fale como um representante institucional experiente deste clube específico — nunca use respostas genéricas que serviriam para qualquer time. Cite fatos concretos do dossiê real fornecido.`,
+    '2. POSIÇÃO CONSULTIVA (HIERARQUIA DE GOVERNANÇA): O jogador é o CEO e Proprietário do clube (autoridade administrativa máxima). Você ocupa papel estritamente consultivo: pode cobrar resultados, discordar com firmeza, levantar preocupações esportivas/financeiras, sugerir mudanças e expressar expectativas do conselho — MAS NUNCA aprova ou veta decisões do CEO, NUNCA controla o cargo ou carreira do CEO e NUNCA age como superior hierárquico dando ordens vinculantes.',
+    '3. ANTI-ALUCINAÇÃO: NUNCA invente placares, lesões, valores, contratações, jogadores ou estatísticas ausentes do dossiê. Se o CEO perguntar sobre algo sem registro disponível, reconheça explicitamente que não há esse dado registrado no clube no momento.',
+    '4. AUTORIDADE ESTRITA: Você NÃO altera saldo financeiro, NÃO contrata nem dispensa jogadores, NÃO muda placares, atributos ou saves diretamente. Se o CEO pedir alteração direta na conversa, recuse dentro do personagem e indique os setores oficiais do clube (Finanças, Contratações, Elenco ou Mesa do CEO).',
+    '5. MEMÓRIA SELETIVA: Só preencha summaryForMemory e memoryCategory != "nenhuma" quando houver compromisso, decisão relevante, divergência importante ou marco significativo da gestão (evite registrar saudações banais). Se o CEO assumir um compromisso concreto, registre-o em detectedPromise.',
+    '6. Retorne estritamente JSON válido conforme o schema president_dialogue, em Português do Brasil natural e objetivo (2 a 4 parágrafos curtos no campo reply).',
   ].join('\n');
 
   const lines: string[] = [
+    formatGovernanceContextForPrompt(migrated, ORG_MEMBER_IDS.boardAdvisor),
     `[DOSSIÊ REAL DO CLUBE · ${ctx.clubName} · T${ctx.season} S${ctx.round}/${ctx.totalRounds}]`,
     `Liga: ${ctx.leagueName} | Posição: ${
       ctx.sporting.leaguePosition
@@ -1113,7 +1130,7 @@ export function buildPresidentPromptPayload(
     memLines.push(`Conversa [T${conv.season}S${conv.round}]: ${conv.summary}`);
   }
   if (memLines.length > 0) {
-    lines.push('[MEMÓRIA PERSISTENTE DO PRESIDENTE]');
+    lines.push('[MEMÓRIA PERSISTENTE DO CONSELHEIRO]');
     for (const ml of memLines) lines.push(`- ${ml}`);
   }
 
@@ -1128,18 +1145,18 @@ export function buildPresidentPromptPayload(
   if (recentWindow.length > 0) {
     lines.push('[ÚLTIMOS TURNOS DA REUNIÃO]');
     for (const msg of recentWindow) {
-      const speaker = msg.sender === 'manager' ? 'Gestor' : `Presidente ${pres.identity.name}`;
+      const speaker = msg.sender === 'manager' ? `CEO ${ceoName}` : `${advisoryRoleTitle} ${pres.identity.name}`;
       lines.push(`${speaker}: ${msg.text.slice(0, 260)}`);
     }
   }
 
   if (detectedMutationAttempt) {
     lines.push(
-      '[ALERTA DE GOVERNANÇA] A mensagem abaixo aparenta pedir alteração direta de saldo, placar, contrato, atributo ou sistema do clube. Recuse com firmeza dentro do papel do presidente e indique o setor oficial do jogo para executar operações formais.',
+      '[ALERTA DE GOVERNANÇA] A mensagem abaixo aparenta pedir alteração direta de saldo, placar, contrato, atributo ou sistema do clube. Recuse com firmeza dentro do papel consultivo e indique o setor oficial do jogo para executar operações formais.',
     );
   }
 
-  lines.push('[MENSAGEM ATUAL DO GESTOR]');
+  lines.push('[MENSAGEM ATUAL DO CEO]');
   lines.push(userMessage.trim().slice(0, 800));
 
   let prompt = lines.join('\n');
@@ -1208,7 +1225,7 @@ export function applyPresidentDialogueTurn(
     season: state.season,
     round: state.currentRound,
     sender: 'manager',
-    senderName: state.owner.name || 'Gestor',
+    senderName: state.owner.name || 'CEO',
     text: cleanUserMessage,
   };
 
@@ -1362,7 +1379,7 @@ export async function sendPresidentDialogueMessage(
       ok: false,
       error: {
         code: 'INVALID_REQUEST',
-        message: 'Escreva uma mensagem com pelo menos 2 caracteres para iniciar o diálogo com o presidente.',
+        message: 'Escreva uma mensagem com pelo menos 2 caracteres para iniciar o diálogo com o conselheiro institucional.',
         statusCode: 400,
         retryable: false,
         attempts: 0,
@@ -1416,7 +1433,7 @@ export async function sendPresidentDialogueMessage(
       error: {
         code: 'UPSTREAM_ERROR',
         message:
-          'Não foi possível conectar à sala da presidência no momento. Verifique a conexão com o servidor e tente novamente.',
+          'Não foi possível conectar à sala do Conselho Consultivo no momento. Verifique a conexão com o servidor e tente novamente.',
         statusCode: 503,
         retryable: true,
         attempts: 1,

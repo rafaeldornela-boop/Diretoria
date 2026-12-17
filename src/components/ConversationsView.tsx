@@ -361,7 +361,7 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
             }`}
           >
             <Landmark className="w-3.5 h-3.5" />
-            Presidência
+            Conselho
           </button>
           <button
             type="button"
@@ -905,7 +905,7 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
                       : 'bg-[#F4F7F5] text-slate-700 hover:bg-[#E2E8E5]'
                   }`}
                 >
-                  Pautas da Presidência
+                  Pautas do CEO
                 </button>
               </div>
               <span className="text-[11px] text-slate-500">
@@ -1171,7 +1171,7 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
                       <ClipboardList className="w-4 h-4 text-emerald-700" />
-                      {category === 'players' ? 'Ações Executivas & Contrato' : 'Pautas da Presidência'}
+                      {category === 'players' ? 'Ações Executivas & Contrato' : 'Pautas do CEO'}
                     </h3>
                     <span className="text-xs text-slate-500">
                       {talkedThisRound

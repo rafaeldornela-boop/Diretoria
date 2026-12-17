@@ -25,8 +25,8 @@ function clamp(val: number, min: number, max: number): number {
 
 function presTitle(name: string): string {
   const clean = name.trim();
-  if (!clean || /^presidente$/i.test(clean)) return 'Presidente';
-  return `Presidente ${clean}`;
+  if (!clean || /^(presidente|ceo)$/i.test(clean)) return 'CEO';
+  return `CEO ${clean}`;
 }
 
 function inComp(compLabel: string): string {
@@ -693,8 +693,8 @@ export function publishBoardStatement(
   let impactNote = '';
 
   if (statementType === 'back_squad') {
-    headline = `Presidência blinda vestiário: "${state.owner.coach.name} tem nosso respaldo total", afirma ${state.owner.name}`;
-    summary = `Em pronunciamento oficial publicado hoje, a cúpula do ${club.name} elogiou a entrega do elenco e descartou qualquer instabilidade na comissão técnica.`;
+    headline = `CEO blinda vestiário: "${state.owner.coach.name} tem nosso respaldo total", afirma ${state.owner.name}`;
+    summary = `Em pronunciamento oficial publicado hoje, a diretoria executiva do ${club.name} elogiou a entrega do elenco e descartou qualquer instabilidade na comissão técnica.`;
     quoteText = `Acreditamos muito no trabalho do ${state.owner.coach.name} e na qualidade dos nossos atletas. O grupo está fechado para buscar os resultados.`;
     nextOwner.coach.trust = clamp((nextOwner.coach.trust ?? 76) + 6, 10, 100);
     for (const pid of userSquadIds) {
@@ -705,7 +705,7 @@ export function publishBoardStatement(
     }
     impactNote = 'Nota publicada: Confiança do técnico +6 · Moral do elenco +4';
   } else if (statementType === 'rally_fans') {
-    headline = `Convocação presidencial: ${state.owner.name} chama ${state.town.cityName} para empurrar o ${club.shortName}`;
+    headline = `Convocação do CEO: ${state.owner.name} chama ${state.town.cityName} para empurrar o ${club.shortName}`;
     summary = `A diretoria abriu campanha de mobilização nas rádios e redes locais pedindo casa cheia no ${club.stadiumName} nos próximos compromissos.`;
     quoteText = `Com o ${club.stadiumName} pulsando junto com o time, somos muito mais fortes. Contamos com cada torcedor de ${state.town.cityName}!`;
     nextTown.happiness = clamp(nextTown.happiness + 4, 10, 100);
@@ -715,7 +715,7 @@ export function publishBoardStatement(
     impactNote = 'Convocação publicada: Aprovação da Torcida +7% · Clima +4%';
   } else if (statementType === 'market_ambition') {
     category = 'mercado';
-    headline = `Olho na janela: Presidente do ${club.name} promete clube agressivo por reforços pontuais`;
+    headline = `Olho na janela: CEO do ${club.name} promete clube agressivo por reforços pontuais`;
     summary = `Com ${formatMoney(club.transferBudget)} disponíveis no orçamento de contratações, ${state.owner.name} revelou alinhamento diário com o diretor ${state.owner.sportingDirector.name}.`;
     quoteText = `O ${club.name} está atento ao mercado brasileiro e internacional. Se surgir o atleta certo para elevar nosso nível, vamos agir com firmeza.`;
     updatedClub = { ...updatedClub, reputation: Math.min(96, updatedClub.reputation + 1) };
@@ -730,7 +730,7 @@ export function publishBoardStatement(
     impactNote = 'Declaração publicada: Reputação +1 · Empresários e Diretor +5%';
   } else {
     headline = `Tom firme na cúpula: ${state.owner.name} cobra postura mais aguerrida do ${club.name}`;
-    summary = `Em entrevista coletiva, o presidente deixou claro que o nível de exigência aumentou e espera resposta imediata dentro das quatro linhas.`;
+    summary = `Em entrevista coletiva, o CEO deixou claro que o nível de exigência aumentou e espera resposta imediata dentro das quatro linhas.`;
     quoteText = `Vestir a camisa do ${club.name} exige entrega máxima nos 90 minutos. Confio na capacidade do elenco, mas cobramos resultados à altura da nossa torcida.`;
     nextOwner.coach.trust = clamp((nextOwner.coach.trust ?? 76) - 6, 10, 100);
     for (const pid of updatedClub.tactics.starterIds) {
@@ -760,7 +760,7 @@ export function publishBoardStatement(
     summary,
     quote: {
       speaker: state.owner.name,
-      role: `Presidente do ${club.shortName}`,
+      role: `CEO do ${club.shortName}`,
       text: quoteText,
     },
   };

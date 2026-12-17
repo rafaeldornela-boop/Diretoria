@@ -139,10 +139,10 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl font-bold text-slate-900">
-            Diretrizes Táticas · Presidência & Comissão Técnica
+            Diretrizes Táticas · CEO & Comissão Técnica
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            O técnico {coach.name} ({coach.style}) comanda a equipe em campo. Como Presidente, você pode deixá-lo autônomo ou intervir na filosofia e escalação.
+            O técnico {coach.name} ({coach.style}) comanda a equipe em campo. Como CEO, você acompanha a autonomia esportiva do treinador ou revisa a configuração atual.
           </p>
         </div>
 

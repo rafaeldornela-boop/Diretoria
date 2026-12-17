@@ -95,6 +95,7 @@ import { migrateClubPresidentState } from '../ai/presidentAI';
 import { migratePlayerAIDialoguesState } from '../ai/playerAI';
 import { migrateStaffAIState } from '../ai/staffAI';
 import { migratePressAIState } from '../ai/pressAI';
+import { expireStaleProposals, migrateGovernanceState } from './governanceEngine';
 import { formatMoney } from '../utils/format';
 
 export const TOTAL_SEASON_ROUNDS = 32;
@@ -555,12 +556,14 @@ export function createNewGameState(
   baseState.proposals = generateRoundProposals(baseState);
   baseState.conversations = createInitialConversations(baseState);
   baseState.newsFeed = createInitialNewsFeed(baseState);
-  return migratePressAIState(
-    migrateStaffAIState(
-      migratePlayerAIDialoguesState(
-        migrateClubPresidentState(
-          initializeAutonomousMarketState(
-            initializeBehavioralSystem(initializeFootballEcosystem(baseState)),
+  return migrateGovernanceState(
+    migratePressAIState(
+      migrateStaffAIState(
+        migratePlayerAIDialoguesState(
+          migrateClubPresidentState(
+            initializeAutonomousMarketState(
+              initializeBehavioralSystem(initializeFootballEcosystem(baseState)),
+            ),
           ),
         ),
       ),
@@ -1271,21 +1274,24 @@ export function advanceRoundAndSimulateOthers(
   // Autonomous transfer market: windows, AI transfers/loans/free agents, replacements, incoming offers & agent pitches
   const afterMarket = advanceAutonomousMarketRound(afterBehavior, working.currentRound);
 
-  // Refresh President's Desk executive proposals if low
-  if (afterMarket.proposals.length < 2 && nextRound <= afterMarket.totalRounds) {
-    const fresh = generateRoundProposals(afterMarket);
-    const existingTypes = new Set(afterMarket.proposals.map((p) => p.type));
-    const toAdd = fresh.filter((p) => !existingTypes.has(p.type)).slice(0, 2 - afterMarket.proposals.length);
-    afterMarket.proposals = [...afterMarket.proposals, ...toAdd];
+  // Governance Etapa 1: Expire stale proposals and refresh CEO approval desk if low
+  const afterProposalExpiry = expireStaleProposals(afterMarket);
+  if (afterProposalExpiry.proposals.length < 2 && nextRound <= afterProposalExpiry.totalRounds) {
+    const fresh = generateRoundProposals(afterProposalExpiry);
+    const existingTypes = new Set(afterProposalExpiry.proposals.map((p) => p.type));
+    const toAdd = fresh
+      .filter((p) => !existingTypes.has(p.type))
+      .slice(0, 2 - afterProposalExpiry.proposals.length);
+    afterProposalExpiry.proposals = [...afterProposalExpiry.proposals, ...toAdd];
   }
 
   // Daily Sports Press: generate round match report, transfer buzz, and board pulse
-  const roundNews = generateRoundNewsArticles(afterMarket, working.currentRound);
-  afterMarket.newsFeed = prependNewsArticles(afterMarket.newsFeed, roundNews);
+  const roundNews = generateRoundNewsArticles(afterProposalExpiry, working.currentRound);
+  afterProposalExpiry.newsFeed = prependNewsArticles(afterProposalExpiry.newsFeed, roundNews);
 
   // Etapa 5: Deterministic, offline press repercussion & contextual editorial cycle (zero Gemini calls)
   const afterPress = advancePressRepercussionsRound(
-    migratePressAIState(afterMarket),
+    migratePressAIState(afterProposalExpiry),
     working.currentRound,
   );
 
@@ -1649,7 +1655,7 @@ export function startNextSeason(state: GameState): GameState {
       : userRelegated
         ? `Recomeço na ${nextLeagueName}: ${userClub.name} vira a página na Temporada ${nextSeasonNum}`
         : `Temporada ${nextSeasonNum} aberta: ${userClub.name} mira novos títulos na ${nextLeagueName}`,
-    summary: `Após encerrar a Temporada ${state.season} em ${leagueRank}º lugar e receber ${formatMoney(prizeMoney)} em premiação, o presidente ${nextOwner.name} inicia novo ciclo no ${userClub.stadiumName}.`,
+    summary: `Após encerrar a Temporada ${state.season} em ${leagueRank}º lugar e receber ${formatMoney(prizeMoney)} em premiação, o CEO ${nextOwner.name} inicia novo ciclo no ${userClub.stadiumName}.`,
   };
   nextState.newsFeed = prependNewsArticles(nextState.newsFeed, [seasonTransitionArticle]);
   const maintained = runAnnualCaptureMaintenance(nextState);
@@ -1673,11 +1679,13 @@ export function startNextSeason(state: GameState): GameState {
     userPromoted,
   });
   const afterBehaviorSeason = advanceBehavioralSeason(afterNegs, state.season, nextSeasonNum);
-  return migratePressAIState(
-    migrateStaffAIState(
-      migratePlayerAIDialoguesState(
-        migrateClubPresidentState(
-          advanceAutonomousMarketSeason(afterBehaviorSeason, state.season, nextSeasonNum),
+  return migrateGovernanceState(
+    migratePressAIState(
+      migrateStaffAIState(
+        migratePlayerAIDialoguesState(
+          migrateClubPresidentState(
+            advanceAutonomousMarketSeason(afterBehaviorSeason, state.season, nextSeasonNum),
+          ),
         ),
       ),
     ),

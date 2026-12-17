@@ -44,6 +44,19 @@ import {
   prependNewsArticles,
 } from './newsEngine';
 import {
+  DEFAULT_CEO_TITLE,
+  ORG_MEMBER_IDS,
+  authorizeExecutiveAction,
+  createDefaultYouthDirector,
+  enrichExecutiveProposal,
+  getCanonicalSportingDirector,
+  hasProposalBeenExecuted,
+  migrateGovernanceState,
+  recordAuthorizationEvent,
+  recordDirectCEODecision,
+  recordProposalResolution,
+} from './governanceEngine';
+import {
   appendCareerMilestone,
   appendTransferEvent,
   applyPermanentTransferWithEcosystem,
@@ -245,6 +258,7 @@ export function createInitialClubStaff(isLowerTier: boolean): ClubEmployee[] {
       weeklyWage: isLowerTier ? 9_000 : 30_000,
       specialty: 'Engajamento da Torcida & Patrocínios',
     },
+    createDefaultYouthDirector(isLowerTier),
   ];
 }
 
@@ -307,7 +321,7 @@ export function createInitialTownAndOwner(
         name: 'Paulo Bracks',
         role: 'Diretor de Futebol',
         approval: 74,
-        perkSummary: 'Indica oportunidades de mercado e renovações na Mesa do Presidente.',
+        perkSummary: 'Indica oportunidades de mercado e renovações na Mesa do CEO.',
       },
       {
         id: 'npc_tycoon',
@@ -338,9 +352,14 @@ export function createInitialTownAndOwner(
       };
 
   const staff = createInitialClubStaff(isLowerTier);
+  const canonicalDirector = staff[0];
+  town.npcs = town.npcs.map((npc) =>
+    npc.id === 'npc_director' ? { ...npc, name: canonicalDirector.name } : npc,
+  );
 
   const owner: OwnerProfile = {
-    name: ownerName.trim() || 'Presidente',
+    name: ownerName.trim() || 'CEO',
+    roleTitle: DEFAULT_CEO_TITLE,
     age: 34,
     generation: 1,
     personalWealth: club.isCustomHometown ? 1_200_000 : 2_400_000,
@@ -367,10 +386,10 @@ export function createInitialTownAndOwner(
     delegateLineupToCoach: true,
     coach: defaultCoach,
     sportingDirector: {
-      name: staff[0].name,
-      rating: staff[0].rating,
-      specialty: staff[0].specialty,
-      weeklyWage: staff[0].weeklyWage,
+      name: canonicalDirector.name,
+      rating: canonicalDirector.rating,
+      specialty: canonicalDirector.specialty,
+      weeklyWage: canonicalDirector.weeklyWage,
     },
     staff,
   };
@@ -388,17 +407,36 @@ export function getTownUpgradeCost(
   return Math.round((meta.baseCost * currentLevel * currentLevel * discount) / 50_000) * 50_000;
 }
 
-export function upgradeTownProject(state: GameState, key: keyof TownProjects): GameState {
+export function upgradeTownProject(
+  state: GameState,
+  key: keyof TownProjects,
+  options?: { requesterMemberId?: string },
+): GameState {
   const club = state.clubs[state.userClubId];
   const currentLvl = state.town.projects[key];
   if (currentLvl >= 5) return state;
 
   const mayor = state.town.npcs.find((n) => n.id === 'npc_mayor');
   const cost = getTownUpgradeCost(key, currentLvl, mayor?.approval || 60);
-  if (club.balance < cost) return state;
+  const meta = TOWN_PROJECT_META.find((m) => m.key === key)!;
+
+  const authRequest = {
+    actionCategory: 'infrastructure_investment' as const,
+    requesterMemberId: options?.requesterMemberId || ORG_MEMBER_IDS.ceo,
+    description: `Investimento em infraestrutura: ${meta.name} (Nível ${currentLvl + 1})`,
+    financialValue: cost,
+    source: 'domain' as const,
+  };
+  const auth = authorizeExecutiveAction(state, authRequest);
+  const auditedState = recordAuthorizationEvent(state, authRequest, auth);
+  if (!auth.allowed) {
+    return auditedState;
+  }
+
+  if (club.balance < cost) return auditedState;
 
   const nextProjects: TownProjects = {
-    ...state.town.projects,
+    ...auditedState.town.projects,
     [key]: currentLvl + 1,
   };
   const nextTier = computeTownTier(nextProjects);
@@ -416,15 +454,13 @@ export function upgradeTownProject(state: GameState, key: keyof TownProjects): G
     nextYouthFacility = Math.min(5, club.facilities.youth + 1);
   }
 
-  const meta = TOWN_PROJECT_META.find((m) => m.key === key)!;
-
   const nextTown: TownState = {
-    ...state.town,
+    ...auditedState.town,
     tier: nextTier,
-    population: state.town.population + popGain,
-    happiness: Math.min(100, state.town.happiness + (key === 'healthPark' ? 8 : 4)),
+    population: auditedState.town.population + popGain,
+    happiness: Math.min(100, auditedState.town.happiness + (key === 'healthPark' ? 8 : 4)),
     projects: nextProjects,
-    npcs: state.town.npcs.map((n) => ({
+    npcs: auditedState.town.npcs.map((n) => ({
       ...n,
       approval: Math.min(100, n.approval + (n.id === 'npc_mayor' || n.id === 'npc_fans' ? 6 : 3)),
     })),
@@ -443,31 +479,37 @@ export function upgradeTownProject(state: GameState, key: keyof TownProjects): G
       },
     }),
     nextTown,
-    state.season,
+    auditedState.season,
   );
 
-  return {
-    ...state,
+  const nextState: GameState = {
+    ...auditedState,
     clubs: {
-      ...state.clubs,
+      ...auditedState.clubs,
       [club.id]: updatedClubRecord,
     },
     town: nextTown,
     finances: [
       {
         id: `fin_town_${key}_${Date.now()}`,
-        round: state.currentRound,
-        season: state.season,
+        round: auditedState.currentRound,
+        season: auditedState.season,
         category: 'Cidade & Obras',
-        description: `${meta.name} (Nível ${currentLvl + 1}) em ${state.town.cityName}`,
+        description: `${meta.name} (Nível ${currentLvl + 1}) em ${auditedState.town.cityName}`,
         amount: -cost,
       },
-      ...state.finances,
+      ...auditedState.finances,
     ],
-    newsFeed: prependNewsArticles(state.newsFeed, [
-      createTownUpgradeNewsArticle(state, meta.name, currentLvl + 1, cost),
+    newsFeed: prependNewsArticles(auditedState.newsFeed, [
+      createTownUpgradeNewsArticle(auditedState, meta.name, currentLvl + 1, cost),
     ]),
   };
+
+  return recordDirectCEODecision(nextState, {
+    category: 'infrastructure_investment',
+    summary: `Obra aprovada: ${meta.name} (Nível ${currentLvl + 1}) em ${auditedState.town.cityName}.`,
+    financialImpact: -cost,
+  });
 }
 
 export function generateRoundProposals(state: GameState): ExecutiveProposal[] {
@@ -488,13 +530,14 @@ export function generateRoundProposals(state: GameState): ExecutiveProposal[] {
 
   const pickTarget = affordable[state.currentRound % Math.max(1, affordable.length)];
   if (pickTarget) {
+    const canonicalDirector = getCanonicalSportingDirector(state);
     const bargainFee = Math.round(pickTarget.marketValue * 0.88);
     const potBand = potentialToBand(pickTarget.potential, pickTarget.age);
     proposals.push({
       id: `prop_tr_${state.season}_${state.currentRound}_${pickTarget.id}`,
       round: state.currentRound,
       type: 'transfer_recommendation',
-      senderName: state.owner.sportingDirector.name,
+      senderName: canonicalDirector.name,
       senderRole: 'Diretor de Futebol',
       title: `Oportunidade de Mercado: ${pickTarget.name} (${pickTarget.position})`,
       description: `Negociei condições especiais por ${pickTarget.name} (${pickTarget.age} anos · ${pickTarget.playingProfile} · projeção: ${potBand}). Se o senhor aprovar, fechamos hoje com desconto.`,
@@ -628,35 +671,65 @@ export function generateRoundProposals(state: GameState): ExecutiveProposal[] {
     }
   }
 
-  return proposals;
+  return proposals.map((p) => enrichExecutiveProposal(state, p));
 }
 
 export function resolveExecutiveProposal(
   state: GameState,
   proposalId: string,
   approve: boolean,
+  options?: { requesterMemberId?: string },
 ): GameState {
-  const proposal = state.proposals.find((p) => p.id === proposalId);
-  if (!proposal) return state;
+  // Idempotency invariant: an approved/executed proposal can NEVER execute twice
+  if (hasProposalBeenExecuted(state, proposalId)) {
+    return state;
+  }
 
-  const remaining = state.proposals.filter((p) => p.id !== proposalId);
-  const club = state.clubs[state.userClubId];
+  const rawProposal = state.proposals.find((p) => p.id === proposalId);
+  if (!rawProposal) return state;
+
+  const proposal = enrichExecutiveProposal(state, rawProposal);
+  const deciderId = options?.requesterMemberId || ORG_MEMBER_IDS.ceo;
+  const authRequest = {
+    actionCategory: proposal.decisionCategory || ('institutional_recommendations' as const),
+    requesterMemberId: deciderId,
+    description: `${approve ? 'Aprovação' : 'Rejeição'} de solicitação executiva: ${proposal.title}`,
+    financialValue: Math.abs(proposal.cost),
+    targetEntityId: proposal.id,
+    source: 'domain' as const,
+  };
+  const auth = authorizeExecutiveAction(state, authRequest);
+  const auditedState = recordAuthorizationEvent(state, authRequest, auth);
+
+  // Domain authority check: unauthorized actors (e.g. board advisor or coach on admin proposals) cannot decide
+  if (!auth.allowed) {
+    return auditedState;
+  }
+
+  const remaining = auditedState.proposals.filter((p) => p.id !== proposalId);
+  const club = auditedState.clubs[auditedState.userClubId];
 
   if (!approve) {
-    return {
-      ...state,
+    const rejectedBase: GameState = {
+      ...auditedState,
       proposals: remaining,
       town: {
-        ...state.town,
-        npcs: state.town.npcs.map((n) =>
+        ...auditedState.town,
+        npcs: auditedState.town.npcs.map((n) =>
           n.id === proposal.npcId ? { ...n, approval: Math.max(15, n.approval - 3) } : n,
         ),
       },
     };
+    return recordProposalResolution(rejectedBase, proposal, {
+      status: 'rejeitada',
+      decidedByMemberId: deciderId,
+      decidedByName: auditedState.owner.name,
+      note: 'Solicitação rejeitada pelo CEO.',
+    });
   }
 
   if (proposal.cost > 0 && club.balance < proposal.cost) {
-    return state;
+    return auditedState;
   }
 
   let nextClubs = { ...state.clubs };
@@ -702,8 +775,9 @@ export function resolveExecutiveProposal(
         financesDescriptionPrefix: 'Aprovação Executiva: Contratação de',
       });
       const movedPlayer = ecoRes.state.players[target.id];
-      return {
+      const executedTransferState: GameState = {
         ...ecoRes.state,
+        governance: auditedState.governance,
         players: {
           ...ecoRes.state.players,
           [target.id]: { ...movedPlayer, morale: 90 },
@@ -712,7 +786,7 @@ export function resolveExecutiveProposal(
         proposals: remaining,
         newsFeed: prependNewsArticles(ecoRes.state.newsFeed, [
           createTransferNewsArticle(
-            state,
+            auditedState,
             'buy',
             movedPlayer,
             sellerBefore,
@@ -720,12 +794,36 @@ export function resolveExecutiveProposal(
           ),
         ]),
       };
+      return recordProposalResolution(executedTransferState, proposal, {
+        status: 'executada',
+        decidedByMemberId: deciderId,
+        decidedByName: auditedState.owner.name,
+        note: `Contratação de ${movedPlayer.name} aprovada e concluída.`,
+        executionResult: {
+          executed: true,
+          executedSeason: auditedState.season,
+          executedRound: auditedState.currentRound,
+          summary: `Atleta ${movedPlayer.name} integrado ao elenco principal.`,
+          financialDelta: -proposal.cost,
+        },
+      });
     }
   } else if (proposal.type === 'youth_promotion' && proposal.playerId) {
-    const promoRes = promoteYouthPlayerToSenior(state, proposal.playerId);
-    if (!promoRes.ok) return { ...state, proposals: remaining };
+    const promoRes = promoteYouthPlayerToSenior(auditedState, proposal.playerId);
+    if (!promoRes.ok) {
+      return recordProposalResolution(
+        { ...auditedState, proposals: remaining },
+        proposal,
+        {
+          status: 'cancelada',
+          decidedByMemberId: deciderId,
+          decidedByName: auditedState.owner.name,
+          note: 'Promoção cancelada: atleta não está mais elegível na base.',
+        },
+      );
+    }
     const promoted = promoRes.state.players[proposal.playerId];
-    return {
+    const promotedState: GameState = {
       ...promoRes.state,
       town: nextTown,
       proposals: remaining,
@@ -733,16 +831,29 @@ export function resolveExecutiveProposal(
         createConversationNewsArticle(
           promoRes.state,
           `Da base ao profissional: ${club.name} promove ${promoted.name}`,
-          `Com aval da presidência, o ${promoted.playingProfile} (${promoted.position}, ${promoted.age} anos) sobe em definitivo para o elenco principal.`,
+          `Com aval do CEO, o ${promoted.playingProfile} (${promoted.position}, ${promoted.age} anos) sobe em definitivo para o elenco principal.`,
           'mercado',
           {
-            speaker: state.owner.coach.name,
+            speaker: auditedState.owner.coach.name,
             role: `Técnico do ${club.shortName}`,
             text: `${promoted.name} mostrou evolução consistente na base. Agora é hora de ganhar rodagem no time de cima.`,
           },
         ),
       ]),
     };
+    return recordProposalResolution(promotedState, proposal, {
+      status: 'executada',
+      decidedByMemberId: deciderId,
+      decidedByName: auditedState.owner.name,
+      note: `Promoção definitiva de ${promoted.name} ao elenco profissional.`,
+      executionResult: {
+        executed: true,
+        executedSeason: auditedState.season,
+        executedRound: auditedState.currentRound,
+        summary: `${promoted.name} promovido ao elenco principal.`,
+        financialDelta: 0,
+      },
+    });
   } else if (proposal.type === 'youth_promotion' && proposal.youthCandidate) {
     const yc = proposal.youthCandidate;
     const newId = `p_hg_${Date.now()}`;
@@ -898,8 +1009,8 @@ export function resolveExecutiveProposal(
 
   nextClubs[club.id] = updatedClub;
 
-  return {
-    ...state,
+  const executedState: GameState = {
+    ...auditedState,
     clubs: nextClubs,
     players: nextPlayers,
     town: nextTown,
@@ -907,6 +1018,20 @@ export function resolveExecutiveProposal(
     finances: nextFinances.slice(0, 90),
     newsFeed: nextNewsFeed,
   };
+
+  return recordProposalResolution(executedState, proposal, {
+    status: 'executada',
+    decidedByMemberId: deciderId,
+    decidedByName: auditedState.owner.name,
+    note: `Solicitação "${proposal.title}" aprovada e executada.`,
+    executionResult: {
+      executed: true,
+      executedSeason: auditedState.season,
+      executedRound: auditedState.currentRound,
+      summary: proposal.title,
+      financialDelta: -proposal.cost,
+    },
+  });
 }
 
 export function buyOwnerAsset(state: GameState, assetId: string): GameState {
@@ -962,9 +1087,26 @@ export function injectOwnerCapital(state: GameState, amount: number): GameState 
   };
 }
 
-export function hireClubCoach(state: GameState, coach: ClubStaffCoach): GameState {
+export function hireClubCoach(
+  state: GameState,
+  coach: ClubStaffCoach,
+  options?: { requesterMemberId?: string },
+): GameState {
   const club = state.clubs[state.userClubId];
-  const squad = Object.values(state.players).filter(
+  const authRequest = {
+    actionCategory: 'coach_hiring_firing' as const,
+    requesterMemberId: options?.requesterMemberId || ORG_MEMBER_IDS.ceo,
+    description: `Contratação do treinador principal: ${coach.name} (${coach.style})`,
+    weeklyWage: coach.weeklyWage,
+    source: 'domain' as const,
+  };
+  const auth = authorizeExecutiveAction(state, authRequest);
+  const auditedState = recordAuthorizationEvent(state, authRequest, auth);
+  if (!auth.allowed) {
+    return auditedState;
+  }
+
+  const squad = Object.values(auditedState.players).filter(
     (p) => p.clubId === club.id && isSeniorSquadPlayer(p),
   );
   const { starterIds, benchIds } = autoPickBestLineup(squad, coach.preferredFormation);
@@ -973,14 +1115,14 @@ export function hireClubCoach(state: GameState, coach: ClubStaffCoach): GameStat
     trust: 78,
   };
 
-  return {
-    ...state,
+  const hiredState: GameState = {
+    ...auditedState,
     owner: {
-      ...state.owner,
+      ...auditedState.owner,
       coach: hiredCoach,
     },
     conversations: {
-      ...(state.conversations || {}),
+      ...(auditedState.conversations || {}),
       head_coach: {
         contactId: 'head_coach',
         category: 'coach',
@@ -989,28 +1131,28 @@ export function hireClubCoach(state: GameState, coach: ClubStaffCoach): GameStat
         messages: [
           {
             id: `msg_hire_coach_${Date.now()}`,
-            round: state.currentRound,
-            season: state.season,
+            round: auditedState.currentRound,
+            season: auditedState.season,
             sender: 'contact',
             senderName: hiredCoach.name,
-            text: `Presidente ${state.owner.name}, obrigado pela oportunidade no ${club.name}. Já comecei a implementar o esquema ${hiredCoach.preferredFormation} (${hiredCoach.style}). Pode contar comigo sempre que quiser alinhar o rumo do time.`,
+            text: `CEO ${auditedState.owner.name}, obrigado pela oportunidade no ${club.name}. Já comecei a implementar o esquema ${hiredCoach.preferredFormation} (${hiredCoach.style}). Pode contar comigo sempre que quiser alinhar o rumo do time.`,
           },
         ],
       },
     },
-    newsFeed: prependNewsArticles(state.newsFeed, [
+    newsFeed: prependNewsArticles(auditedState.newsFeed, [
       createCoachHiringNewsArticle(
-        state,
+        auditedState,
         hiredCoach.name,
         hiredCoach.style,
         hiredCoach.preferredFormation,
       ),
     ]),
     clubs: {
-      ...state.clubs,
+      ...auditedState.clubs,
       [club.id]: {
         ...club,
-        tactics: state.owner.delegateLineupToCoach
+        tactics: auditedState.owner.delegateLineupToCoach
           ? {
               ...club.tactics,
               formation: hiredCoach.preferredFormation,
@@ -1027,6 +1169,13 @@ export function hireClubCoach(state: GameState, coach: ClubStaffCoach): GameStat
       },
     },
   };
+
+  return migrateGovernanceState(
+    recordDirectCEODecision(hiredState, {
+      category: 'coach_hiring_firing',
+      summary: `Novo treinador principal contratado: ${hiredCoach.name} (${hiredCoach.style}, ${hiredCoach.preferredFormation}).`,
+    }),
+  );
 }
 
 export function promoteHeirToSquad(state: GameState, heirId: string): GameState {
@@ -1159,11 +1308,12 @@ export function passTorchToHeir(state: GameState, heirId: string): GameState {
   const heir = state.owner.heirs.find((h) => h.id === heirId);
   if (!heir || heir.age < 18) return state;
 
-  return {
+  return migrateGovernanceState({
     ...state,
     owner: {
       ...state.owner,
       name: heir.name,
+      roleTitle: state.owner.roleTitle || DEFAULT_CEO_TITLE,
       age: heir.age,
       generation: state.owner.generation + 1,
       heirs: [
@@ -1177,5 +1327,5 @@ export function passTorchToHeir(state: GameState, heirId: string): GameState {
         },
       ],
     },
-  };
+  });
 }

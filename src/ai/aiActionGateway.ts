@@ -1,5 +1,6 @@
-import type { FormationKey, GameState, Mentality } from '../types/game';
+import type { FormationKey, GameState, GovernanceDecisionCategory, Mentality } from '../types/game';
 import { canExecuteMarketOperation } from '../engine/transferWindowRules';
+import { authorizeExecutiveAction } from '../engine/governanceEngine';
 import type {
   AIActionEvaluation,
   AIActionGatewayResult,
@@ -108,6 +109,37 @@ export function evaluateSingleAIActionProposal(
   }
 
   const actionType = rawType as AllowedAIAdvisoryActionType;
+
+  // 2.5. Domain governance authority check (domain rules always supersede LLM output)
+  const governanceCategory = proposal.payload?.governanceCategory as
+    | GovernanceDecisionCategory
+    | undefined;
+  const requesterMemberId =
+    typeof proposal.payload?.requesterMemberId === 'string'
+      ? proposal.payload.requesterMemberId
+      : undefined;
+
+  if (governanceCategory && requesterMemberId) {
+    const auth = authorizeExecutiveAction(state, {
+      actionCategory: governanceCategory,
+      requesterMemberId,
+      description: rationale,
+      financialValue:
+        typeof proposal.payload?.financialValue === 'number'
+          ? proposal.payload.financialValue
+          : undefined,
+      source: 'ai',
+    });
+    if (auth.decision === 'reject') {
+      return {
+        proposal,
+        approved: false,
+        requiresEngineExecution: false,
+        blockedAsForbiddenMutation: true,
+        reason: `Governança bloqueou proposta da IA: ${auth.message}`,
+      };
+    }
+  }
 
   // 3. Domain-specific validation against live GameState (read-only)
   switch (actionType) {

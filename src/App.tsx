@@ -158,6 +158,7 @@ import {
   migratePressAIState,
   recordOfficialBoardStatementInPressMemory,
 } from './ai/pressAI';
+import { migrateGovernanceState } from './engine/governanceEngine';
 import {
   reduceAIStateStore,
   type AIStateMutationOperation,
@@ -216,19 +217,21 @@ function migrateParsedSave(parsed: GameState | null | undefined): GameState | nu
       if (!Array.isArray(parsed.newsFeed) || parsed.newsFeed.length === 0) {
         parsed.newsFeed = createInitialNewsFeed(parsed);
       }
-      return migratePressAIState(
-        migrateStaffAIState(
-          migratePlayerAIDialoguesState(
-            migrateClubPresidentState(
-              migrateAutonomousMarketState(
-                migrateBehavioralSystemState(
-                  migrateLoanSystemState(
-                    migrateNegotiationState(
-                      migrateScoutingState(
-                        migrateFootballEcosystemState(
-                          migrateYouthDevelopmentState(
-                            migrateCaptureNetworkState(
-                              migrateYouthAcademyState(migrateGameStateIdentity(parsed)),
+      return migrateGovernanceState(
+        migratePressAIState(
+          migrateStaffAIState(
+            migratePlayerAIDialoguesState(
+              migrateClubPresidentState(
+                migrateAutonomousMarketState(
+                  migrateBehavioralSystemState(
+                    migrateLoanSystemState(
+                      migrateNegotiationState(
+                        migrateScoutingState(
+                          migrateFootballEcosystemState(
+                            migrateYouthDevelopmentState(
+                              migrateCaptureNetworkState(
+                                migrateYouthAcademyState(migrateGameStateIdentity(parsed)),
+                              ),
                             ),
                           ),
                         ),
@@ -1368,7 +1371,7 @@ export default function App() {
   const navItems: Array<{
     id: WorkspaceTab;
     label: string;
-    group: 'Principal' | 'Futebol & Campo' | 'Mercado & Finanças' | 'Presidência & Clube';
+    group: 'Principal' | 'Futebol & Campo' | 'Mercado & Finanças' | 'Governança & Clube';
     icon: React.ComponentType<{ className?: string }>;
     badge?: number;
   }> = [
@@ -1396,32 +1399,32 @@ export default function App() {
     {
       id: 'hometown',
       label: 'Cidade & Dono',
-      group: 'Presidência & Clube',
+      group: 'Governança & Clube',
       icon: Building2,
       badge: gameState.proposals.length,
     },
     {
       id: 'conversations',
       label: 'Conversas',
-      group: 'Presidência & Clube',
+      group: 'Governança & Clube',
       icon: MessageSquare,
       badge: countUrgentBehavioralAlerts(gameState),
     },
     {
       id: 'news',
       label: 'Imprensa',
-      group: 'Presidência & Clube',
+      group: 'Governança & Clube',
       icon: Newspaper,
       badge: unreadNewsCount,
     },
     { id: 'match_report', label: 'Relatório Pós-Jogo', group: 'Principal', icon: Activity },
   ];
 
-  const drawerGroups: Array<'Principal' | 'Futebol & Campo' | 'Mercado & Finanças' | 'Presidência & Clube'> = [
+  const drawerGroups: Array<'Principal' | 'Futebol & Campo' | 'Mercado & Finanças' | 'Governança & Clube'> = [
     'Principal',
     'Futebol & Campo',
     'Mercado & Finanças',
-    'Presidência & Clube',
+    'Governança & Clube',
   ];
 
   const desktopQuickLinks: Array<{ id: WorkspaceTab; label: string }> = [

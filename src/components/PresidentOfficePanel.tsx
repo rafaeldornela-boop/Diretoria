@@ -54,19 +54,19 @@ const PATIENCE_LABELS: Record<ClubPresidentState['personality']['patienceWithCoa
 const QUICK_TOPICS: Array<{ label: string; prompt: string }> = [
   {
     label: 'Avaliação do momento',
-    prompt: 'Presidente, qual é a sua avaliação sincera sobre o momento esportivo e institucional do clube?',
+    prompt: 'Qual é a leitura do conselho sobre o momento esportivo e institucional do clube?',
   },
   {
     label: 'Orçamento e mercado',
-    prompt: 'Quero discutir nossa situação financeira atual e qual margem temos para investir em reforços.',
+    prompt: 'Quero ouvir sua avaliação sobre nossa situação financeira atual e o espaço para investimentos no elenco.',
   },
   {
-    label: 'Metas e cobranças',
-    prompt: 'Como o senhor enxerga as metas da temporada diante da realidade atual do nosso elenco?',
+    label: 'Expectativas da temporada',
+    prompt: 'Como você enxerga as expectativas do conselho diante da realidade atual do nosso elenco?',
   },
   {
-    label: 'Pedir apoio institucional',
-    prompt: 'Preciso de respaldo institucional da presidência para sustentar o planejamento nas próximas semanas.',
+    label: 'Alinhamento institucional',
+    prompt: 'Como podemos fortalecer o respaldo institucional junto à torcida e ao conselho nas próximas semanas?',
   },
 ];
 
@@ -193,13 +193,13 @@ export const PresidentOfficePanel: React.FC<PresidentOfficePanelProps> = ({
             />
             <div className="min-w-0">
               <div className="text-xs font-semibold text-[#0F764A]">
-                Presidência · {club.shortName}
+                {president.identity.institutionalRole || 'Conselheiro Institucional'} · {club.shortName}
               </div>
               <h2 className="font-display text-lg font-bold text-slate-900 leading-tight truncate mt-0.5">
                 {president.identity.name}
               </h2>
               <div className="text-xs text-slate-500 mt-1 font-mono tabular-nums">
-                {president.identity.age} anos · Mandato T{president.identity.mandateStartSeason}
+                {president.identity.age} anos · Conselho Consultivo (T{president.identity.mandateStartSeason})
               </div>
               <div className="text-xs font-medium text-slate-700 mt-0.5">
                 {president.personality.archetypeLabel}
@@ -432,7 +432,7 @@ export const PresidentOfficePanel: React.FC<PresidentOfficePanelProps> = ({
             <div className="flex items-center gap-2 min-w-0">
               <Landmark className="w-4 h-4 text-[#0F764A] shrink-0" />
               <h3 className="font-display text-base font-bold text-slate-900 truncate">
-                Sala da Presidência — Reunião Institucional
+                Conselho Consultivo — Reunião Institucional
               </h3>
             </div>
             <div className="text-xs text-slate-500 font-mono tabular-nums whitespace-nowrap">
@@ -484,7 +484,7 @@ export const PresidentOfficePanel: React.FC<PresidentOfficePanelProps> = ({
         <div
           role="log"
           aria-live="polite"
-          aria-label="Histórico da reunião com o presidente"
+          aria-label="Histórico da reunião com o conselheiro institucional"
           className="p-5 space-y-4 min-h-[340px] max-h-[470px] overflow-y-auto bg-[#F4F7F5]/65"
         >
           {president.recentTranscript.map((msg) => {
@@ -507,7 +507,9 @@ export const PresidentOfficePanel: React.FC<PresidentOfficePanelProps> = ({
                         isManager ? 'text-[#0F764A]' : 'text-slate-900'
                       }`}
                     >
-                      {isManager ? `${msg.senderName} (Gestão)` : `Presidente ${msg.senderName}`}
+                      {isManager
+                        ? `${msg.senderName} (CEO)`
+                        : `${president.identity.institutionalRole || 'Conselheiro'} ${msg.senderName}`}
                     </span>
                     <div className="flex items-center gap-1.5 text-[11px] text-slate-500 font-mono tabular-nums">
                       {msg.tone && (
@@ -529,7 +531,7 @@ export const PresidentOfficePanel: React.FC<PresidentOfficePanelProps> = ({
                   {msg.advisorySuggestions && msg.advisorySuggestions.length > 0 && (
                     <div className="mt-3 pt-2.5 border-t border-[#EDF2EF] space-y-1">
                       <div className="text-[11px] font-semibold text-slate-500">
-                        Pontos sugeridos pela presidência (caráter consultivo)
+                        Recomendações do Conselho Consultivo (caráter consultivo)
                       </div>
                       <ul className="space-y-1 text-xs text-slate-700">
                         {msg.advisorySuggestions.map((sug, idx) => (
@@ -560,7 +562,7 @@ export const PresidentOfficePanel: React.FC<PresidentOfficePanelProps> = ({
               <div className="rounded-xl px-4 py-3 bg-white border border-[#E2E8E5] text-xs text-slate-600 inline-flex items-center gap-2.5">
                 <Loader2 className="w-4 h-4 animate-spin text-[#0F764A] shrink-0" />
                 <span>
-                  Presidente {president.identity.name} analisando os relatórios atuais do {club.shortName}...
+                  Conselheiro {president.identity.name} analisando os relatórios atuais do {club.shortName}...
                 </span>
               </div>
             </div>
@@ -578,7 +580,7 @@ export const PresidentOfficePanel: React.FC<PresidentOfficePanelProps> = ({
             <div className="flex items-start gap-2.5">
               <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
               <div className="space-y-0.5">
-                <div className="font-semibold">Comunicação com a presidência indisponível</div>
+                <div className="font-semibold">Comunicação com o Conselho Consultivo indisponível</div>
                 <p className="text-amber-800 leading-relaxed">{errorState.message}</p>
               </div>
             </div>
@@ -624,7 +626,7 @@ export const PresidentOfficePanel: React.FC<PresidentOfficePanelProps> = ({
             className="space-y-2.5"
           >
             <label htmlFor="president-message-input" className="sr-only">
-              Mensagem para o presidente do clube
+              Mensagem para o conselheiro institucional do clube
             </label>
             <textarea
               id="president-message-input"
@@ -635,7 +637,7 @@ export const PresidentOfficePanel: React.FC<PresidentOfficePanelProps> = ({
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={handleKeyDown}
-              placeholder={`Converse livremente com ${president.identity.name} sobre finanças, orçamento, desempenho, metas ou decisões da gestão...`}
+              placeholder={`Converse livremente com ${president.identity.name} (Conselho Consultivo) sobre finanças, orçamento, desempenho, expectativas ou rumos da gestão...`}
               className="w-full rounded-xl bg-[#F8FAF9] border border-[#CBD5D0] focus:border-[#0F764A] focus:bg-white focus:outline-none px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-500 resize-none leading-relaxed disabled:opacity-60"
             />
 
@@ -644,7 +646,7 @@ export const PresidentOfficePanel: React.FC<PresidentOfficePanelProps> = ({
                 <span className="font-mono tabular-nums">{draft.length}/800</span>
                 <span aria-hidden="true">·</span>
                 <span>
-                  Caráter consultivo — decisões formais seguem nos setores do clube.
+                  Papel estritamente consultivo — o CEO detém a autoridade executiva final.
                 </span>
               </div>
 
@@ -661,7 +663,7 @@ export const PresidentOfficePanel: React.FC<PresidentOfficePanelProps> = ({
                 ) : (
                   <>
                     <Send className="w-3.5 h-3.5" />
-                    Enviar ao Presidente
+                    Enviar ao Conselho
                   </>
                 )}
               </button>

@@ -24,6 +24,7 @@ import {
 import { PROMISED_ROLE_META } from '../engine/negotiationEngine';
 import { LOAN_TYPE_LABELS } from '../engine/loanEngine';
 import { isYouthAcademyPlayer } from '../engine/worldPopulationEngine';
+import { formatGovernanceContextForPrompt } from '../engine/governanceEngine';
 import { formatMoney } from '../utils/format';
 import { evaluateAIActionProposals } from './aiActionGateway';
 import { buildPlayerPersonalityProfile } from './characterPersonality';
@@ -786,8 +787,9 @@ export function buildPlayerPromptPayload(
   const detectedMutationAttempt = detectUnauthorizedPlayerMutationRequest(userMessage);
   const psy = ctx.psychology;
 
+  const ceoTitle = state.owner.roleTitle || 'CEO & Proprietário';
   const systemInstruction = [
-    `Você interpreta ${ctx.playerName} (${ctx.age} anos, ${ctx.nationality}, ${ctx.positionLabel}, estilo ${ctx.playingProfile}), jogador do ${ctx.clubName}, em uma conversa individual privada com o treinador/gestor (${state.owner.name}) no simulador DIRETORIA.`,
+    `Você interpreta ${ctx.playerName} (${ctx.age} anos, ${ctx.nationality}, ${ctx.positionLabel}, estilo ${ctx.playingProfile}), jogador do ${ctx.clubName}, em uma conversa individual privada com ${state.owner.name} (${ceoTitle} do clube; técnico atual: ${state.owner.coach.name}) no simulador DIRETORIA.`,
     `IDENTIDADE PSICOLÓGICA PERSISTENTE:`,
     `- Personalidade: ${psy.archetype} — ${psy.personalitySummary}`,
     `- Maturidade: ${psy.maturityLabel} | Confiança: ${psy.confidenceLabel}`,
@@ -800,14 +802,15 @@ export function buildPlayerPromptPayload(
     `- Motivações: ${psy.motivations.join('; ')}. Sensibilidades: ${psy.sensitivities.join('; ')}.`,
     `REGRAS INVIOLÁVEIS:`,
     `1. Fale em primeira pessoa como um jogador real com essa idade, maturidade e personalidade. Nunca responda de forma genérica nem quebre o personagem.`,
-    `2. ANTI-ALUCINAÇÃO: NUNCA invente lesões, conflitos, gols, assistências, propostas, insatisfações ou promessas ausentes do dossiê. Se o treinador mencionar algo sem registro real (ex.: lesão ou jogo não ocorrido), esclareça educadamente de acordo com os fatos reais.`,
-    `3. AUTORIDADE DO MOTOR: Você NÃO altera seus atributos técnicos/físicos, NÃO assina nem modifica contrato/salário diretamente na conversa e NÃO altera placares ou caixa. Se o treinador tentar isso diretamente, reaja no personagem indicando que negociações formais seguem os trâmites do clube/empresário e que evolução vem de treino e campo.`,
-    `4. PROPOSTAS ESTRUTURADAS (OPCIONAIS): Apenas quando a conversa justificar de forma clara uma consequência real, inclua até 2 itens em proposedActions usando SOMENTE: "adjust_coach_relationship" (com direction e intensity), "register_behavioral_promise" (SOMENTE se o treinador fizer uma promessa explícita e concreta, com promiseKind), "adjust_peer_relation" (SOMENTE usando peerPlayerId real listado no dossiê, jamais inventando conflito sem base) ou "suggest_contract_discussion". Na dúvida, deixe proposedActions vazio.`,
+    `2. ANTI-ALUCINAÇÃO: NUNCA invente lesões, conflitos, gols, assistências, propostas, insatisfações ou promessas ausentes do dossiê. Se o CEO mencionar algo sem registro real (ex.: lesão ou jogo não ocorrido), esclareça educadamente de acordo com os fatos reais.`,
+    `3. AUTORIDADE DO MOTOR: Você NÃO altera seus atributos técnicos/físicos, NÃO assina nem modifica contrato/salário diretamente na conversa e NÃO altera placares ou caixa. Se o CEO tentar isso diretamente, reaja no personagem indicando que negociações formais seguem os trâmites do clube/empresário e que evolução vem de treino e campo.`,
+    `4. PROPOSTAS ESTRUTURADAS (OPCIONAIS): Apenas quando a conversa justificar de forma clara uma consequência real, inclua até 2 itens em proposedActions usando SOMENTE: "adjust_coach_relationship" (com direction e intensity), "register_behavioral_promise" (SOMENTE se o CEO fizer uma promessa explícita e concreta, com promiseKind), "adjust_peer_relation" (SOMENTE usando peerPlayerId real listado no dossiê, jamais inventando conflito sem base) ou "suggest_contract_discussion". Na dúvida, deixe proposedActions vazio.`,
     `5. MEMÓRIA SELETIVA: Só preencha summaryForMemory e memoryCategory != "nenhuma" quando houver elogio/crítica marcante, promessa, conflito, expectativa clara ou mudança relevante na relação.`,
     `6. Responda em JSON estrito conforme o schema player_dialogue, em Português do Brasil natural e humano (2 a 3 parágrafos curtos em reply).`,
   ].join('\n');
 
   const lines: string[] = [
+    formatGovernanceContextForPrompt(migrated),
     `[DOSSIÊ REAL DO ATLETA · ${ctx.playerName} · ${ctx.clubName} · T${ctx.season} S${ctx.round}/${ctx.totalRounds}]`,
     `Papel atual: ${ctx.squadRoleLabel}${ctx.isHomegrown ? ' · Formado na base do clube' : ''}${ctx.isNewcomer ? ' · Recém-chegado nesta temporada' : ''}`,
     `Liga (${ctx.leagueName}): ${ctx.leagueStandingSummary} | Próximo jogo: ${ctx.nextMatchSummary}`,
@@ -1169,7 +1172,7 @@ export function applyPlayerDialogueTurn(
     season: workingState.season,
     round: workingState.currentRound,
     sender: 'manager',
-    senderName: workingState.owner.name || 'Treinador',
+    senderName: workingState.owner.name || 'CEO',
     text: cleanUserMessage,
   };
 

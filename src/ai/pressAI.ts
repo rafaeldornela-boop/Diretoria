@@ -32,6 +32,7 @@ import {
   summarizeObservableInteractionHistory,
 } from '../engine/pressRepercussionEngine';
 import { isSeniorSquadPlayer } from '../engine/worldPopulationEngine';
+import { formatGovernanceContextForPrompt } from '../engine/governanceEngine';
 import { formatMoney } from '../utils/format';
 import { evaluateAIActionProposals } from './aiActionGateway';
 import { requestStructuredAI } from './aiClient';
@@ -985,7 +986,7 @@ export function extractVerifiableClubEvents(state: GameState): VerifiablePressCo
     );
   }
 
-  const clubSummary = `${club.name} (${league?.name || 'Liga'}, ${rank ? `${rank}º/${totalClubs}` : 'início de campeonato'}, ${standing ? `${standing.points} pts` : '0 jogos'}) | Cidade: ${migrated.town.cityName} (torcida ${fanApproval}%) | Presidente: ${migrated.owner.name} | Técnico: ${migrated.owner.coach.name} (confiança ${coachTrust}/100) | Caixa: ${formatMoney(club.balance)} | Termômetro de pressão na mídia: ${migrated.pressAI?.publicPressureIndex ?? 45}/100.`;
+  const clubSummary = `${club.name} (${league?.name || 'Liga'}, ${rank ? `${rank}º/${totalClubs}` : 'início de campeonato'}, ${standing ? `${standing.points} pts` : '0 jogos'}) | Cidade: ${migrated.town.cityName} (torcida ${fanApproval}%) | CEO & Proprietário: ${migrated.owner.name} | Técnico: ${migrated.owner.coach.name} (confiança ${coachTrust}/100) | Caixa: ${formatMoney(club.balance)} | Termômetro de pressão na mídia: ${migrated.pressAI?.publicPressureIndex ?? 45}/100.`;
 
   return {
     season: migrated.season,
@@ -1824,17 +1825,18 @@ export function buildStartInterviewPromptPayload(
   const club = migrated.clubs[migrated.userClubId];
   const systemInstruction = [
     'Você coordena uma entrevista/coletiva de imprensa realista no simulador de futebol Diretoria.',
-    `O entrevistado é ${migrated.owner.name}, Presidente do ${club.name}. Dirija TODAS as perguntas a ${migrated.owner.name} (nunca chame o entrevistado pelo nome do técnico ${migrated.owner.coach.name}).`,
+    `O entrevistado é ${migrated.owner.name}, ${migrated.owner.roleTitle || 'CEO & Proprietário'} do ${club.name}. Dirija TODAS as perguntas a ${migrated.owner.name} (nunca chame o entrevistado pelo nome do técnico ${migrated.owner.coach.name}).`,
     'Cada jornalista deve perguntar de acordo com sua própria personalidade, especialidade, estilo, postura editorial (receptivo, profissional, exigente ou reticente) e histórico real com o clube.',
     'REGRAS ANTI-ALUCINAÇÃO:',
     '1. NUNCA mencione jogos, placares, contratações, vendas, lesões ou títulos que não estejam nos fatos verificáveis abaixo.',
     '2. Se houver declarações, promessas públicas anteriores ou cobranças pendentes, ao menos um jornalista DEVE retomá-las de forma contextualizada no campo referencesPastStatement.',
     `3. Gere exatamente ${expectedCount} pergunta(s), utilizando SOMENTE os journalistId fornecidos (${participants.map((p) => p.id).join(', ')}).`,
-    '4. Cada pergunta deve trazer 2 ou 3 suggestedAngles curtos representando possíveis linhas de resposta do presidente (ex.: diplomática, firme, transparente).',
+    '4. Cada pergunta deve trazer 2 ou 3 suggestedAngles curtos representando possíveis linhas de resposta do CEO (ex.: diplomática, firme, transparente).',
     '5. Responda em português do Brasil natural e retorne APENAS JSON válido conforme o schema.',
   ].join('\n');
 
   const rawPrompt = [
+    formatGovernanceContextForPrompt(migrated),
     `FORMATO DA SESSÃO: ${getInterviewKindLabel(params.kind)} (${params.kind})`,
     params.focusTopic?.trim()
       ? `PAUTA PRINCIPAL PEDIDA: ${params.focusTopic.trim().slice(0, 160)}`
@@ -2162,7 +2164,7 @@ export function applyPublishedPressInterview(
     summary: data.articleSummary.trim(),
     quote: {
       speaker: migrated.owner.name,
-      role: `Presidente do ${club.shortName}`,
+      role: `CEO do ${club.shortName}`,
       text: data.highlightedQuote.trim(),
     },
     relatedClubId: club.id,

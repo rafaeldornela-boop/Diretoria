@@ -1672,6 +1672,7 @@ export interface ClubSportingDirector {
 export type ClubEmployeeRole =
   | 'Diretor de Futebol'
   | 'Diretor Financeiro'
+  | 'Diretor de Base'
   | 'Preparador Físico'
   | 'Chefe de Olheiros'
   | 'Diretor de Marketing';
@@ -1718,6 +1719,7 @@ export interface ConversationTopic {
 
 export interface OwnerProfile {
   name: string;
+  roleTitle?: string; // Default: 'CEO & Proprietário'
   age: number;
   generation: number;
   personalWealth: number;
@@ -1728,6 +1730,7 @@ export interface OwnerProfile {
   assets: OwnerAsset[];
   delegateLineupToCoach: boolean;
   coach: ClubStaffCoach;
+  /** Legacy compatibility projection synchronized from canonical Diretor de Futebol in orgChart/staff */
   sportingDirector: ClubSportingDirector;
   staff: ClubEmployee[];
 }
@@ -1768,6 +1771,21 @@ export interface ExecutiveProposal {
   fanApprovalDelta?: number;
   populationDelta?: number;
   sponsorWeeklyBonus?: number;
+  // Governance Etapa 1: Unified approval request metadata (optional for legacy save compatibility)
+  season?: number;
+  decisionCategory?: GovernanceDecisionCategory;
+  department?: GovernanceDepartment;
+  requesterMemberId?: string;
+  requesterRoleId?: OrganizationalRoleId;
+  proposedAction?: string;
+  rationale?: string;
+  financialImpact?: number;
+  createdSeason?: number;
+  createdRound?: number;
+  expiresRound?: number;
+  status?: ApprovalRequestStatus;
+  decisionHistory?: ApprovalDecisionHistoryEntry[];
+  executionResult?: ApprovalExecutionResult;
 }
 
 export interface CustomClubOptions {
@@ -2558,6 +2576,10 @@ export interface ClubPresidentState {
     mandateStartSeason: number;
     background: string;
     archetype: PresidentPersonalityArchetype;
+    /** Governança Etapa 1: Reinterpreted advisory title (e.g. 'Conselheiro Institucional') */
+    institutionalRole?: string;
+    /** Governança Etapa 1: Strictly consultative figure; never approves/vetoes CEO decisions */
+    advisoryOnly?: boolean;
   };
   personality: {
     archetypeLabel: string;
@@ -3026,6 +3048,206 @@ export interface PressAISystemState {
   lastEditorialCycleRound?: number;
 }
 
+// ============================================================================
+// GOVERNANCE & AUTHORITY ENGINE (GOVERNANÇA | ETAPA 1)
+// ============================================================================
+
+export type GovernanceDepartment =
+  | 'presidencia_ceo'
+  | 'futebol'
+  | 'comissao_tecnica'
+  | 'financas'
+  | 'base'
+  | 'preparacao_fisica'
+  | 'scouting'
+  | 'marketing'
+  | 'conselho_consultivo';
+
+export type OrganizationalRoleId =
+  | 'ceo_owner'
+  | 'sporting_director'
+  | 'head_coach'
+  | 'cfo'
+  | 'youth_director'
+  | 'fitness_coach'
+  | 'chief_scout'
+  | 'marketing_director'
+  | 'board_advisor';
+
+export type AuthorityMode =
+  | 'ceo_direct'
+  | 'delegated_autonomous'
+  | 'approval_required'
+  | 'coach_exclusive';
+
+export type GovernanceDecisionCategory =
+  | 'player_signing'
+  | 'player_sale'
+  | 'contract_renewal'
+  | 'coach_hiring_firing'
+  | 'budget_definition'
+  | 'infrastructure_investment'
+  | 'special_training_programs'
+  | 'lineup_and_tactics'
+  | 'institutional_recommendations';
+
+export interface AuthorityLimits {
+  maxFinancialValue?: number;
+  maxWeeklyWage?: number;
+  maxContractYears?: number;
+  notes?: string;
+}
+
+export interface AuthorityPolicy {
+  category: GovernanceDecisionCategory;
+  label: string;
+  department: GovernanceDepartment;
+  mode: AuthorityMode;
+  configurableModes: AuthorityMode[];
+  assignedRole: OrganizationalRoleId;
+  allowedRequesterRoles: OrganizationalRoleId[];
+  ceoCanOverride: boolean;
+  ceoExclusive: boolean;
+  coachExclusive: boolean;
+  limits: AuthorityLimits;
+  description: string;
+  updatedSeason?: number;
+  updatedRound?: number;
+}
+
+export interface OrganizationalMember {
+  id: string;
+  roleId: OrganizationalRoleId;
+  roleLabel: string;
+  department: GovernanceDepartment;
+  clubId: string;
+  name: string;
+  isPlayer: boolean;
+  advisoryOnly: boolean;
+  active: boolean;
+  rating?: number;
+  trust?: number;
+  weeklyWage?: number;
+  specialty?: string;
+  legacyStaffId?: string;
+  legacyNpcId?: string;
+  legacyPresidentId?: string;
+  hiredSeason?: number;
+}
+
+export type ApprovalRequestStatus =
+  | 'pendente'
+  | 'aprovada'
+  | 'rejeitada'
+  | 'expirada'
+  | 'cancelada'
+  | 'executada';
+
+export interface ApprovalDecisionHistoryEntry {
+  season: number;
+  round: number;
+  status: ApprovalRequestStatus;
+  decidedByMemberId: string;
+  decidedByName: string;
+  note: string;
+}
+
+export interface ApprovalExecutionResult {
+  executed: boolean;
+  executedSeason: number;
+  executedRound: number;
+  summary: string;
+  financialDelta?: number;
+}
+
+export interface ExecutiveActionRequest {
+  actionCategory: GovernanceDecisionCategory;
+  requesterMemberId: string;
+  requesterRoleId?: OrganizationalRoleId;
+  requesterName?: string;
+  description: string;
+  financialValue?: number;
+  weeklyWage?: number;
+  contractYears?: number;
+  targetEntityId?: string;
+  source?: 'ui' | 'domain' | 'ai' | 'event';
+}
+
+export type AuthorizationDecision = 'allow_execute' | 'require_approval' | 'reject';
+
+export interface AuthorizationResult {
+  decision: AuthorizationDecision;
+  allowed: boolean;
+  requiresApproval: boolean;
+  category: GovernanceDecisionCategory;
+  policyMode: AuthorityMode;
+  requesterMemberId: string;
+  requesterRoleId: OrganizationalRoleId | null;
+  reasonCode:
+    | 'CEO_DIRECT_AUTHORITY'
+    | 'DELEGATED_WITHIN_LIMITS'
+    | 'DELEGATED_EXCEEDS_LIMITS'
+    | 'APPROVAL_REQUIRED_BY_POLICY'
+    | 'COACH_SPORTING_AUTHORITY'
+    | 'COACH_NO_ADMIN_AUTHORITY'
+    | 'COACH_EXCLUSIVE_DOMAIN'
+    | 'CEO_EXCLUSIVE_DOMAIN'
+    | 'BOARD_ADVISOR_CONSULTATIVE_ONLY'
+    | 'CFO_CANNOT_OVERRIDE_CEO_STRATEGY'
+    | 'DIRECTOR_FINANCIAL_CAP_REQUIRED'
+    | 'UNAUTHORIZED_ROLE'
+    | 'UNKNOWN_REQUESTER';
+  message: string;
+  exceededLimit?: {
+    field: 'maxFinancialValue' | 'maxWeeklyWage' | 'maxContractYears';
+    requested: number;
+    limit: number;
+  };
+}
+
+export interface AuthorizationAuditEntry {
+  id: string;
+  season: number;
+  round: number;
+  category: GovernanceDecisionCategory;
+  requesterMemberId: string;
+  requesterName: string;
+  requesterRoleId: OrganizationalRoleId | null;
+  decision: AuthorizationDecision;
+  reasonCode: AuthorizationResult['reasonCode'];
+  financialValue?: number;
+  description: string;
+  message: string;
+  source: 'ui' | 'domain' | 'ai' | 'event';
+}
+
+export interface GovernanceCEODecisionRecord {
+  id: string;
+  season: number;
+  round: number;
+  category: GovernanceDecisionCategory;
+  summary: string;
+  outcome: 'aprovada' | 'rejeitada' | 'executada' | 'politica_atualizada';
+  financialImpact?: number;
+}
+
+export interface GovernanceState {
+  version: number;
+  ceoIdentity: {
+    memberId: string;
+    name: string;
+    title: string;
+    ownershipSharePct: number;
+    clubId: string;
+  };
+  orgChart: OrganizationalMember[];
+  policies: Record<GovernanceDecisionCategory, AuthorityPolicy>;
+  approvalHistory: ExecutiveProposal[];
+  executedProposalIds: string[];
+  authorizationLog: AuthorizationAuditEntry[];
+  recentCEODecisions: GovernanceCEODecisionRecord[];
+}
+
 export interface GameState {
   season: number;
   currentRound: number;
@@ -3064,4 +3286,5 @@ export interface GameState {
   playerAIDialogues?: Record<string, PlayerAIConversationState>;
   staffAI?: StaffAISystemState;
   pressAI?: PressAISystemState;
+  governance?: GovernanceState;
 }

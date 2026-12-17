@@ -87,7 +87,7 @@ export const OverviewAndSquadView: React.FC<OverviewAndSquadViewProps> = ({
         <div className="flex flex-wrap items-center gap-3 text-xs">
           <span className="font-bold text-emerald-400 flex items-center gap-1.5">
             <Building2 className="w-4 h-4" />
-            {/^presidente$/i.test(ownerName.trim()) ? 'Presidente' : `Presidente ${ownerName}`} · {town.cityName}{town.stateCode ? `, ${town.stateCode}` : ''} ({TOWN_TIER_LABELS[town.tier]})
+            {/^(presidente|ceo)$/i.test(ownerName.trim()) ? 'CEO' : `CEO ${ownerName}`} · {town.cityName}{town.stateCode ? `, ${town.stateCode}` : ''} ({TOWN_TIER_LABELS[town.tier]})
           </span>
           <span className="text-slate-600">|</span>
           <span className="text-slate-300">
@@ -109,7 +109,7 @@ export const OverviewAndSquadView: React.FC<OverviewAndSquadViewProps> = ({
             onClick={onOpenHometown}
             className="px-3.5 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-xs font-bold flex items-center gap-2 cursor-pointer transition-colors whitespace-nowrap"
           >
-            <span>Mesa do Presidente</span>
+            <span>Mesa do CEO</span>
             {pendingProposalsCount > 0 && (
               <span className="px-1.5 py-0.5 rounded bg-amber-500/25 text-amber-300 font-mono tabular-nums">
                 {pendingProposalsCount}

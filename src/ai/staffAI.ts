@@ -25,6 +25,7 @@ import {
   getPositionFitFactor,
 } from '../engine/tacticsEngine';
 import { canExecuteMarketOperation } from '../engine/transferWindowRules';
+import { formatGovernanceContextForPrompt } from '../engine/governanceEngine';
 import { formatMoney } from '../utils/format';
 import {
   buildCoachPersonalityProfile,
@@ -651,6 +652,26 @@ export function deriveStaffProfessionalIdentity(
           ? `Em alerta com o saldo atual (${formatMoney(snapshot.club.balance, false)}) e exige contenção rigorosa antes de novos gastos.`
           : `Avalia o caixa em ${formatMoney(snapshot.club.balance, false)} (orçamento de transferências ${formatMoney(snapshot.club.transferBudget, false)}) e defende disciplina na folha semanal (${formatMoney(snapshot.club.weeklyWageBill, false)}/sem).`,
     },
+    'Diretor de Base': {
+      personalityLabel: 'Formador & Estratégico',
+      personalityDescription:
+        'Paciente, atento à maturação física e mental dos jovens e focado em transformar a academia em fonte sustentável de talentos para o time principal.',
+      workPhilosophy:
+        'Desenvolver jogadores prontos para o modelo do clube, evitando queimar etapas e planejando a transição Sub-20 ao profissional.',
+      preferences: [
+        'Respeitar o tempo de maturação de jovens entre 16 e 20 anos',
+        'Integrar os destaques da base gradualmente ao elenco principal',
+        'Investir em estrutura de formação e programas especiais quando o caixa permitir',
+      ],
+      leadership: 'Didático, firme na proteção dos jovens e articulado com a comissão técnica.',
+      triggers: [
+        'Subaproveitamento de talentos prontos na base',
+        'Venda precipitada de promessas sem maturação adequada',
+        'Falta de espaço no elenco profissional para a transição juvenil',
+      ],
+      opinion: () =>
+        `Acompanha ${snapshot.squadSummary.youthCount} jovens em formação na base e busca transição coordenada com a comissão técnica.`,
+    },
     'Diretor de Marketing': {
       personalityLabel: 'Comunicativo & Institucional',
       personalityDescription:
@@ -1246,6 +1267,28 @@ export function getStaffContextualQuickTopics(
         },
       ];
 
+    case 'Diretor de Base':
+      return [
+        {
+          id: 'youth_readiness',
+          label: 'Jovens prontos para subir',
+          prompt:
+            'Quais atletas das categorias de base estão mais próximos de integrar o elenco principal nesta temporada?',
+        },
+        {
+          id: 'youth_pipeline',
+          label: 'Saúde da formação',
+          prompt:
+            'Como você avalia a qualidade atual da nossa base e quais posições precisamos reforçar na captação juvenil?',
+        },
+        {
+          id: 'youth_transition',
+          label: 'Transição ao profissional',
+          prompt:
+            'Que cuidados devemos ter para integrar jovens sem queimar etapas nem sobrecarregar o elenco?',
+        },
+      ];
+
     case 'Diretor de Marketing':
     default:
       return [
@@ -1648,6 +1691,15 @@ function buildRoleSpecificContextLines(
         `Aprovação da torcida: ${snap.club.fanApproval}% | CT nível ${snap.club.facilitiesLevel}`,
       ];
 
+    case 'Diretor de Base':
+      return [
+        ...common,
+        `Jovens na academia: ${snap.squadSummary.youthCount} | Profissionais no elenco: ${snap.squadSummary.seniorCount} (média ${snap.squadSummary.averageAge} anos)`,
+        `Setores carentes no time principal: ${snap.squadSummary.thinPositions.join(', ') || 'Nenhum'}`,
+        `Lesões registradas na base: ${snap.squadSummary.injuredYouthPlayers.join('; ') || 'Nenhuma'}`,
+        `Estrutura de base/CT nível ${snap.club.facilitiesLevel} | Saldo do clube: ${formatMoney(snap.club.balance, false)}`,
+      ];
+
     case 'Diretor de Marketing':
     default:
       return [
@@ -1681,9 +1733,12 @@ export function buildStaffDialoguePromptPayload(
     .filter((r) => r.staffId === staffId)
     .slice(-5);
 
+  const ceoName = state.owner.name || 'CEO';
+  const ceoTitle = state.owner.roleTitle || 'CEO & Proprietário';
+
   const systemInstruction = [
-    `Você interpreta ${identity.name}, ${identity.roleLabel} do ${snap.club.name} no simulador de gestão de futebol Diretoria.`,
-    `Fale SEMPRE em português do Brasil, em 1ª pessoa, com postura profissional coerente com seu cargo e especialidade.`,
+    `Você interpreta ${identity.name}, ${identity.roleLabel} do ${snap.club.name} no simulador de gestão de futebol Diretoria, em conversa com ${ceoName} (${ceoTitle} do clube).`,
+    `Fale SEMPRE em português do Brasil, em 1ª pessoa, com postura profissional coerente com seu cargo, departamento e especialidade.`,
     `IDENTIDADE PROFISSIONAL:`,
     `- Perfil: ${identity.personalityLabel} — ${identity.personalityDescription}`,
     `- Especialidade: ${identity.formationAndSpecialty}`,
@@ -1691,13 +1746,13 @@ export function buildStaffDialoguePromptPayload(
     `- Experiência: ${identity.professionalExperience}`,
     `- Preferências metodológicas: ${identity.methodologicalPreferences.join('; ')}`,
     `- Liderança: ${identity.leadershipProfile}`,
-    `- Relação com o gestor: ${identity.relationWithManager}`,
+    `- Relação com o CEO: ${identity.relationWithManager}`,
     `- Comunicação: ${identity.communicationStyle}`,
     `REGRAS INEGOCIÁVEIS:`,
-    `1. Responda estritamente pela ótica da sua especialidade (${identity.roleLabel}). Não invada papéis que não são seus.`,
-    `2. NÃO concorde automaticamente com o gestor. Se os dados reais apontarem problema (fadiga, improvisação, tática desalinhada, risco financeiro, carência de posição), discorde com educação, argumentos objetivos e stance="ressalva" ou "divergente".`,
+    `1. Responda estritamente pela ótica da sua especialidade (${identity.roleLabel}) e respeite a hierarquia e políticas de autoridade informadas no bloco [GOVERNANÇA DO CLUBE]. Não invada competências fora da sua alçada.`,
+    `2. NÃO concorde automaticamente com o CEO. Se os dados reais apontarem problema (fadiga, improvisação, tática desalinhada, risco financeiro, carência de posição), discorde com educação, argumentos objetivos e stance="ressalva" ou "divergente".`,
     `3. NUNCA invente estatísticas, resultados, lesões, placares, valores ou nomes de jogadores ausentes no contexto. Respeite os dados ausentes informados.`,
-    `4. Você NÃO pode alterar escalação, tática, treinos, preparo físico, atributos, contratos, finanças ou placares. Apenas analise, opine e sugira recomendações consultivas.`,
+    `4. Você NÃO pode alterar escalação, tática, treinos, preparo físico, atributos, contratos, finanças ou placares diretamente pela conversa. Apenas analise, opine e sugira recomendações consultivas.`,
     `5. Se fizer uma recomendação prática concreta, preencha recommendationTitle e recommendationDetail.`,
     `6. Retorne APENAS JSON válido seguindo exatamente o schema staff_dialogue.`,
   ].join('\n');
@@ -1712,11 +1767,12 @@ export function buildStaffDialoguePromptPayload(
 
   const transcriptLines = conv.recentTranscript
     .slice(-6)
-    .map((m) => `${m.sender === 'manager' ? 'Gestor' : identity.name}: ${trimText(m.text, 170)}`);
+    .map((m) => `${m.sender === 'manager' ? `CEO ${ceoName}` : identity.name}: ${trimText(m.text, 170)}`);
 
   const roleContextLines = buildRoleSpecificContextLines(state, member, snap);
 
   const promptParts = [
+    formatGovernanceContextForPrompt(state, staffId),
     `=== CONTEXTO FACTUAL DO CLUBE (${identity.roleLabel.toUpperCase()}) ===`,
     ...roleContextLines,
     snap.dataGroundedAlerts.length > 0
@@ -1733,12 +1789,12 @@ export function buildStaffDialoguePromptPayload(
       ? `Memórias recentes:\n- ${memoryLines.join('\n- ')}`
       : 'Memórias recentes: Nenhuma conversa relevante registrada ainda.',
     recLines.length > 0
-      ? `Recomendações anteriores e decisões do gestor:\n- ${recLines.join('\n- ')}`
+      ? `Recomendações anteriores e decisões do CEO:\n- ${recLines.join('\n- ')}`
       : 'Recomendações anteriores: Nenhuma.',
     transcriptLines.length > 0
       ? `Trecho recente do diálogo:\n${transcriptLines.join('\n')}`
       : '',
-    `=== MENSAGEM DO GESTOR ===`,
+    `=== MENSAGEM DO CEO (${ceoName}) ===`,
     trimText(userMessage, 600),
     `Responda de forma objetiva, natural (2 a 4 parágrafos curtos), fundamentada nos dados acima.`,
   ].filter(Boolean);
@@ -2222,10 +2278,11 @@ export function buildTechnicalMeetingPromptPayload(
   const agendaLine = trimText(params.customAgenda, 280);
 
   const promptParts = [
-    `=== PAUTA DA REUNIÃO TÉCNICA ===`,
+    formatGovernanceContextForPrompt(state),
+    `=== PAUTA DA REUNIÃO TÉCNICA (CONVOCADA PELO CEO ${state.owner.name || 'CEO'}) ===`,
     `Tema: ${topic.label}`,
     `Diretriz: ${topic.agendaGuidance}`,
-    agendaLine ? `Pergunta/Foco adicional do gestor: ${agendaLine}` : '',
+    agendaLine ? `Pergunta/Foco adicional do CEO: ${agendaLine}` : '',
     `=== PARTICIPANTES CONVOCADOS (${participants.length}) ===`,
     ...participantBlocks,
     `=== DADOS REAIS DO CLUBE (T${snap.generatedAtSeason} R${snap.generatedAtRound}) ===`,

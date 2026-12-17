@@ -111,9 +111,9 @@ export const ClubHubView: React.FC<ClubHubViewProps> = ({
   const ownerName = state.owner.name;
   const coachName = state.owner.coach.name;
   const delegateCoach = state.owner.delegateLineupToCoach;
-  const presidentDisplay = /^presidente$/i.test(ownerName.trim())
-    ? 'Presidente'
-    : `Pres. ${ownerName}`;
+  const presidentDisplay = /^(presidente|ceo)$/i.test(ownerName.trim())
+    ? 'CEO'
+    : `CEO ${ownerName}`;
 
   const fanApproval =
     state.town.npcs.find((n) => n.id === 'npc_fans')?.approval ?? 70;
@@ -197,15 +197,15 @@ export const ClubHubView: React.FC<ClubHubViewProps> = ({
       ],
     },
     {
-      title: 'Presidência & Clube',
+      title: 'Governança & Clube',
       items: [
         {
           key: 'president_office',
           id: 'conversations',
-          title: 'Reunião com o Presidente',
+          title: 'Conselho Consultivo',
           meta: state.clubPresident
-            ? `${state.clubPresident.identity.name} · ${state.clubPresident.personality.archetypeLabel}`
-            : 'Sala da Presidência',
+            ? `${state.clubPresident.identity.name} · ${state.clubPresident.identity.institutionalRole || 'Conselheiro Institucional'}`
+            : 'Conselho Consultivo',
           icon: Landmark,
           onClick: onOpenPresidentOffice,
         },
