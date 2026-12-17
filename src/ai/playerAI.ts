@@ -28,6 +28,7 @@ import { formatMoney } from '../utils/format';
 import { evaluateAIActionProposals } from './aiActionGateway';
 import { buildPlayerPersonalityProfile } from './characterPersonality';
 import { requestStructuredAI } from './aiClient';
+import { captureAIRequestGuard, type AIRequestStateGuard } from './aiStateGuard';
 import { estimateTokenCount } from './aiUsageManager';
 import type {
   AIActionGatewayResult,
@@ -1315,10 +1316,21 @@ export function computePlayerDialogueCacheKey(
   return `${playerId}_${hashString(`${stateSig}|${normalizedMsg}`).toString(36)}`;
 }
 
+export interface PlayerDialogueTurnPayload {
+  playerId: string;
+  userMessage: string;
+  response: PlayerDialogueStructuredOutput;
+  modelUsed: GeminiModelId;
+  usage: AIUsageMetrics;
+  fromCache: boolean;
+}
+
 export type PlayerDialogueSendResult =
   | {
       ok: true;
       nextState: GameState;
+      guard: AIRequestStateGuard;
+      turnPayload: PlayerDialogueTurnPayload;
       modelUsed: GeminiModelId;
       usage: AIUsageMetrics;
       fromCache: boolean;
@@ -1346,6 +1358,7 @@ export async function sendPlayerDialogueMessage(
     nowMs?: number;
     bypassCache?: boolean;
     bypassCooldown?: boolean;
+    careerSessionId?: number;
   },
 ): Promise<PlayerDialogueSendResult> {
   const requester = options?.requester ?? requestStructuredAI;
@@ -1378,6 +1391,12 @@ export async function sendPlayerDialogueMessage(
     };
   }
 
+  // Capture request context guard BEFORE any cache hit or async call
+  const guard = captureAIRequestGuard(state, 'player', {
+    careerSessionId: options?.careerSessionId,
+    playerId,
+  });
+
   // 1. Check response cache first (zero API calls on identical repeat in same context)
   const cacheKey = computePlayerDialogueCacheKey(state, playerId, trimmed);
   if (!options?.bypassCache) {
@@ -1391,17 +1410,20 @@ export async function sendPlayerDialogueMessage(
         attempts: 0,
         model: cached.model,
       };
-      const applied = applyPlayerDialogueTurn(state, {
+      const turnPayload: PlayerDialogueTurnPayload = {
         playerId,
         userMessage: trimmed,
         response: cached.data,
         modelUsed: cached.model,
         usage: zeroUsage,
         fromCache: true,
-      });
+      };
+      const applied = applyPlayerDialogueTurn(state, turnPayload);
       return {
         ok: true,
         nextState: applied.nextState,
+        guard,
+        turnPayload,
         modelUsed: cached.model,
         usage: zeroUsage,
         fromCache: true,
@@ -1477,18 +1499,21 @@ export async function sendPlayerDialogueMessage(
       model: result.model,
     });
 
-    const applied = applyPlayerDialogueTurn(state, {
+    const turnPayload: PlayerDialogueTurnPayload = {
       playerId,
       userMessage: trimmed,
       response: result.data,
       modelUsed: result.model,
       usage: result.usage,
       fromCache: false,
-    });
+    };
+    const applied = applyPlayerDialogueTurn(state, turnPayload);
 
     return {
       ok: true,
       nextState: applied.nextState,
+      guard,
+      turnPayload,
       modelUsed: result.model,
       usage: result.usage,
       fromCache: false,

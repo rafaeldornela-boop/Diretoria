@@ -35,6 +35,7 @@ import { isSeniorSquadPlayer } from '../engine/worldPopulationEngine';
 import { formatMoney } from '../utils/format';
 import { evaluateAIActionProposals } from './aiActionGateway';
 import { requestStructuredAI } from './aiClient';
+import { captureAIRequestGuard, type AIRequestStateGuard } from './aiStateGuard';
 import { DEFAULT_AI_USAGE_LIMITS } from './aiUsageManager';
 import type {
   AIActionProposal,
@@ -1093,6 +1094,7 @@ export interface PressAIRequestOptions {
   bypassCooldown?: boolean;
   bypassCache?: boolean;
   nowMs?: number;
+  careerSessionId?: number;
 }
 
 function formatJournalistMemorySnippet(mem?: JournalistMemoryState): string {
@@ -1127,9 +1129,25 @@ export interface GeneratePressArticleParams {
   customAngle?: string;
 }
 
+export interface PressArticleApplyPayload {
+  outlet: NewsOutlet;
+  journalistId: string;
+  editorialKind: 'noticia' | 'analise' | 'opiniao' | 'especulacao';
+  targetEvent: {
+    id: string;
+    title: string;
+    category: NewsCategory;
+    relatedPlayerId?: string;
+  };
+  data: PressArticleAIResponse;
+  nowMs: number;
+}
+
 export interface GeneratePressArticleResult {
   ok: boolean;
   state: GameState;
+  guard?: AIRequestStateGuard;
+  articlePayload?: PressArticleApplyPayload;
   article?: NewsArticle;
   appliedEffects: string[];
   blockedAuthorityNote?: string;
@@ -1394,28 +1412,22 @@ function applyBoundedPressRepercussions(
   };
 }
 
-export async function generatePressArticle(
+/**
+ * Pure synchronous applier for a validated press article onto any current GameState.
+ * Re-validates the per-round quota on the latest state and preserves all concurrent club mutations.
+ */
+export function applyGeneratedPressArticle(
   state: GameState,
-  params: GeneratePressArticleParams,
-  options: PressAIRequestOptions = {},
-): Promise<GeneratePressArticleResult> {
+  payload: PressArticleApplyPayload,
+): {
+  ok: boolean;
+  state: GameState;
+  article?: NewsArticle;
+  appliedEffects: string[];
+  blockedAuthorityNote?: string;
+  error?: AIProviderError;
+} {
   const migrated = migratePressAIState(state);
-  const now = options.nowMs ?? Date.now();
-  const requester = options.requester ?? requestStructuredAI;
-
-  const built = buildPressArticlePromptPayload(migrated, params);
-  if ('error' in built) {
-    return {
-      ok: false,
-      state: migrated,
-      appliedEffects: [],
-      error: built.error,
-    };
-  }
-
-  const { payload, outletProfile, journalistProfile, targetEvent } = built;
-
-  // Per-round consumption cap
   const usedThisRound = getArticlesGeneratedThisRoundCount(migrated);
   if (usedThisRound >= MAX_AI_ARTICLES_PER_ROUND) {
     return {
@@ -1432,67 +1444,12 @@ export async function generatePressArticle(
     };
   }
 
-  // Cooldown check
-  const cooldownKey = `article:${migrated.userClubId}:${journalistProfile.id}`;
-  const lastAt = lastPressCallAt.get(cooldownKey) ?? 0;
-  if (!options.bypassCooldown && lastAt > 0 && now - lastAt < PRESS_ARTICLE_COOLDOWN_MS) {
-    return {
-      ok: false,
-      state: migrated,
-      appliedEffects: [],
-      error: {
-        code: 'RATE_LIMITED',
-        message: 'Aguarde um instante antes de solicitar outra matéria ao mesmo jornalista.',
-        statusCode: 429,
-        retryable: true,
-        attempts: 0,
-      },
-    };
-  }
-
-  // Short cache check
-  const cacheKey = `${migrated.season}:${migrated.currentRound}:${migrated.userClubId}:${outletProfile.outlet}:${journalistProfile.id}:${params.editorialKind}:${targetEvent.id}:${(params.customAngle || '').trim().toLowerCase()}`;
-  const cached = !options.bypassCache ? pressArticleCache.get(cacheKey) : undefined;
-
-  let data: PressArticleAIResponse;
-  let fromCache = false;
-  let modelUsed: string | undefined;
-  let estimatedTokens: number | undefined;
-
-  if (cached && cached.expiresAt > now) {
-    data = cached.data;
-    fromCache = true;
-    modelUsed = cached.modelUsed;
-    estimatedTokens = 0;
-  } else {
-    lastPressCallAt.set(cooldownKey, now);
-    const res = await requester<PressArticleAIResponse>(payload);
-    if (!res.ok) {
-      return {
-        ok: false,
-        state: migrated,
-        appliedEffects: [],
-        error: res.error,
-      };
-    }
-    data = res.data;
-    modelUsed = res.model;
-    estimatedTokens = res.usage.totalTokens;
-
-    if (pressArticleCache.size >= MAX_PRESS_CACHE_ENTRIES) {
-      const oldestKey = pressArticleCache.keys().next().value;
-      if (oldestKey) pressArticleCache.delete(oldestKey);
-    }
-    pressArticleCache.set(cacheKey, {
-      expiresAt: now + PRESS_CACHE_TTL_MS,
-      data,
-      modelUsed,
-      estimatedTokens,
-    });
-  }
+  const outletProfile = PRESS_OUTLETS[payload.outlet];
+  const journalistProfile = getPressJournalistProfile(payload.journalistId);
+  const { data, targetEvent, nowMs: now } = payload;
 
   // Enforce requested editorialKind so speculation/opinion cannot pose as factual news
-  const safeEditorialKind: NewsEditorialKind = params.editorialKind;
+  const safeEditorialKind: NewsEditorialKind = payload.editorialKind;
 
   const articleId = `news_ai_${journalistProfile.id}_s${migrated.season}_r${migrated.currentRound}_${now}`;
   const bodySummary = data.subheadline?.trim()
@@ -1617,6 +1574,141 @@ export async function generatePressArticle(
     article: newArticle,
     appliedEffects,
     blockedAuthorityNote: repercussionResult.blockedAuthorityNote,
+  };
+}
+
+export async function generatePressArticle(
+  state: GameState,
+  params: GeneratePressArticleParams,
+  options: PressAIRequestOptions = {},
+): Promise<GeneratePressArticleResult> {
+  const migrated = migratePressAIState(state);
+  const now = options.nowMs ?? Date.now();
+  const requester = options.requester ?? requestStructuredAI;
+
+  const built = buildPressArticlePromptPayload(migrated, params);
+  if ('error' in built) {
+    return {
+      ok: false,
+      state: migrated,
+      appliedEffects: [],
+      error: built.error,
+    };
+  }
+
+  const { payload, outletProfile, journalistProfile, targetEvent } = built;
+
+  // Per-round consumption cap
+  const usedThisRound = getArticlesGeneratedThisRoundCount(migrated);
+  if (usedThisRound >= MAX_AI_ARTICLES_PER_ROUND) {
+    return {
+      ok: false,
+      state: migrated,
+      appliedEffects: [],
+      error: {
+        code: 'RATE_LIMITED',
+        message: `Limite de ${MAX_AI_ARTICLES_PER_ROUND} matérias sob demanda nesta semana atingido. Avance a semana para novas pautas.`,
+        statusCode: 429,
+        retryable: false,
+        attempts: 0,
+      },
+    };
+  }
+
+  // Cooldown check
+  const cooldownKey = `article:${migrated.userClubId}:${journalistProfile.id}`;
+  const lastAt = lastPressCallAt.get(cooldownKey) ?? 0;
+  if (!options.bypassCooldown && lastAt > 0 && now - lastAt < PRESS_ARTICLE_COOLDOWN_MS) {
+    return {
+      ok: false,
+      state: migrated,
+      appliedEffects: [],
+      error: {
+        code: 'RATE_LIMITED',
+        message: 'Aguarde um instante antes de solicitar outra matéria ao mesmo jornalista.',
+        statusCode: 429,
+        retryable: true,
+        attempts: 0,
+      },
+    };
+  }
+
+  const guard = captureAIRequestGuard(migrated, 'press_article', {
+    careerSessionId: options.careerSessionId,
+  });
+
+  // Short cache check
+  const cacheKey = `${migrated.season}:${migrated.currentRound}:${migrated.userClubId}:${outletProfile.outlet}:${journalistProfile.id}:${params.editorialKind}:${targetEvent.id}:${(params.customAngle || '').trim().toLowerCase()}`;
+  const cached = !options.bypassCache ? pressArticleCache.get(cacheKey) : undefined;
+
+  let data: PressArticleAIResponse;
+  let fromCache = false;
+  let modelUsed: string | undefined;
+  let estimatedTokens: number | undefined;
+
+  if (cached && cached.expiresAt > now) {
+    data = cached.data;
+    fromCache = true;
+    modelUsed = cached.modelUsed;
+    estimatedTokens = 0;
+  } else {
+    lastPressCallAt.set(cooldownKey, now);
+    const res = await requester<PressArticleAIResponse>(payload);
+    if (!res.ok) {
+      return {
+        ok: false,
+        state: migrated,
+        appliedEffects: [],
+        error: res.error,
+      };
+    }
+    data = res.data;
+    modelUsed = res.model;
+    estimatedTokens = res.usage.totalTokens;
+
+    if (pressArticleCache.size >= MAX_PRESS_CACHE_ENTRIES) {
+      const oldestKey = pressArticleCache.keys().next().value;
+      if (oldestKey) pressArticleCache.delete(oldestKey);
+    }
+    pressArticleCache.set(cacheKey, {
+      expiresAt: now + PRESS_CACHE_TTL_MS,
+      data,
+      modelUsed,
+      estimatedTokens,
+    });
+  }
+
+  const articlePayload: PressArticleApplyPayload = {
+    outlet: outletProfile.outlet,
+    journalistId: journalistProfile.id,
+    editorialKind: params.editorialKind,
+    targetEvent: {
+      id: targetEvent.id,
+      title: targetEvent.title,
+      category: targetEvent.category,
+      relatedPlayerId: targetEvent.relatedPlayerId,
+    },
+    data,
+    nowMs: now,
+  };
+  const applied = applyGeneratedPressArticle(migrated, articlePayload);
+  if (!applied.ok) {
+    return {
+      ok: false,
+      state: migrated,
+      appliedEffects: [],
+      error: applied.error,
+    };
+  }
+
+  return {
+    ok: true,
+    state: applied.state,
+    guard,
+    articlePayload,
+    article: applied.article,
+    appliedEffects: applied.appliedEffects,
+    blockedAuthorityNote: applied.blockedAuthorityNote,
     fromCache,
     modelUsed,
     estimatedTokens,
@@ -1632,9 +1724,20 @@ export interface StartPressInterviewParams {
   focusTopic?: string;
 }
 
+export interface PressInterviewStartApplyPayload {
+  kind: PressInterviewKind;
+  participantIds: string[];
+  data: PressInterviewStartAIResponse;
+  modelUsed: string;
+  estimatedTokens: number;
+  nowMs: number;
+}
+
 export interface StartPressInterviewResult {
   ok: boolean;
   state: GameState;
+  guard?: AIRequestStateGuard;
+  interviewStartPayload?: PressInterviewStartApplyPayload;
   session?: PressInterviewSession;
   modelUsed?: string;
   estimatedTokens?: number;
@@ -1764,6 +1867,60 @@ export function buildStartInterviewPromptPayload(
   return { payload, participants, context };
 }
 
+/**
+ * Pure synchronous applier for a newly started press interview session onto any current GameState.
+ */
+export function applyStartedPressInterview(
+  state: GameState,
+  payload: PressInterviewStartApplyPayload,
+): {
+  state: GameState;
+  session: PressInterviewSession;
+} {
+  const migrated = migratePressAIState(state);
+  const participants = selectInterviewJournalists(payload.kind, payload.participantIds);
+  const participantMap = new Map(participants.map((p) => [p.id, p]));
+  const now = payload.nowMs;
+
+  const questions: PressInterviewQuestion[] = payload.data.questions.slice(0, 3).map((q, idx) => {
+    const matched =
+      participantMap.get(q.journalistId) || participants[idx % participants.length];
+    return {
+      id: `pq_${now}_${idx + 1}`,
+      journalistId: matched.id,
+      journalistName: matched.name,
+      outlet: matched.outlet,
+      topic: q.topic.trim(),
+      question: q.question.trim(),
+      referencesPastStatement: q.referencesPastStatement?.trim() || undefined,
+      suggestedAngles: q.suggestedAngles.map((s) => s.trim()).filter(Boolean).slice(0, 3),
+    };
+  });
+
+  const session: PressInterviewSession = {
+    id: `interview_${payload.kind}_s${migrated.season}_r${migrated.currentRound}_${now}`,
+    season: migrated.season,
+    round: migrated.currentRound,
+    kind: payload.kind,
+    title: payload.data.sessionTitle.trim(),
+    contextSummary: payload.data.contextSummary.trim(),
+    status: 'aberta',
+    questions,
+    modelUsed: payload.modelUsed,
+    estimatedTokens: payload.estimatedTokens,
+  };
+
+  const nextState: GameState = {
+    ...migrated,
+    pressAI: {
+      ...migrated.pressAI!,
+      activeInterview: session,
+    },
+  };
+
+  return { state: nextState, session };
+}
+
 export async function startPressInterview(
   state: GameState,
   params: StartPressInterviewParams,
@@ -1789,6 +1946,10 @@ export async function startPressInterview(
     };
   }
 
+  const guard = captureAIRequestGuard(migrated, 'press_interview_start', {
+    careerSessionId: options.careerSessionId,
+  });
+
   const { payload, participants } = buildStartInterviewPromptPayload(migrated, params);
   lastPressCallAt.set(cooldownKey, now);
 
@@ -1801,47 +1962,22 @@ export async function startPressInterview(
     };
   }
 
-  const participantMap = new Map(participants.map((p) => [p.id, p]));
-  const questions: PressInterviewQuestion[] = res.data.questions.slice(0, 3).map((q, idx) => {
-    const matched =
-      participantMap.get(q.journalistId) || participants[idx % participants.length];
-    return {
-      id: `pq_${now}_${idx + 1}`,
-      journalistId: matched.id,
-      journalistName: matched.name,
-      outlet: matched.outlet,
-      topic: q.topic.trim(),
-      question: q.question.trim(),
-      referencesPastStatement: q.referencesPastStatement?.trim() || undefined,
-      suggestedAngles: q.suggestedAngles.map((s) => s.trim()).filter(Boolean).slice(0, 3),
-    };
-  });
-
-  const session: PressInterviewSession = {
-    id: `interview_${params.kind}_s${migrated.season}_r${migrated.currentRound}_${now}`,
-    season: migrated.season,
-    round: migrated.currentRound,
+  const interviewStartPayload: PressInterviewStartApplyPayload = {
     kind: params.kind,
-    title: res.data.sessionTitle.trim(),
-    contextSummary: res.data.contextSummary.trim(),
-    status: 'aberta',
-    questions,
+    participantIds: participants.map((p) => p.id),
+    data: res.data,
     modelUsed: res.model,
     estimatedTokens: res.usage.totalTokens,
+    nowMs: now,
   };
-
-  const nextState: GameState = {
-    ...migrated,
-    pressAI: {
-      ...migrated.pressAI!,
-      activeInterview: session,
-    },
-  };
+  const applied = applyStartedPressInterview(migrated, interviewStartPayload);
 
   return {
     ok: true,
-    state: nextState,
-    session,
+    state: applied.state,
+    guard,
+    interviewStartPayload,
+    session: applied.session,
     modelUsed: res.model,
     estimatedTokens: res.usage.totalTokens,
   };
@@ -1876,9 +2012,20 @@ export function dismissActivePressInterview(state: GameState): GameState {
   return nextState;
 }
 
+export interface PressInterviewPublishApplyPayload {
+  interviewSessionId: string;
+  answersByQuestionId: Record<string, string>;
+  data: PressInterviewPublishAIResponse;
+  modelUsed: string;
+  estimatedTokens: number;
+  nowMs: number;
+}
+
 export interface SubmitPressInterviewResult {
   ok: boolean;
   state: GameState;
+  guard?: AIRequestStateGuard;
+  interviewPublishPayload?: PressInterviewPublishApplyPayload;
   session?: PressInterviewSession;
   publishedArticle?: NewsArticle;
   appliedEffects: string[];
@@ -1958,65 +2105,47 @@ export function buildPublishInterviewPromptPayload(
   return { payload, answeredQuestions, participants };
 }
 
-export async function submitPressInterviewAnswers(
+/**
+ * Pure synchronous applier for a validated press interview publication onto any current GameState.
+ * Applies all bounded repercussions, statements, character reactions, and archival strictly
+ * onto the latest state while preserving unrelated club changes.
+ */
+export function applyPublishedPressInterview(
   state: GameState,
-  answersByQuestionId: Record<string, string>,
-  options: PressAIRequestOptions = {},
-): Promise<SubmitPressInterviewResult> {
+  payload: PressInterviewPublishApplyPayload,
+): {
+  ok: boolean;
+  state: GameState;
+  session?: PressInterviewSession;
+  publishedArticle?: NewsArticle;
+  appliedEffects: string[];
+  blockedAuthorityNote?: string;
+  error?: AIProviderError;
+} {
   const migrated = migratePressAIState(state);
   const active = migrated.pressAI?.activeInterview;
-  if (!active || active.status !== 'aberta') {
+  if (!active || active.status !== 'aberta' || active.id !== payload.interviewSessionId) {
     return {
       ok: false,
       state: migrated,
       appliedEffects: [],
       error: {
         code: 'INVALID_REQUEST',
-        message: 'Não há entrevista ou coletiva aberta para enviar respostas.',
-        statusCode: 400,
+        message: 'Esta entrevista já foi encerrada ou substituída antes da publicação.',
+        statusCode: 409,
         retryable: false,
         attempts: 0,
       },
     };
   }
 
-  const missingAnswer = active.questions.some(
-    (q) => !(answersByQuestionId[q.id] || '').trim(),
-  );
-  if (missingAnswer) {
-    return {
-      ok: false,
-      state: migrated,
-      appliedEffects: [],
-      error: {
-        code: 'INVALID_REQUEST',
-        message: 'Responda todas as perguntas dos jornalistas antes de encerrar a entrevista.',
-        statusCode: 400,
-        retryable: false,
-        attempts: 0,
-      },
-    };
-  }
-
-  const now = options.nowMs ?? Date.now();
-  const requester = options.requester ?? requestStructuredAI;
-  const { payload, answeredQuestions, participants } = buildPublishInterviewPromptPayload(
-    migrated,
-    active,
-    answersByQuestionId,
-  );
-
-  const res = await requester<PressInterviewPublishAIResponse>(payload);
-  if (!res.ok) {
-    return {
-      ok: false,
-      state: migrated,
-      appliedEffects: [],
-      error: res.error,
-    };
-  }
-
-  const data = res.data;
+  const { data, answersByQuestionId, modelUsed, estimatedTokens, nowMs: now } = payload;
+  const answeredQuestions = active.questions.map((q) => ({
+    ...q,
+    answer: (answersByQuestionId[q.id] || '').trim(),
+  }));
+  const uniqueJournalistIds = Array.from(new Set(answeredQuestions.map((q) => q.journalistId)));
+  const participants = uniqueJournalistIds.map((id) => getPressJournalistProfile(id));
   const leadJournalist = participants[0];
   const club = migrated.clubs[migrated.userClubId];
   const editorialKind: NewsEditorialKind =
@@ -2227,8 +2356,8 @@ export async function submitPressInterviewAnswers(
     repercussionSummary: data.repercussionSummary.trim(),
     appliedEffects,
     blockedAuthorityNote: repercussion.blockedAuthorityNote,
-    modelUsed: res.model || active.modelUsed,
-    estimatedTokens: (active.estimatedTokens || 0) + res.usage.totalTokens,
+    modelUsed: modelUsed || active.modelUsed,
+    estimatedTokens: (active.estimatedTokens || 0) + estimatedTokens,
   };
 
   nextState = {
@@ -2250,6 +2379,99 @@ export async function submitPressInterviewAnswers(
     publishedArticle,
     appliedEffects,
     blockedAuthorityNote: repercussion.blockedAuthorityNote,
+  };
+}
+
+export async function submitPressInterviewAnswers(
+  state: GameState,
+  answersByQuestionId: Record<string, string>,
+  options: PressAIRequestOptions = {},
+): Promise<SubmitPressInterviewResult> {
+  const migrated = migratePressAIState(state);
+  const active = migrated.pressAI?.activeInterview;
+  if (!active || active.status !== 'aberta') {
+    return {
+      ok: false,
+      state: migrated,
+      appliedEffects: [],
+      error: {
+        code: 'INVALID_REQUEST',
+        message: 'Não há entrevista ou coletiva aberta para enviar respostas.',
+        statusCode: 400,
+        retryable: false,
+        attempts: 0,
+      },
+    };
+  }
+
+  const missingAnswer = active.questions.some(
+    (q) => !(answersByQuestionId[q.id] || '').trim(),
+  );
+  if (missingAnswer) {
+    return {
+      ok: false,
+      state: migrated,
+      appliedEffects: [],
+      error: {
+        code: 'INVALID_REQUEST',
+        message: 'Responda todas as perguntas dos jornalistas antes de encerrar a entrevista.',
+        statusCode: 400,
+        retryable: false,
+        attempts: 0,
+      },
+    };
+  }
+
+  const guard = captureAIRequestGuard(migrated, 'press_interview_publish', {
+    careerSessionId: options.careerSessionId,
+    interviewSessionId: active.id,
+  });
+
+  const now = options.nowMs ?? Date.now();
+  const requester = options.requester ?? requestStructuredAI;
+  const { payload } = buildPublishInterviewPromptPayload(
+    migrated,
+    active,
+    answersByQuestionId,
+  );
+
+  const res = await requester<PressInterviewPublishAIResponse>(payload);
+  if (!res.ok) {
+    return {
+      ok: false,
+      state: migrated,
+      appliedEffects: [],
+      error: res.error,
+    };
+  }
+
+  const interviewPublishPayload: PressInterviewPublishApplyPayload = {
+    interviewSessionId: active.id,
+    answersByQuestionId: { ...answersByQuestionId },
+    data: res.data,
+    modelUsed: res.model,
+    estimatedTokens: res.usage.totalTokens,
+    nowMs: now,
+  };
+  const applied = applyPublishedPressInterview(migrated, interviewPublishPayload);
+  if (!applied.ok) {
+    return {
+      ok: false,
+      state: migrated,
+      appliedEffects: [],
+      error: applied.error,
+    };
+  }
+
+  return {
+    ok: true,
+    state: applied.state,
+    guard,
+    interviewPublishPayload,
+    session: applied.session,
+    publishedArticle: applied.publishedArticle,
+    appliedEffects: applied.appliedEffects,
+    blockedAuthorityNote: applied.blockedAuthorityNote,
     modelUsed: res.model,
     estimatedTokens: res.usage.totalTokens,
   };

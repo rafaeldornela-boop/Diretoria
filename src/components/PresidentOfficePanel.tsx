@@ -20,11 +20,13 @@ import {
   sendPresidentDialogueMessage,
 } from '../ai/presidentAI';
 import { formatMoney } from '../utils/format';
+import type { DispatchAIOperationFn } from '../ai/aiStateTransaction';
 import { CharacterPortrait } from './CharacterPortrait';
 
 interface PresidentOfficePanelProps {
   state: GameState;
-  onUpdateClubPresident: (nextPresident: ClubPresidentState) => void;
+  onDispatchAIOperation: DispatchAIOperationFn;
+  getCareerSessionId?: () => number;
 }
 
 const TONE_LABELS: Record<PresidentDialogueTone, string> = {
@@ -70,7 +72,8 @@ const QUICK_TOPICS: Array<{ label: string; prompt: string }> = [
 
 export const PresidentOfficePanel: React.FC<PresidentOfficePanelProps> = ({
   state,
-  onUpdateClubPresident,
+  onDispatchAIOperation,
+  getCareerSessionId,
 }) => {
   const [dossierTab, setDossierTab] = useState<'profile' | 'memory'>('profile');
   const [draft, setDraft] = useState<string>('');
@@ -84,6 +87,17 @@ export const PresidentOfficePanel: React.FC<PresidentOfficePanelProps> = ({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const normalizedState = useMemo(() => migrateClubPresidentState(state), [state]);
+  const latestStateRef = useRef<GameState>(normalizedState);
+  latestStateRef.current = normalizedState;
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
   const president = normalizedState.clubPresident!;
   const club = normalizedState.clubs[normalizedState.userClubId];
   const clubCtx = useMemo(
@@ -102,22 +116,44 @@ export const PresidentOfficePanel: React.FC<PresidentOfficePanelProps> = ({
     setIsSending(true);
     setErrorState(null);
 
-    const result = await sendPresidentDialogueMessage(normalizedState, clean);
-    setIsSending(false);
+    const result = await sendPresidentDialogueMessage(
+      latestStateRef.current,
+      clean,
+      undefined,
+      { careerSessionId: getCareerSessionId?.() },
+    );
 
     if (!result.ok) {
+      if (isMountedRef.current) {
+        setIsSending(false);
+        setErrorState({
+          message: result.error.message,
+          retryable: result.error.retryable,
+          lastAttemptText: clean,
+        });
+      }
+      return;
+    }
+
+    const outcome = await onDispatchAIOperation({
+      type: 'president_dialogue_turn',
+      guard: result.guard,
+      payload: result.turnPayload,
+    });
+
+    if (!isMountedRef.current) return;
+    setIsSending(false);
+
+    if (!outcome.applied) {
       setErrorState({
-        message: result.error.message,
-        retryable: result.error.retryable,
+        message: outcome.errorMessage,
+        retryable: outcome.retryable,
         lastAttemptText: clean,
       });
       return;
     }
 
     setDraft('');
-    if (result.nextState.clubPresident) {
-      onUpdateClubPresident(result.nextState.clubPresident);
-    }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {

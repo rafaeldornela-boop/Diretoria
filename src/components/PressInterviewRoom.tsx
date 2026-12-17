@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -20,19 +20,20 @@ import type {
 } from '../types/game';
 import {
   ALL_PRESS_JOURNALISTS,
-  dismissActivePressInterview,
   getInterviewKindLabel,
   migratePressAIState,
   startPressInterview,
   submitPressInterviewAnswers,
 } from '../ai/pressAI';
+import type { DispatchAIOperationFn } from '../ai/aiStateTransaction';
 import { getJournalistDispositionLabel } from '../engine/pressRepercussionEngine';
 
 interface PressInterviewRoomProps {
   state: GameState;
   preselectedKind?: PressInterviewKind;
   preselectedJournalistId?: string;
-  onApplyPressAIState: (nextState: GameState) => void;
+  onDispatchAIOperation: DispatchAIOperationFn;
+  getCareerSessionId?: () => number;
   onJumpToFrontPage: () => void;
 }
 
@@ -72,10 +73,22 @@ export const PressInterviewRoom: React.FC<PressInterviewRoomProps> = ({
   state,
   preselectedKind,
   preselectedJournalistId,
-  onApplyPressAIState,
+  onDispatchAIOperation,
+  getCareerSessionId,
   onJumpToFrontPage,
 }) => {
   const migrated = migratePressAIState(state);
+  const latestStateRef = useRef<GameState>(migrated);
+  latestStateRef.current = migrated;
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
   const press = migrated.pressAI!;
   const activeSession = press.activeInterview;
   const completedInterviews = press.completedInterviews;
@@ -123,32 +136,53 @@ export const PressInterviewRoom: React.FC<PressInterviewRoomProps> = ({
     setJustPublished(null);
     setLoadingStart(true);
     try {
-      const res = await startPressInterview(migrated, {
-        kind: selectedKind,
-        journalistIds:
-          selectedKind === 'individual' ? [selectedJournalistId] : undefined,
-        focusTopic: focusTopic.trim() || undefined,
-      });
-      if (!res.ok) {
-        setErrorMsg(
-          res.error?.message ||
-            'Não foi possível abrir a entrevista agora. Verifique a conexão com o serviço de IA.',
-        );
+      const res = await startPressInterview(
+        latestStateRef.current,
+        {
+          kind: selectedKind,
+          journalistIds:
+            selectedKind === 'individual' ? [selectedJournalistId] : undefined,
+          focusTopic: focusTopic.trim() || undefined,
+        },
+        {
+          careerSessionId: getCareerSessionId?.(),
+        },
+      );
+      if (!res.ok || !res.guard || !res.interviewStartPayload) {
+        if (isMountedRef.current) {
+          setErrorMsg(
+            res.error?.message ||
+              'Não foi possível abrir a entrevista agora. Verifique a conexão com o serviço de IA.',
+          );
+        }
         return;
       }
-      onApplyPressAIState(res.state);
+      const outcome = await onDispatchAIOperation({
+        type: 'press_interview_started',
+        guard: res.guard,
+        payload: res.interviewStartPayload,
+      });
+      if (!isMountedRef.current) return;
+      if (!outcome.applied) {
+        setErrorMsg(outcome.errorMessage);
+        return;
+      }
       setFocusTopic('');
     } catch {
-      setErrorMsg('Erro de comunicação ao abrir a sala de imprensa. Tente novamente.');
+      if (isMountedRef.current) {
+        setErrorMsg('Erro de comunicação ao abrir a sala de imprensa. Tente novamente.');
+      }
     } finally {
-      setLoadingStart(false);
+      if (isMountedRef.current) {
+        setLoadingStart(false);
+      }
     }
   };
 
   const handleDismiss = () => {
     setErrorMsg(null);
     setAnswers({});
-    onApplyPressAIState(dismissActivePressInterview(migrated));
+    void onDispatchAIOperation({ type: 'press_interview_dismissed' });
   };
 
   const handleSubmitAnswers = async () => {
@@ -156,21 +190,42 @@ export const PressInterviewRoom: React.FC<PressInterviewRoomProps> = ({
     setErrorMsg(null);
     setLoadingPublish(true);
     try {
-      const res = await submitPressInterviewAnswers(migrated, answers);
-      if (!res.ok || !res.session) {
-        setErrorMsg(
-          res.error?.message ||
-            'Não foi possível publicar a cobertura agora. Suas respostas foram mantidas.',
-        );
+      const res = await submitPressInterviewAnswers(
+        latestStateRef.current,
+        answers,
+        {
+          careerSessionId: getCareerSessionId?.(),
+        },
+      );
+      if (!res.ok || !res.session || !res.guard || !res.interviewPublishPayload) {
+        if (isMountedRef.current) {
+          setErrorMsg(
+            res.error?.message ||
+              'Não foi possível publicar a cobertura agora. Suas respostas foram mantidas.',
+          );
+        }
         return;
       }
-      onApplyPressAIState(res.state);
+      const outcome = await onDispatchAIOperation({
+        type: 'press_interview_published',
+        guard: res.guard,
+        payload: res.interviewPublishPayload,
+      });
+      if (!isMountedRef.current) return;
+      if (!outcome.applied) {
+        setErrorMsg(outcome.errorMessage);
+        return;
+      }
       setAnswers({});
-      setJustPublished(res.session);
+      setJustPublished(outcome.publishedSession ?? res.session);
     } catch {
-      setErrorMsg('Erro de comunicação ao publicar a cobertura da entrevista.');
+      if (isMountedRef.current) {
+        setErrorMsg('Erro de comunicação ao publicar a cobertura da entrevista.');
+      }
     } finally {
-      setLoadingPublish(false);
+      if (isMountedRef.current) {
+        setLoadingPublish(false);
+      }
     }
   };
 

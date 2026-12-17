@@ -20,13 +20,15 @@ import {
   sendPlayerDialogueMessage,
 } from '../ai/playerAI';
 import { getPlayerBehavioralOverview } from '../engine/playerBehaviorEngine';
+import type { DispatchAIOperationFn } from '../ai/aiStateTransaction';
 import { CharacterPortrait } from './CharacterPortrait';
 
 interface PlayerConversationPanelProps {
   state: GameState;
   player: Player;
   club: Club | null;
-  onApplyNextState: (nextState: GameState) => void;
+  onDispatchAIOperation: DispatchAIOperationFn;
+  getCareerSessionId?: () => number;
   compactHeader?: boolean;
 }
 
@@ -55,7 +57,8 @@ export const PlayerConversationPanel: React.FC<PlayerConversationPanelProps> = (
   state,
   player,
   club,
-  onApplyNextState,
+  onDispatchAIOperation,
+  getCareerSessionId,
   compactHeader = false,
 }) => {
   const [draft, setDraft] = useState('');
@@ -70,6 +73,14 @@ export const PlayerConversationPanel: React.FC<PlayerConversationPanelProps> = (
   const feedRef = useRef<HTMLDivElement | null>(null);
   const latestStateRef = useRef<GameState>(state);
   latestStateRef.current = state;
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const conversation = useMemo(
     () => getOrCreatePlayerConversation(state, player.id),
@@ -113,20 +124,41 @@ export const PlayerConversationPanel: React.FC<PlayerConversationPanelProps> = (
     setIsSending(true);
     setErrorBanner(null);
 
-    const res = await sendPlayerDialogueMessage(latestStateRef.current, player.id, text);
-    setIsSending(false);
+    const res = await sendPlayerDialogueMessage(latestStateRef.current, player.id, text, {
+      careerSessionId: getCareerSessionId?.(),
+    });
 
     if (!res.ok) {
+      if (isMountedRef.current) {
+        setIsSending(false);
+        setErrorBanner({
+          message: res.error.message,
+          retryable: res.error.retryable,
+          lastAttemptText: text,
+        });
+      }
+      return;
+    }
+
+    const outcome = await onDispatchAIOperation({
+      type: 'player_dialogue_turn',
+      guard: res.guard,
+      payload: res.turnPayload,
+    });
+
+    if (!isMountedRef.current) return;
+    setIsSending(false);
+
+    if (!outcome.applied) {
       setErrorBanner({
-        message: res.error.message,
-        retryable: res.error.retryable,
+        message: outcome.errorMessage,
+        retryable: outcome.retryable,
         lastAttemptText: text,
       });
       return;
     }
 
     setDraft('');
-    onApplyNextState(res.nextState);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {

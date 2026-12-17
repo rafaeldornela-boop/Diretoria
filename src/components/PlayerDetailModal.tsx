@@ -27,6 +27,7 @@ import {
 import { CharacterPortrait, CountryFlag } from './CharacterPortrait';
 import { ClubCrest } from './ClubCrest';
 import { PlayerConversationPanel } from './PlayerConversationPanel';
+import type { DispatchAIOperationFn } from '../ai/aiStateTransaction';
 import { isUnattachedYouth, isYouthAcademyPlayer } from '../engine/worldPopulationEngine';
 import { ORIGIN_SOURCE_LABELS } from '../engine/regionalCaptureEngine';
 import {
@@ -92,7 +93,8 @@ interface PlayerDetailModalProps {
     targetPosition?: Position,
   ) => void;
   onManageYouthDevelopment?: (playerId: string) => void;
-  onApplyPlayerAIDialogueState?: (nextState: GameState) => void;
+  onDispatchAIOperation?: DispatchAIOperationFn;
+  getCareerSessionId?: () => number;
 }
 
 const ATTR_KEYS: AttributeKey[] = [
@@ -142,7 +144,8 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
   onOfferYouthContract,
   onAssignYouthTrainingPlan,
   onManageYouthDevelopment,
-  onApplyPlayerAIDialogueState,
+  onDispatchAIOperation,
+  getCareerSessionId,
 }) => {
   const [confirmRelease, setConfirmRelease] = useState(false);
   const [activeModalTab, setActiveModalTab] = useState<'dossier' | 'conversation'>('dossier');
@@ -155,7 +158,7 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
   const canConverseDirectly =
     isUserPlayer &&
     Boolean(state) &&
-    Boolean(onApplyPlayerAIDialogueState) &&
+    Boolean(onDispatchAIOperation) &&
     player.careerStatus !== 'retired';
   const savedDialogueCount = Math.max(
     0,
@@ -363,13 +366,14 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
         )}
 
         {/* Body */}
-        {activeModalTab === 'conversation' && canConverseDirectly && state && onApplyPlayerAIDialogueState ? (
+        {activeModalTab === 'conversation' && canConverseDirectly && state && onDispatchAIOperation ? (
           <div className="p-4 sm:p-5 overflow-y-auto flex-1 bg-[#F4F7F5]/60">
             <PlayerConversationPanel
               state={state}
               player={player}
               club={club}
-              onApplyNextState={onApplyPlayerAIDialogueState}
+              onDispatchAIOperation={onDispatchAIOperation}
+              getCareerSessionId={getCareerSessionId}
               compactHeader
             />
           </div>

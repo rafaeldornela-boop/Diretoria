@@ -16,6 +16,7 @@ import { isSeniorSquadPlayer } from '../engine/worldPopulationEngine';
 import { formatMoney } from '../utils/format';
 import { evaluateAIActionProposals } from './aiActionGateway';
 import { requestStructuredAI } from './aiClient';
+import { captureAIRequestGuard, type AIRequestStateGuard } from './aiStateGuard';
 import { estimateTokenCount } from './aiUsageManager';
 import type {
   AIActionGatewayResult,
@@ -1318,10 +1319,19 @@ export function applyPresidentDialogueTurn(
   };
 }
 
+export interface PresidentDialogueTurnPayload {
+  userMessage: string;
+  response: PresidentDialogueStructuredOutput;
+  modelUsed: GeminiModelId;
+  usage: AIUsageMetrics;
+}
+
 export type PresidentDialogueSendResult =
   | {
       ok: true;
       nextState: GameState;
+      guard: AIRequestStateGuard;
+      turnPayload: PresidentDialogueTurnPayload;
       modelUsed: GeminiModelId;
       usage: AIUsageMetrics;
       gatewayResult: AIActionGatewayResult;
@@ -1340,6 +1350,7 @@ export async function sendPresidentDialogueMessage(
   state: GameState,
   userMessage: string,
   requester: typeof requestStructuredAI = requestStructuredAI,
+  options?: { careerSessionId?: number },
 ): Promise<PresidentDialogueSendResult> {
   const trimmed = userMessage.trim();
   if (trimmed.length < 2) {
@@ -1355,7 +1366,11 @@ export async function sendPresidentDialogueMessage(
     };
   }
 
-  const { systemInstruction, prompt } = buildPresidentPromptPayload(state, trimmed);
+  const normalizedForGuard = migrateClubPresidentState(state);
+  const guard = captureAIRequestGuard(normalizedForGuard, 'president', {
+    careerSessionId: options?.careerSessionId,
+  });
+  const { systemInstruction, prompt } = buildPresidentPromptPayload(normalizedForGuard, trimmed);
 
   try {
     const result: AIProviderResult<PresidentDialogueStructuredOutput> = await requester<PresidentDialogueStructuredOutput>(
@@ -1372,16 +1387,19 @@ export async function sendPresidentDialogueMessage(
       return { ok: false, error: result.error };
     }
 
-    const applied = applyPresidentDialogueTurn(state, {
+    const turnPayload: PresidentDialogueTurnPayload = {
       userMessage: trimmed,
       response: result.data,
       modelUsed: result.model,
       usage: result.usage,
-    });
+    };
+    const applied = applyPresidentDialogueTurn(normalizedForGuard, turnPayload);
 
     return {
       ok: true,
       nextState: applied.nextState,
+      guard,
+      turnPayload,
       modelUsed: result.model,
       usage: result.usage,
       gatewayResult: applied.gatewayResult,

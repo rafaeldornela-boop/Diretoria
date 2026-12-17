@@ -32,6 +32,7 @@ import {
 } from './characterPersonality';
 import { evaluateAIActionProposals } from './aiActionGateway';
 import { requestStructuredAI } from './aiClient';
+import { captureAIRequestGuard, type AIRequestStateGuard } from './aiStateGuard';
 import { DEFAULT_AI_USAGE_LIMITS } from './aiUsageManager';
 import type {
   AIActionProposal,
@@ -1747,12 +1748,25 @@ export interface SendStaffDialogueOptions {
   requester?: <T>(payload: AIGenerateRequestPayload) => Promise<AIProviderResult<T>>;
   nowMs?: number;
   bypassCooldown?: boolean;
+  careerSessionId?: number;
+}
+
+export interface StaffDialogueTurnPayload {
+  staffId: string;
+  cleanedMessage: string;
+  modelData: StaffDialogueModelOutput;
+  modelUsed: string;
+  estimatedTokens: number;
+  fromCache: boolean;
+  nowMs: number;
 }
 
 export type SendStaffDialogueResult =
   | {
       ok: true;
       nextState: GameState;
+      guard: AIRequestStateGuard;
+      turnPayload: StaffDialogueTurnPayload;
       message: StaffAIDialogueMessage;
       recommendation?: StaffRecommendationRecord;
       fromCache: boolean;
@@ -1761,6 +1775,201 @@ export type SendStaffDialogueResult =
       ok: false;
       error: AIProviderError;
     };
+
+/**
+ * Pure synchronous applier for a validated staff dialogue turn onto any current GameState.
+ * Only touches the targeted staff member's conversation, recommendations, and bounded trust;
+ * preserves all concurrent changes in other club sectors and other staff members.
+ */
+export function applyStaffDialogueTurn(
+  state: GameState,
+  payload: StaffDialogueTurnPayload,
+): {
+  nextState: GameState;
+  message: StaffAIDialogueMessage;
+  recommendation?: StaffRecommendationRecord;
+} {
+  const { staffId, cleanedMessage, modelData, modelUsed, estimatedTokens, fromCache, nowMs } =
+    payload;
+  let workingState = migrateStaffAIState(state);
+  const member = resolveStaffMember(workingState, staffId);
+  const memberName = member?.name || 'Profissional';
+  const memberRoleLabel = member?.roleLabel || 'Comissão Técnica';
+
+  // Evaluate proposed actions strictly through AIActionGateway (ZERO direct mutations of tactics/lineups/training/fitness/finances)
+  const rawProposals: AIActionProposal[] = (modelData.proposedActions || []).map((p) => ({
+    type: p.type,
+    targetEntityId: p.targetEntityId || staffId,
+    rationale: p.rationale,
+    payload: {
+      direction: p.direction,
+      formation: p.formation,
+      mentality: p.mentality,
+    },
+  }));
+
+  const gatewayResult = evaluateAIActionProposals(workingState, rawProposals);
+  const blockedMutations = gatewayResult.rejectedProposals.filter(
+    (r) => r.blockedAsForbiddenMutation,
+  );
+  const blockedAuthorityNote =
+    blockedMutations.length > 0
+      ? `Proteção do motor ativa: ${blockedMutations.length} tentativa(s) de alteração direta bloqueada(s). A comissão técnica apenas recomenda; tática, escalação, treinos e finanças continuam sob seu comando.`
+      : undefined;
+
+  let conv = getOrCreateStaffConversation(workingState, staffId);
+
+  const appliedEffects: string[] = [];
+  const advisoryNotes: string[] = [];
+
+  for (const approved of gatewayResult.approvedProposals) {
+    const p = approved.proposal;
+    if (p.type === 'adjust_staff_trust') {
+      const alreadyAdjustedThisRound =
+        conv.lastTrustAdjustmentSeason === workingState.season &&
+        conv.lastTrustAdjustmentRound === workingState.currentRound;
+      if (!alreadyAdjustedThisRound) {
+        const dir = String(p.payload?.direction || 'neutra');
+        const delta = dir === 'positiva' ? 2 : dir === 'negativa' ? -2 : 0;
+        if (delta !== 0) {
+          const applied = applyBoundedStaffTrustDelta(workingState, staffId, delta);
+          workingState = applied.nextState;
+          if (applied.effectLabel) {
+            appliedEffects.push(applied.effectLabel);
+            conv = {
+              ...conv,
+              lastTrustAdjustmentSeason: workingState.season,
+              lastTrustAdjustmentRound: workingState.currentRound,
+            };
+          }
+        }
+      }
+    } else if (
+      p.type === 'propose_tactical_adjustment' ||
+      p.type === 'propose_training_adjustment' ||
+      p.type === 'flag_scouting_target' ||
+      p.type === 'suggest_contract_discussion'
+    ) {
+      advisoryNotes.push(trimText(p.rationale, 180));
+    }
+  }
+
+  const sys = workingState.staffAI!;
+
+  // Register trackable advisory recommendation if staff proposed one
+  let createdRecommendation: StaffRecommendationRecord | undefined;
+  let nextRecommendations = [...sys.recommendations];
+  const recTitle = trimText(modelData.recommendationTitle, 110);
+  const recDetail = trimText(modelData.recommendationDetail, 240);
+  if (recTitle && recDetail) {
+    createdRecommendation = {
+      id: `srec_${staffId}_${workingState.season}_${workingState.currentRound}_${nowMs}_${Math.random().toString(36).slice(2, 5)}`,
+      season: workingState.season,
+      round: workingState.currentRound,
+      staffId,
+      staffName: memberName,
+      staffRole: memberRoleLabel,
+      topic: recTitle,
+      summary: recDetail,
+      status: 'pendente',
+      source: 'conversa',
+    };
+    nextRecommendations = [...nextRecommendations, createdRecommendation].slice(
+      -MAX_STORED_RECOMMENDATIONS,
+    );
+  }
+
+  // Persist memory entry when relevant
+  const memSummary = trimText(modelData.summaryForMemory, 195);
+  const memCat = modelData.memoryCategory;
+  if (memSummary && memCat && memCat !== 'nenhuma') {
+    const mappedCategory: StaffAIMemoryCategory =
+      memCat === 'recomendacao'
+        ? 'recomendacao'
+        : memCat === 'avaliacao'
+          ? 'avaliacao'
+          : memCat === 'divergencia'
+            ? 'divergencia'
+            : memCat === 'objetivo'
+              ? 'objetivo'
+              : 'conversa';
+    conv = appendStaffMemory(conv, {
+      season: workingState.season,
+      round: workingState.currentRound,
+      category: mappedCategory,
+      summary: memSummary,
+      sentiment:
+        modelData.stance === 'divergente'
+          ? 'negativo'
+          : modelData.stance === 'alinhado'
+            ? 'positivo'
+            : 'neutro',
+      importance: modelData.memoryImportance ?? (modelData.stance === 'divergente' ? 7 : 5),
+    });
+  } else if (createdRecommendation) {
+    conv = appendStaffMemory(conv, {
+      season: workingState.season,
+      round: workingState.currentRound,
+      category: 'recomendacao',
+      summary: `Recomendou "${createdRecommendation.topic}": ${trimText(createdRecommendation.summary, 120)}`,
+      sentiment: 'neutro',
+      importance: 6,
+    });
+  }
+
+  const managerMsg: StaffAIDialogueMessage = {
+    id: `smsg_mgr_${nowMs}_${Math.random().toString(36).slice(2, 5)}`,
+    season: workingState.season,
+    round: workingState.currentRound,
+    sender: 'manager',
+    senderName: workingState.owner.name || 'Gestor',
+    text: cleanedMessage,
+  };
+
+  const staffMsg: StaffAIDialogueMessage = {
+    id: `smsg_stf_${nowMs + 1}_${Math.random().toString(36).slice(2, 5)}`,
+    season: workingState.season,
+    round: workingState.currentRound,
+    sender: 'staff',
+    senderName: memberName,
+    text: trimText(modelData.reply, 1380),
+    tone: modelData.tone,
+    stance: modelData.stance,
+    divergencePoint: trimText(modelData.divergencePoint, 220) || undefined,
+    recommendationId: createdRecommendation?.id,
+    appliedEffects: appliedEffects.length > 0 ? appliedEffects : undefined,
+    advisoryNotes: advisoryNotes.length > 0 ? advisoryNotes : undefined,
+    blockedAuthorityNote,
+    fromCache,
+    modelUsed,
+    estimatedTokens,
+  };
+
+  const compactedConv = summarizeAndCompactStaffMemory({
+    ...conv,
+    recentTranscript: [...conv.recentTranscript, managerMsg, staffMsg],
+    lastInteractionSeason: workingState.season,
+    lastInteractionRound: workingState.currentRound,
+  });
+
+  const nextState: GameState = {
+    ...workingState,
+    staffAI: {
+      ...sys,
+      conversations: {
+        ...sys.conversations,
+        [staffId]: compactedConv,
+      },
+      recommendations: nextRecommendations,
+    },
+  };
+
+  return {
+    nextState,
+    message: staffMsg,
+    recommendation: createdRecommendation,
+  };
+}
 
 /**
  * Conducts a contextual 1-on-1 professional conversation with an existing coaching/technical staff member.
@@ -1801,6 +2010,11 @@ export async function sendStaffDialogueMessage(
       },
     };
   }
+
+  const guard = captureAIRequestGuard(migrated, 'staff', {
+    careerSessionId: options?.careerSessionId,
+    staffId,
+  });
 
   const nowMs = options?.nowMs ?? Date.now();
   const inFlightKey = `staff:${staffId}`;
@@ -1889,179 +2103,24 @@ export async function sendStaffDialogueMessage(
     }
   }
 
-  // Evaluate proposed actions strictly through AIActionGateway (ZERO direct mutations of tactics/lineups/training/fitness/finances)
-  const rawProposals: AIActionProposal[] = (modelData.proposedActions || []).map((p) => ({
-    type: p.type,
-    targetEntityId: p.targetEntityId || staffId,
-    rationale: p.rationale,
-    payload: {
-      direction: p.direction,
-      formation: p.formation,
-      mentality: p.mentality,
-    },
-  }));
-
-  const gatewayResult = evaluateAIActionProposals(migrated, rawProposals);
-  const blockedMutations = gatewayResult.rejectedProposals.filter(
-    (r) => r.blockedAsForbiddenMutation,
-  );
-  const blockedAuthorityNote =
-    blockedMutations.length > 0
-      ? `Proteção do motor ativa: ${blockedMutations.length} tentativa(s) de alteração direta bloqueada(s). A comissão técnica apenas recomenda; tática, escalação, treinos e finanças continuam sob seu comando.`
-      : undefined;
-
-  let workingState = migrated;
-  const sys = workingState.staffAI!;
-  let conv = getOrCreateStaffConversation(workingState, staffId);
-
-  const appliedEffects: string[] = [];
-  const advisoryNotes: string[] = [];
-
-  for (const approved of gatewayResult.approvedProposals) {
-    const p = approved.proposal;
-    if (p.type === 'adjust_staff_trust') {
-      const alreadyAdjustedThisRound =
-        conv.lastTrustAdjustmentSeason === workingState.season &&
-        conv.lastTrustAdjustmentRound === workingState.currentRound;
-      if (!alreadyAdjustedThisRound) {
-        const dir = String(p.payload?.direction || 'neutra');
-        const delta = dir === 'positiva' ? 2 : dir === 'negativa' ? -2 : 0;
-        if (delta !== 0) {
-          const applied = applyBoundedStaffTrustDelta(workingState, staffId, delta);
-          workingState = applied.nextState;
-          if (applied.effectLabel) {
-            appliedEffects.push(applied.effectLabel);
-            conv = {
-              ...conv,
-              lastTrustAdjustmentSeason: workingState.season,
-              lastTrustAdjustmentRound: workingState.currentRound,
-            };
-          }
-        }
-      }
-    } else if (
-      p.type === 'propose_tactical_adjustment' ||
-      p.type === 'propose_training_adjustment' ||
-      p.type === 'flag_scouting_target' ||
-      p.type === 'suggest_contract_discussion'
-    ) {
-      advisoryNotes.push(trimText(p.rationale, 180));
-    }
-  }
-
-  // Register trackable advisory recommendation if staff proposed one
-  let createdRecommendation: StaffRecommendationRecord | undefined;
-  let nextRecommendations = [...sys.recommendations];
-  const recTitle = trimText(modelData.recommendationTitle, 110);
-  const recDetail = trimText(modelData.recommendationDetail, 240);
-  if (recTitle && recDetail) {
-    createdRecommendation = {
-      id: `srec_${staffId}_${workingState.season}_${workingState.currentRound}_${nowMs}_${Math.random().toString(36).slice(2, 5)}`,
-      season: workingState.season,
-      round: workingState.currentRound,
-      staffId,
-      staffName: built.member.name,
-      staffRole: built.member.roleLabel,
-      topic: recTitle,
-      summary: recDetail,
-      status: 'pendente',
-      source: 'conversa',
-    };
-    nextRecommendations = [...nextRecommendations, createdRecommendation].slice(
-      -MAX_STORED_RECOMMENDATIONS,
-    );
-  }
-
-  // Persist memory entry when relevant
-  const memSummary = trimText(modelData.summaryForMemory, 195);
-  const memCat = modelData.memoryCategory;
-  if (memSummary && memCat && memCat !== 'nenhuma') {
-    const mappedCategory: StaffAIMemoryCategory =
-      memCat === 'recomendacao'
-        ? 'recomendacao'
-        : memCat === 'avaliacao'
-          ? 'avaliacao'
-          : memCat === 'divergencia'
-            ? 'divergencia'
-            : memCat === 'objetivo'
-              ? 'objetivo'
-              : 'conversa';
-    conv = appendStaffMemory(conv, {
-      season: workingState.season,
-      round: workingState.currentRound,
-      category: mappedCategory,
-      summary: memSummary,
-      sentiment:
-        modelData.stance === 'divergente'
-          ? 'negativo'
-          : modelData.stance === 'alinhado'
-            ? 'positivo'
-            : 'neutro',
-      importance: modelData.memoryImportance ?? (modelData.stance === 'divergente' ? 7 : 5),
-    });
-  } else if (createdRecommendation) {
-    conv = appendStaffMemory(conv, {
-      season: workingState.season,
-      round: workingState.currentRound,
-      category: 'recomendacao',
-      summary: `Recomendou "${createdRecommendation.topic}": ${trimText(createdRecommendation.summary, 120)}`,
-      sentiment: 'neutro',
-      importance: 6,
-    });
-  }
-
-  const managerMsg: StaffAIDialogueMessage = {
-    id: `smsg_mgr_${nowMs}_${Math.random().toString(36).slice(2, 5)}`,
-    season: workingState.season,
-    round: workingState.currentRound,
-    sender: 'manager',
-    senderName: workingState.owner.name || 'Gestor',
-    text: cleanedMessage,
-  };
-
-  const staffMsg: StaffAIDialogueMessage = {
-    id: `smsg_stf_${nowMs + 1}_${Math.random().toString(36).slice(2, 5)}`,
-    season: workingState.season,
-    round: workingState.currentRound,
-    sender: 'staff',
-    senderName: built.member.name,
-    text: trimText(modelData.reply, 1380),
-    tone: modelData.tone,
-    stance: modelData.stance,
-    divergencePoint: trimText(modelData.divergencePoint, 220) || undefined,
-    recommendationId: createdRecommendation?.id,
-    appliedEffects: appliedEffects.length > 0 ? appliedEffects : undefined,
-    advisoryNotes: advisoryNotes.length > 0 ? advisoryNotes : undefined,
-    blockedAuthorityNote,
-    fromCache,
+  const turnPayload: StaffDialogueTurnPayload = {
+    staffId,
+    cleanedMessage,
+    modelData,
     modelUsed,
     estimatedTokens,
+    fromCache,
+    nowMs,
   };
-
-  const compactedConv = summarizeAndCompactStaffMemory({
-    ...conv,
-    recentTranscript: [...conv.recentTranscript, managerMsg, staffMsg],
-    lastInteractionSeason: workingState.season,
-    lastInteractionRound: workingState.currentRound,
-  });
-
-  const nextState: GameState = {
-    ...workingState,
-    staffAI: {
-      ...sys,
-      conversations: {
-        ...sys.conversations,
-        [staffId]: compactedConv,
-      },
-      recommendations: nextRecommendations,
-    },
-  };
+  const applied = applyStaffDialogueTurn(migrated, turnPayload);
 
   return {
     ok: true,
-    nextState,
-    message: staffMsg,
-    recommendation: createdRecommendation,
+    nextState: applied.nextState,
+    guard,
+    turnPayload,
+    message: applied.message,
+    recommendation: applied.recommendation,
     fromCache,
   };
 }
@@ -2183,12 +2242,26 @@ export interface RunTechnicalMeetingOptions {
   requester?: <T>(payload: AIGenerateRequestPayload) => Promise<AIProviderResult<T>>;
   nowMs?: number;
   bypassCooldown?: boolean;
+  careerSessionId?: number;
+}
+
+export interface TechnicalMeetingApplyPayload {
+  topicId: TechnicalMeetingTopicId;
+  participantIds: string[];
+  customAgenda?: string;
+  modelData: StaffMeetingModelOutput;
+  modelUsed: string;
+  estimatedTokens: number;
+  fromCache: boolean;
+  nowMs: number;
 }
 
 export type RunTechnicalMeetingResult =
   | {
       ok: true;
       nextState: GameState;
+      guard: AIRequestStateGuard;
+      meetingPayload: TechnicalMeetingApplyPayload;
       meeting: TechnicalMeetingRecord;
       fromCache: boolean;
     }
@@ -2196,6 +2269,153 @@ export type RunTechnicalMeetingResult =
       ok: false;
       error: AIProviderError;
     };
+
+/**
+ * Pure synchronous applier for a validated Technical Meeting onto any current GameState.
+ * Preserves all unrelated slices and concurrent changes in other club sectors.
+ */
+export function applyTechnicalMeetingResult(
+  state: GameState,
+  payload: TechnicalMeetingApplyPayload,
+): {
+  nextState: GameState;
+  meeting: TechnicalMeetingRecord;
+} {
+  const {
+    topicId,
+    participantIds,
+    customAgenda,
+    modelData,
+    modelUsed,
+    estimatedTokens,
+    fromCache,
+    nowMs,
+  } = payload;
+  const migrated = migrateStaffAIState(state);
+  const topic =
+    TECHNICAL_MEETING_TOPICS.find((t) => t.id === topicId) || TECHNICAL_MEETING_TOPICS[0];
+  const allMembers = getClubStaffMembers(migrated);
+  const participants = Array.from(new Set(participantIds))
+    .map((id) => allMembers.find((m) => m.staffId === id))
+    .filter((m): m is CoachingStaffMemberDescriptor => Boolean(m))
+    .slice(0, 6);
+
+  // Evaluate proposed actions strictly via AIActionGateway (ZERO direct mutations)
+  const rawProposals: AIActionProposal[] = (modelData.proposedActions || []).map((p) => ({
+    type: p.type,
+    targetEntityId: p.targetEntityId,
+    rationale: p.rationale,
+  }));
+  const gatewayResult = evaluateAIActionProposals(migrated, rawProposals);
+  const blockedMutations = gatewayResult.rejectedProposals.filter(
+    (r) => r.blockedAsForbiddenMutation,
+  );
+  const blockedAuthorityNote =
+    blockedMutations.length > 0
+      ? `Proteção do motor ativa: ${blockedMutations.length} sugestão(ões) de mutação direta bloqueada(s). Todas as decisões táticas, físicas e financeiras permanecem sob controle manual do gestor.`
+      : undefined;
+
+  const sys = migrated.staffAI!;
+  const participantMap = new Map(participants.map((p) => [p.staffId, p]));
+  const nextConversations = { ...sys.conversations };
+  let nextRecommendations = [...sys.recommendations];
+
+  // Normalize contributions strictly onto real invited participants & create trackable recommendations
+  const normalizedContributions: TechnicalMeetingContribution[] = [];
+  for (const contrib of modelData.contributions) {
+    const matched =
+      participantMap.get(contrib.staffId) ||
+      participants.find(
+        (p) => normalizePromptKey(p.name) === normalizePromptKey(contrib.staffName),
+      );
+    if (!matched) continue;
+
+    const recSummary = trimText(contrib.specificRecommendation, 220);
+    let recId: string | undefined;
+    if (recSummary.length >= 6) {
+      const rec: StaffRecommendationRecord = {
+        id: `mrec_${matched.staffId}_${migrated.season}_${migrated.currentRound}_${nowMs}_${Math.random().toString(36).slice(2, 5)}`,
+        season: migrated.season,
+        round: migrated.currentRound,
+        staffId: matched.staffId,
+        staffName: matched.name,
+        staffRole: matched.roleLabel,
+        topic: `${topic.shortLabel} (${matched.roleLabel})`,
+        summary: recSummary,
+        status: 'pendente',
+        source: 'reuniao',
+      };
+      recId = rec.id;
+      nextRecommendations = [...nextRecommendations, rec];
+    }
+
+    normalizedContributions.push({
+      staffId: matched.staffId,
+      staffName: matched.name,
+      roleLabel: matched.roleLabel,
+      stance: contrib.stance,
+      analysis: trimText(contrib.analysis, 500),
+      keyDataPoint: trimText(contrib.keyDataPoint, 185),
+      specificRecommendation: recSummary,
+      recommendationId: recId,
+    });
+
+    // Sync concise meeting memory into each participating staff member's persistent memory
+    const prevConv = nextConversations[matched.staffId] || getOrCreateStaffConversation(migrated, matched.staffId);
+    const updatedConv = appendStaffMemory(prevConv, {
+      season: migrated.season,
+      round: migrated.currentRound,
+      category: 'reuniao',
+      summary: `Reunião (${topic.shortLabel}): ${trimText(contrib.specificRecommendation || contrib.analysis, 145)}`,
+      sentiment:
+        contrib.stance === 'divergente'
+          ? 'negativo'
+          : contrib.stance === 'alinhado'
+            ? 'positivo'
+            : 'neutro',
+      importance: contrib.stance === 'divergente' ? 7 : 6,
+    });
+    nextConversations[matched.staffId] = {
+      ...updatedConv,
+      lastInteractionSeason: migrated.season,
+      lastInteractionRound: migrated.currentRound,
+    };
+  }
+
+  const meetingRecord: TechnicalMeetingRecord = {
+    id: `tmeet_${migrated.season}_${migrated.currentRound}_${nowMs}_${Math.random().toString(36).slice(2, 5)}`,
+    season: migrated.season,
+    round: migrated.currentRound,
+    topicId: topic.id,
+    topicLabel: topic.label,
+    customAgenda: trimText(customAgenda, 260) || undefined,
+    participantIds: participants.map((p) => p.staffId),
+    headline: trimText(modelData.meetingHeadline, 150),
+    executiveSynthesis: trimText(modelData.executiveSynthesis, 680),
+    contributions: normalizedContributions,
+    divergences: (modelData.divergences || []).map((d) => trimText(d, 220)).filter(Boolean),
+    agreedNextSteps: (modelData.agreedNextSteps || []).map((s) => trimText(s, 210)).filter(Boolean),
+    blockedAuthorityNote,
+    fromCache,
+    modelUsed,
+    estimatedTokens,
+  };
+
+  const nextState: GameState = {
+    ...migrated,
+    staffAI: {
+      ...sys,
+      conversations: nextConversations,
+      recommendations: nextRecommendations.slice(-MAX_STORED_RECOMMENDATIONS),
+      meetings: [...sys.meetings, meetingRecord].slice(-MAX_STORED_MEETINGS),
+    },
+  };
+
+  return {
+    nextState,
+    meeting: meetingRecord,
+  };
+}
 
 /**
  * Runs a single coordinated Technical Meeting across multiple existing coaching/staff roles.
@@ -2225,6 +2445,11 @@ export async function runTechnicalMeeting(
       },
     };
   }
+
+  const guard = captureAIRequestGuard(migrated, 'technical_meeting', {
+    careerSessionId: options?.careerSessionId,
+    meetingParticipantIds: built.participants.map((p) => p.staffId),
+  });
 
   const nowMs = options?.nowMs ?? Date.now();
   const inFlightKey = 'staff_meeting:active';
@@ -2314,121 +2539,24 @@ export async function runTechnicalMeeting(
     }
   }
 
-  // Evaluate proposed actions strictly via AIActionGateway (ZERO direct mutations)
-  const rawProposals: AIActionProposal[] = (modelData.proposedActions || []).map((p) => ({
-    type: p.type,
-    targetEntityId: p.targetEntityId,
-    rationale: p.rationale,
-  }));
-  const gatewayResult = evaluateAIActionProposals(migrated, rawProposals);
-  const blockedMutations = gatewayResult.rejectedProposals.filter(
-    (r) => r.blockedAsForbiddenMutation,
-  );
-  const blockedAuthorityNote =
-    blockedMutations.length > 0
-      ? `Proteção do motor ativa: ${blockedMutations.length} sugestão(ões) de mutação direta bloqueada(s). Todas as decisões táticas, físicas e financeiras permanecem sob controle manual do gestor.`
-      : undefined;
-
-  const sys = migrated.staffAI!;
-  const participantMap = new Map(built.participants.map((p) => [p.staffId, p]));
-  const nextConversations = { ...sys.conversations };
-  let nextRecommendations = [...sys.recommendations];
-
-  // Normalize contributions strictly onto real invited participants & create trackable recommendations
-  const normalizedContributions: TechnicalMeetingContribution[] = [];
-  for (const contrib of modelData.contributions) {
-    const matched =
-      participantMap.get(contrib.staffId) ||
-      built.participants.find(
-        (p) => normalizePromptKey(p.name) === normalizePromptKey(contrib.staffName),
-      );
-    if (!matched) continue;
-
-    const recSummary = trimText(contrib.specificRecommendation, 220);
-    let recId: string | undefined;
-    if (recSummary.length >= 6) {
-      const rec: StaffRecommendationRecord = {
-        id: `mrec_${matched.staffId}_${migrated.season}_${migrated.currentRound}_${nowMs}_${Math.random().toString(36).slice(2, 5)}`,
-        season: migrated.season,
-        round: migrated.currentRound,
-        staffId: matched.staffId,
-        staffName: matched.name,
-        staffRole: matched.roleLabel,
-        topic: `${built.topic.shortLabel} (${matched.roleLabel})`,
-        summary: recSummary,
-        status: 'pendente',
-        source: 'reuniao',
-      };
-      recId = rec.id;
-      nextRecommendations = [...nextRecommendations, rec];
-    }
-
-    normalizedContributions.push({
-      staffId: matched.staffId,
-      staffName: matched.name,
-      roleLabel: matched.roleLabel,
-      stance: contrib.stance,
-      analysis: trimText(contrib.analysis, 500),
-      keyDataPoint: trimText(contrib.keyDataPoint, 185),
-      specificRecommendation: recSummary,
-      recommendationId: recId,
-    });
-
-    // Sync concise meeting memory into each participating staff member's persistent memory
-    const prevConv = nextConversations[matched.staffId] || getOrCreateStaffConversation(migrated, matched.staffId);
-    const updatedConv = appendStaffMemory(prevConv, {
-      season: migrated.season,
-      round: migrated.currentRound,
-      category: 'reuniao',
-      summary: `Reunião (${built.topic.shortLabel}): ${trimText(contrib.specificRecommendation || contrib.analysis, 145)}`,
-      sentiment:
-        contrib.stance === 'divergente'
-          ? 'negativo'
-          : contrib.stance === 'alinhado'
-            ? 'positivo'
-            : 'neutro',
-      importance: contrib.stance === 'divergente' ? 7 : 6,
-    });
-    nextConversations[matched.staffId] = {
-      ...updatedConv,
-      lastInteractionSeason: migrated.season,
-      lastInteractionRound: migrated.currentRound,
-    };
-  }
-
-  const meetingRecord: TechnicalMeetingRecord = {
-    id: `tmeet_${migrated.season}_${migrated.currentRound}_${nowMs}_${Math.random().toString(36).slice(2, 5)}`,
-    season: migrated.season,
-    round: migrated.currentRound,
+  const meetingPayload: TechnicalMeetingApplyPayload = {
     topicId: built.topic.id,
-    topicLabel: built.topic.label,
-    customAgenda: trimText(params.customAgenda, 260) || undefined,
     participantIds: built.participants.map((p) => p.staffId),
-    headline: trimText(modelData.meetingHeadline, 150),
-    executiveSynthesis: trimText(modelData.executiveSynthesis, 680),
-    contributions: normalizedContributions,
-    divergences: (modelData.divergences || []).map((d) => trimText(d, 220)).filter(Boolean),
-    agreedNextSteps: (modelData.agreedNextSteps || []).map((s) => trimText(s, 210)).filter(Boolean),
-    blockedAuthorityNote,
-    fromCache,
+    customAgenda: params.customAgenda,
+    modelData,
     modelUsed,
     estimatedTokens,
+    fromCache,
+    nowMs,
   };
-
-  const nextState: GameState = {
-    ...migrated,
-    staffAI: {
-      ...sys,
-      conversations: nextConversations,
-      recommendations: nextRecommendations.slice(-MAX_STORED_RECOMMENDATIONS),
-      meetings: [...sys.meetings, meetingRecord].slice(-MAX_STORED_MEETINGS),
-    },
-  };
+  const applied = applyTechnicalMeetingResult(migrated, meetingPayload);
 
   return {
     ok: true,
-    nextState,
-    meeting: meetingRecord,
+    nextState: applied.nextState,
+    guard,
+    meetingPayload,
+    meeting: applied.meeting,
     fromCache,
   };
 }

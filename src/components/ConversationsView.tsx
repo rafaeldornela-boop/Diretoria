@@ -13,7 +13,6 @@ import {
   Users,
 } from 'lucide-react';
 import {
-  ClubPresidentState,
   ConversationCategory,
   ConversationTone,
   DialogueSituationKind,
@@ -35,6 +34,7 @@ import { PresidentOfficePanel } from './PresidentOfficePanel';
 import { PlayerConversationPanel } from './PlayerConversationPanel';
 import { StaffConversationPanel } from './StaffConversationPanel';
 import { TechnicalMeetingPanel } from './TechnicalMeetingPanel';
+import type { DispatchAIOperationFn } from '../ai/aiStateTransaction';
 
 type ConversationsViewTab = ConversationCategory | 'meeting';
 
@@ -61,9 +61,8 @@ interface ConversationsViewProps {
     relatedPlayerId?: string;
   }) => void;
   onAdvanceChainedDialogue: (entityId: string, choiceId: string) => void;
-  onUpdateClubPresident: (nextPresident: ClubPresidentState) => void;
-  onApplyPlayerAIDialogueState?: (nextState: GameState) => void;
-  onApplyStaffAIState?: (nextState: GameState) => void;
+  onDispatchAIOperation: DispatchAIOperationFn;
+  getCareerSessionId?: () => number;
   onInspectPlayer: (player: Player) => void;
   onOpenStaffMarket: () => void;
 }
@@ -83,13 +82,11 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
   onTalk,
   onStartChainedDialogue,
   onAdvanceChainedDialogue,
-  onUpdateClubPresident,
-  onApplyPlayerAIDialogueState,
-  onApplyStaffAIState,
+  onDispatchAIOperation,
+  getCareerSessionId,
   onInspectPlayer,
   onOpenStaffMarket,
 }) => {
-  const applyStaffNextState = onApplyStaffAIState ?? onApplyPlayerAIDialogueState;
   const [category, setCategory] = useState<ConversationsViewTab>(
     initialTarget?.contactId === TECHNICAL_MEETING_CONTACT_ID
       ? 'meeting'
@@ -482,12 +479,14 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
       {category === 'president' ? (
         <PresidentOfficePanel
           state={state}
-          onUpdateClubPresident={onUpdateClubPresident}
+          onDispatchAIOperation={onDispatchAIOperation}
+          getCareerSessionId={getCareerSessionId}
         />
-      ) : category === 'meeting' && applyStaffNextState ? (
+      ) : category === 'meeting' ? (
         <TechnicalMeetingPanel
           state={state}
-          onApplyNextState={applyStaffNextState}
+          onDispatchAIOperation={onDispatchAIOperation}
+          getCareerSessionId={getCareerSessionId}
           onOpenStaffChat={handleOpenStaffFromMeeting}
         />
       ) : (
@@ -834,7 +833,7 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
           </div>
 
           {/* Player Mode Switch: Free Contextual Conversation vs Situational/Executive */}
-          {category === 'players' && activePlayer && onApplyPlayerAIDialogueState && (
+          {category === 'players' && activePlayer && (
             <div className="px-5 py-2.5 bg-white border-b border-[#E2E8E5] flex flex-wrap items-center justify-between gap-2">
               <div role="tablist" aria-label="Modo de conversa com o jogador" className="flex items-center gap-1.5">
                 <button
@@ -879,7 +878,7 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
           )}
 
           {/* Staff & Coach Mode Switch: Contextual AI vs Executive Pautas */}
-          {(category === 'coach' || category === 'staff') && applyStaffNextState && (
+          {(category === 'coach' || category === 'staff') && (
             <div className="px-5 py-2.5 bg-white border-b border-[#E2E8E5] flex flex-wrap items-center justify-between gap-2">
               <div role="tablist" aria-label="Modo de conversa com a comissão técnica" className="flex items-center gap-1.5">
                 <button
@@ -919,13 +918,13 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
 
           {/* Contextual AI Staff & Coach Conversation */}
           {(category === 'coach' || category === 'staff') &&
-            applyStaffNextState &&
             staffChatMode === 'ai' && (
               <StaffConversationPanel
                 state={state}
                 staffId={activeContactId}
                 club={club}
-                onApplyNextState={applyStaffNextState}
+                onDispatchAIOperation={onDispatchAIOperation}
+                getCareerSessionId={getCareerSessionId}
                 onOpenTechnicalMeeting={() => setCategory('meeting')}
                 compactHeader
               />
@@ -934,14 +933,14 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
           {/* Contextual AI Player Conversation */}
           {category === 'players' &&
             activePlayer &&
-            onApplyPlayerAIDialogueState &&
             playerChatMode === 'ai' && (
               <div className="p-4 sm:p-5 bg-[#F8FAF9]">
                 <PlayerConversationPanel
                   state={state}
                   player={activePlayer}
                   club={club}
-                  onApplyNextState={onApplyPlayerAIDialogueState}
+                  onDispatchAIOperation={onDispatchAIOperation}
+                  getCareerSessionId={getCareerSessionId}
                   compactHeader
                 />
               </div>
@@ -949,8 +948,7 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
 
           {/* Interactive Chained Dialogue Section (Players in situational mode & Agents) */}
           {(category === 'agents' ||
-            (category === 'players' &&
-              (!onApplyPlayerAIDialogueState || playerChatMode === 'situational'))) &&
+            (category === 'players' && playerChatMode === 'situational')) &&
             activeContactId && (
             <div className="p-5 bg-[#F8FAF9] border-b border-[#E2E8E5] space-y-4">
               {activeChainedDialogue ? (
@@ -1103,8 +1101,8 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
           {/* Legacy Presidential History & Executive Pautas (Coach, Staff, and Senior Player executive actions) */}
           {category !== 'agents' &&
             !(category === 'players' && activePlayer?.squadLevel === 'youth') &&
-            !(category === 'players' && onApplyPlayerAIDialogueState && playerChatMode === 'ai') &&
-            !((category === 'coach' || category === 'staff') && applyStaffNextState && staffChatMode === 'ai') && (
+            !(category === 'players' && playerChatMode === 'ai') &&
+            !((category === 'coach' || category === 'staff') && staffChatMode === 'ai') && (
             <>
               {(category === 'coach' || category === 'staff' || (thread && thread.messages.length > 0)) && (
                 <div
@@ -1194,9 +1192,7 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
                           type="button"
                           disabled={disabled}
                           onClick={() => {
-                            if (category !== 'meeting') {
-                              onTalk(category, activeContactId, topic.id);
-                            }
+                            onTalk(category, activeContactId, topic.id);
                           }}
                           className={`text-left p-3.5 rounded-xl border transition-colors flex flex-col justify-between gap-2 ${
                             disabled

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowLeft,
@@ -24,7 +24,6 @@ import {
   BoardStatementType,
   CaptureOfferTier,
   ClubFacilities,
-  ClubPresidentState,
   ClubStaffCoach,
   ClubTransferOffer,
   ConversationCategory,
@@ -159,6 +158,11 @@ import {
   migratePressAIState,
   recordOfficialBoardStatementInPressMemory,
 } from './ai/pressAI';
+import {
+  applyAIStateOperation,
+  type AIStateMutationOperation,
+  type AIStateOperationOutcome,
+} from './ai/aiStateTransaction';
 import { formatMoney } from './utils/format';
 import { TitleScreen } from './components/TitleScreen';
 import { ClubCrest } from './components/ClubCrest';
@@ -357,6 +361,8 @@ export default function App() {
     () => legacyInitial || createNewGameState('flamengo'),
   );
   const latestGameStateRef = useRef<GameState>(gameState);
+  const careerSessionIdRef = useRef<number>(1);
+  const getCareerSessionId = useCallback(() => careerSessionIdRef.current, []);
   const [screen, setScreen] = useState<GameScreen>(() =>
     isAutostart ? 'playing' : 'title',
   );
@@ -502,6 +508,7 @@ export default function App() {
 
   // Career Handlers
   const handleStartNewCareer = (clubId: string) => {
+    careerSessionIdRef.current += 1;
     const careerSeed = (Math.floor(Math.random() * 1_900_000_000) + 1) ^ (Date.now() & 0x3fffffff);
     const fresh = createNewGameState(clubId, undefined, { worldSeed: Math.abs(careerSeed) || 1 });
     latestGameStateRef.current = fresh;
@@ -514,6 +521,7 @@ export default function App() {
   };
 
   const handleStartCustomHometown = (options: CustomClubOptions) => {
+    careerSessionIdRef.current += 1;
     const careerSeed = (Math.floor(Math.random() * 1_900_000_000) + 1) ^ (Date.now() & 0x3fffffff);
     const fresh = createNewGameState('hometown_fc', options, { worldSeed: Math.abs(careerSeed) || 1 });
     latestGameStateRef.current = fresh;
@@ -528,12 +536,16 @@ export default function App() {
 
   const handleContinueCareer = () => {
     if (savedCareerRef.current) {
+      careerSessionIdRef.current += 1;
+      latestGameStateRef.current = savedCareerRef.current;
       setGameState(savedCareerRef.current);
     } else {
       void readSaveFromIndexedDB().then((idbSave) => {
         const recovered = idbSave || readLegacyLocalSave();
         if (recovered) {
+          careerSessionIdRef.current += 1;
           savedCareerRef.current = recovered;
+          latestGameStateRef.current = recovered;
           setGameState(recovered);
         }
       });
@@ -695,21 +707,27 @@ export default function App() {
     setActiveTab('conversations');
   };
 
-  const handleUpdateClubPresident = (nextPresident: ClubPresidentState) => {
-    setGameState((prev) => {
-      const next: GameState = {
-        ...prev,
-        clubPresident: nextPresident,
-      };
-      latestGameStateRef.current = next;
-      return next;
-    });
-  };
-
-  const handleApplyPlayerAIDialogueState = (nextState: GameState) => {
-    latestGameStateRef.current = nextState;
-    setGameState(nextState);
-  };
+  const handleDispatchAIOperation = useCallback(
+    (operation: AIStateMutationOperation): Promise<AIStateOperationOutcome> =>
+      new Promise((resolve) => {
+        let settled = false;
+        setGameState((prev) => {
+          const outcome = applyAIStateOperation(prev, operation, {
+            currentCareerSessionId: careerSessionIdRef.current,
+          });
+          if (!settled) {
+            settled = true;
+            resolve(outcome);
+          }
+          if (!outcome.applied) {
+            return prev;
+          }
+          latestGameStateRef.current = outcome.nextState;
+          return outcome.nextState;
+        });
+      }),
+    [],
+  );
 
   const handlePresidentTalk = (
     category: ConversationCategory,
@@ -1724,7 +1742,8 @@ export default function App() {
                 onMarkAllRead={handleMarkAllNewsRead}
                 onInspectPlayer={setInspectedPlayer}
                 onOpenTab={setActiveTab}
-                onApplyPressAIState={handleApplyPlayerAIDialogueState}
+                onDispatchAIOperation={handleDispatchAIOperation}
+                getCareerSessionId={getCareerSessionId}
               />
             )}
 
@@ -1737,9 +1756,8 @@ export default function App() {
                 onTalk={handlePresidentTalk}
                 onStartChainedDialogue={handleStartChainedDialogue}
                 onAdvanceChainedDialogue={handleAdvanceChainedDialogue}
-                onUpdateClubPresident={handleUpdateClubPresident}
-                onApplyPlayerAIDialogueState={handleApplyPlayerAIDialogueState}
-                onApplyStaffAIState={handleApplyPlayerAIDialogueState}
+                onDispatchAIOperation={handleDispatchAIOperation}
+                getCareerSessionId={getCareerSessionId}
                 onInspectPlayer={setInspectedPlayer}
                 onOpenStaffMarket={() => setActiveTab('hometown')}
               />
@@ -1886,7 +1904,8 @@ export default function App() {
               setYouthInitialSection('development');
               setActiveTab('youth');
             }}
-            onApplyPlayerAIDialogueState={handleApplyPlayerAIDialogueState}
+            onDispatchAIOperation={handleDispatchAIOperation}
+            getCareerSessionId={getCareerSessionId}
           />
         );
       })()}

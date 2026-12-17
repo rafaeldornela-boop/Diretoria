@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -21,15 +21,16 @@ import type {
 import {
   getClubStaffMembers,
   getDefaultParticipantsForTopic,
-  recordStaffRecommendationDecision,
   runTechnicalMeeting,
   TECHNICAL_MEETING_TOPICS,
 } from '../ai/staffAI';
+import type { DispatchAIOperationFn } from '../ai/aiStateTransaction';
 import { CharacterPortrait } from './CharacterPortrait';
 
 interface TechnicalMeetingPanelProps {
   state: GameState;
-  onApplyNextState: (nextState: GameState) => void;
+  onDispatchAIOperation: DispatchAIOperationFn;
+  getCareerSessionId?: () => number;
   onOpenStaffChat: (staffId: string) => void;
 }
 
@@ -41,7 +42,8 @@ const STANCE_TEXT: Record<StaffAIStance, { label: string; className: string }> =
 
 export const TechnicalMeetingPanel: React.FC<TechnicalMeetingPanelProps> = ({
   state,
-  onApplyNextState,
+  onDispatchAIOperation,
+  getCareerSessionId,
   onOpenStaffChat,
 }) => {
   const club = state.clubs[state.userClubId];
@@ -65,6 +67,14 @@ export const TechnicalMeetingPanel: React.FC<TechnicalMeetingPanelProps> = ({
 
   const latestStateRef = useRef<GameState>(state);
   latestStateRef.current = state;
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const activeTopic = useMemo(
     () =>
@@ -100,29 +110,56 @@ export const TechnicalMeetingPanel: React.FC<TechnicalMeetingPanelProps> = ({
     setIsRunning(true);
     setErrorBanner(null);
 
-    const res = await runTechnicalMeeting(latestStateRef.current, {
-      topicId,
-      participantIds: selectedIds,
-      customAgenda: customAgenda.trim() || undefined,
-    });
-    setIsRunning(false);
+    const res = await runTechnicalMeeting(
+      latestStateRef.current,
+      {
+        topicId,
+        participantIds: selectedIds,
+        customAgenda: customAgenda.trim() || undefined,
+      },
+      {
+        careerSessionId: getCareerSessionId?.(),
+      },
+    );
 
     if (!res.ok) {
+      if (isMountedRef.current) {
+        setIsRunning(false);
+        setErrorBanner({
+          message: res.error.message,
+          retryable: res.error.retryable,
+        });
+      }
+      return;
+    }
+
+    const outcome = await onDispatchAIOperation({
+      type: 'technical_meeting_result',
+      guard: res.guard,
+      payload: res.meetingPayload,
+    });
+
+    if (!isMountedRef.current) return;
+    setIsRunning(false);
+
+    if (!outcome.applied) {
       setErrorBanner({
-        message: res.error.message,
-        retryable: res.error.retryable,
+        message: outcome.errorMessage,
+        retryable: outcome.retryable,
       });
       return;
     }
 
-    setSelectedMeetingId(res.meeting.id);
+    setSelectedMeetingId(outcome.publishedMeeting?.id ?? res.meeting.id);
     setCustomAgenda('');
-    onApplyNextState(res.nextState);
   };
 
   const handleDecideRec = (recId: string, decision: 'aceita' | 'rejeitada') => {
-    const next = recordStaffRecommendationDecision(latestStateRef.current, recId, decision);
-    onApplyNextState(next);
+    void onDispatchAIOperation({
+      type: 'staff_recommendation_decision',
+      recommendationId: recId,
+      decision,
+    });
   };
 
   return (

@@ -45,11 +45,11 @@ import {
   migratePressAIState,
 } from '../ai/pressAI';
 import {
-  applyEditorialCorrection,
   findVerifiableCorrectionEvidence,
   getVerificationStatusLabel,
   resolveArticleVerificationStatus,
 } from '../engine/pressRepercussionEngine';
+import type { DispatchAIOperationFn } from '../ai/aiStateTransaction';
 import { PressInterviewRoom } from './PressInterviewRoom';
 import { PressOutletsDirectory } from './PressOutletsDirectory';
 
@@ -60,7 +60,8 @@ interface NewsViewProps {
   onMarkAllRead: () => void;
   onInspectPlayer: (player: Player) => void;
   onOpenTab: (tab: WorkspaceTab) => void;
-  onApplyPressAIState?: (nextState: GameState) => void;
+  onDispatchAIOperation?: DispatchAIOperationFn;
+  getCareerSessionId?: () => number;
 }
 
 type PressSectionTab = 'edicao' | 'coletiva' | 'redacoes';
@@ -104,9 +105,21 @@ export const NewsView: React.FC<NewsViewProps> = ({
   onMarkAllRead,
   onInspectPlayer,
   onOpenTab,
-  onApplyPressAIState,
+  onDispatchAIOperation,
+  getCareerSessionId,
 }) => {
   const migratedState = useMemo(() => migratePressAIState(state), [state]);
+  const latestStateRef = useRef<GameState>(migratedState);
+  latestStateRef.current = migratedState;
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
   const pressAI = migratedState.pressAI!;
 
   const [activeSection, setActiveSection] = useState<PressSectionTab>('edicao');
@@ -232,38 +245,59 @@ export const NewsView: React.FC<NewsViewProps> = ({
   const mediaPressure = pressAI.publicPressureIndex;
 
   const handleCommissionArticle = async () => {
-    if (!onApplyPressAIState) return;
+    if (!onDispatchAIOperation) return;
     setArticleError(null);
     setArticleFeedback(null);
     setGeneratingArticle(true);
     try {
       const journalist = getLeadJournalistForOutlet(commissionOutlet);
-      const res = await generatePressArticle(migratedState, {
-        outlet: commissionOutlet,
-        journalistId: journalist.id,
-        editorialKind: commissionFormat,
-        eventId: commissionEventId || undefined,
-        customAngle: commissionAngle.trim() || undefined,
-      });
-      if (!res.ok) {
-        setArticleError(
-          res.error?.message ||
-            'Não foi possível gerar esta cobertura agora. Tente novamente.',
-        );
+      const res = await generatePressArticle(
+        latestStateRef.current,
+        {
+          outlet: commissionOutlet,
+          journalistId: journalist.id,
+          editorialKind: commissionFormat,
+          eventId: commissionEventId || undefined,
+          customAngle: commissionAngle.trim() || undefined,
+        },
+        {
+          careerSessionId: getCareerSessionId?.(),
+        },
+      );
+      if (!res.ok || !res.guard || !res.articlePayload) {
+        if (isMountedRef.current) {
+          setArticleError(
+            res.error?.message ||
+              'Não foi possível gerar esta cobertura agora. Tente novamente.',
+          );
+        }
         return;
       }
-      onApplyPressAIState(res.state);
+      const outcome = await onDispatchAIOperation({
+        type: 'press_article_generated',
+        guard: res.guard,
+        payload: res.articlePayload,
+      });
+      if (!isMountedRef.current) return;
+      if (!outcome.applied) {
+        setArticleError(outcome.errorMessage);
+        return;
+      }
       setSelectedCategory('all');
       setCommissionAngle('');
       setArticleFeedback({
-        effects: res.appliedEffects,
-        blockedNote: res.blockedAuthorityNote,
+        effects: outcome.appliedEffects ?? res.appliedEffects,
+        blockedNote: outcome.blockedAuthorityNote ?? res.blockedAuthorityNote,
         fromCache: res.fromCache,
       });
     } catch {
-      setArticleError('Erro de comunicação com a redação. Tente novamente em instantes.');
+      if (isMountedRef.current) {
+        setArticleError('Erro de comunicação com a redação. Tente novamente em instantes.');
+      }
     } finally {
-      setGeneratingArticle(false);
+      if (isMountedRef.current) {
+        setGeneratingArticle(false);
+      }
     }
   };
 
@@ -281,17 +315,15 @@ export const NewsView: React.FC<NewsViewProps> = ({
   };
 
   const handleApplyVerifiableCorrection = (article: NewsArticle) => {
-    if (!onApplyPressAIState) return;
-    const candidate = findVerifiableCorrectionEvidence(migratedState, article);
+    if (!onDispatchAIOperation) return;
+    const candidate = findVerifiableCorrectionEvidence(latestStateRef.current, article);
     if (!candidate) return;
-    const res = applyEditorialCorrection(migratedState, {
+    void onDispatchAIOperation({
+      type: 'press_editorial_correction',
       articleId: article.id,
       correctionNote: candidate.defaultNote,
       verifiableEvidence: candidate.evidence,
     });
-    if (res.ok) {
-      onApplyPressAIState(res.state);
-    }
   };
 
   const pendingRepercussions = useMemo(
@@ -376,7 +408,7 @@ export const NewsView: React.FC<NewsViewProps> = ({
     const relatedPlayer = article.relatedPlayerId
       ? migratedState.players[article.relatedPlayerId]
       : null;
-    const correctionCandidate = onApplyPressAIState
+    const correctionCandidate = onDispatchAIOperation
       ? findVerifiableCorrectionEvidence(migratedState, article)
       : null;
 
@@ -557,12 +589,13 @@ export const NewsView: React.FC<NewsViewProps> = ({
         </div>
 
         {/* SECTION 2: INTERVIEW & PRESS CONFERENCE ROOM */}
-        {activeSection === 'coletiva' && onApplyPressAIState && (
+        {activeSection === 'coletiva' && onDispatchAIOperation && (
           <PressInterviewRoom
             state={migratedState}
             preselectedKind={interviewPresetKind}
             preselectedJournalistId={interviewPresetJournalist}
-            onApplyPressAIState={onApplyPressAIState}
+            onDispatchAIOperation={onDispatchAIOperation}
+            getCareerSessionId={getCareerSessionId}
             onJumpToFrontPage={() => setActiveSection('edicao')}
           />
         )}
@@ -580,7 +613,7 @@ export const NewsView: React.FC<NewsViewProps> = ({
         {activeSection === 'edicao' && (
           <>
             {/* On-Demand Editorial Coverage Bar (collapsible, never auto-calls Gemini) */}
-            {onApplyPressAIState && (
+            {onDispatchAIOperation && (
               <section className="bg-white border border-[#E2E8E5] rounded-xl overflow-hidden">
                 <button
                   type="button"
@@ -820,7 +853,7 @@ export const NewsView: React.FC<NewsViewProps> = ({
                           <span className="text-slate-900">{lead.headlineHint}</span>
                           <span className="text-slate-500"> ({lead.contextNote})</span>
                         </div>
-                        {onApplyPressAIState && (
+                        {onDispatchAIOperation && (
                           <button
                             type="button"
                             onClick={() => {

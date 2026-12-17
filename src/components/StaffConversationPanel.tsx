@@ -24,17 +24,18 @@ import {
   deriveStaffProfessionalIdentity,
   getOrCreateStaffConversation,
   getStaffContextualQuickTopics,
-  recordStaffRecommendationDecision,
   resolveStaffMember,
   sendStaffDialogueMessage,
 } from '../ai/staffAI';
+import type { DispatchAIOperationFn } from '../ai/aiStateTransaction';
 import { CharacterPortrait } from './CharacterPortrait';
 
 interface StaffConversationPanelProps {
   state: GameState;
   staffId: string;
   club: Club | null;
-  onApplyNextState: (nextState: GameState) => void;
+  onDispatchAIOperation: DispatchAIOperationFn;
+  getCareerSessionId?: () => number;
   onOpenTechnicalMeeting?: () => void;
   compactHeader?: boolean;
 }
@@ -70,7 +71,8 @@ export const StaffConversationPanel: React.FC<StaffConversationPanelProps> = ({
   state,
   staffId,
   club,
-  onApplyNextState,
+  onDispatchAIOperation,
+  getCareerSessionId,
   onOpenTechnicalMeeting,
   compactHeader = false,
 }) => {
@@ -86,6 +88,14 @@ export const StaffConversationPanel: React.FC<StaffConversationPanelProps> = ({
   const feedRef = useRef<HTMLDivElement | null>(null);
   const latestStateRef = useRef<GameState>(state);
   latestStateRef.current = state;
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const member = useMemo(() => resolveStaffMember(state, staffId), [state, staffId]);
   const identity = useMemo(
@@ -143,25 +153,49 @@ export const StaffConversationPanel: React.FC<StaffConversationPanelProps> = ({
     setIsSending(true);
     setErrorBanner(null);
 
-    const res = await sendStaffDialogueMessage(latestStateRef.current, staffId, text);
-    setIsSending(false);
+    const res = await sendStaffDialogueMessage(latestStateRef.current, staffId, text, {
+      careerSessionId: getCareerSessionId?.(),
+    });
 
     if (!res.ok) {
+      if (isMountedRef.current) {
+        setIsSending(false);
+        setErrorBanner({
+          message: res.error.message,
+          retryable: res.error.retryable,
+          lastAttemptText: text,
+        });
+      }
+      return;
+    }
+
+    const outcome = await onDispatchAIOperation({
+      type: 'staff_dialogue_turn',
+      guard: res.guard,
+      payload: res.turnPayload,
+    });
+
+    if (!isMountedRef.current) return;
+    setIsSending(false);
+
+    if (!outcome.applied) {
       setErrorBanner({
-        message: res.error.message,
-        retryable: res.error.retryable,
+        message: outcome.errorMessage,
+        retryable: outcome.retryable,
         lastAttemptText: text,
       });
       return;
     }
 
     setDraft('');
-    onApplyNextState(res.nextState);
   };
 
   const handleDecideRecommendation = (recId: string, decision: 'aceita' | 'rejeitada') => {
-    const next = recordStaffRecommendationDecision(latestStateRef.current, recId, decision);
-    onApplyNextState(next);
+    void onDispatchAIOperation({
+      type: 'staff_recommendation_decision',
+      recommendationId: recId,
+      decision,
+    });
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {

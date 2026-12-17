@@ -10,4 +10,6 @@ export * from './presidentAI';
 export * from './playerAI';
 export * from './staffAI';
 export * from './pressAI';
+export * from './aiStateGuard';
+export * from './aiStateTransaction';
 export * from '../engine/pressRepercussionEngine';
