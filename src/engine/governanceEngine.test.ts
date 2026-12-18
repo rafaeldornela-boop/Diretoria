@@ -1,15 +1,22 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { createNewGameState, advanceRoundAndSimulateOthers } from './seasonEngine';
+import {
+  createNewGameState,
+  advanceRoundAndSimulateOthers,
+  startNextSeason,
+} from './seasonEngine';
 import { authorizeExecutiveAction, migrateGovernanceState, ORG_MEMBER_IDS } from './governanceEngine';
 import {
+  applyCEOSeasonPlan,
   approveAndStartStrategicProject,
   cancelStrategicProject,
   computeFinancialProjections,
   ensureFinancialGovernanceFields,
+  evaluateInstitutionalObjectives,
   executeAuthorizedBudgetReallocation,
   executeAuthorizedYouthInvestment,
   executeRoutineMaintenance,
+  getCEOSeasonPlanDefaults,
   proposeStrategicProject,
   submitProjectForApproval,
   updateFinancialPolicy,
@@ -203,5 +210,80 @@ describe('Etapa 3 — Finanças, Governança Institucional, Projetos e Objetivos
     assert.equal(obj.currentValue, club.balance);
     assert.equal(obj.status, club.balance >= 1_000_000 ? 'atingido' : 'em_andamento');
     assert.ok((obj.counselorNote || '').length > 0);
+  });
+
+  it('6. CEO season planning sets budgets and goals, emits milestone news on hit/miss, and resets requirement each new season', () => {
+    let state = createNewGameState('flamengo', undefined, {
+      worldSeed: 7006,
+      ownerName: 'Rafael Dornela',
+    });
+    assert.equal(state.governance?.seasonPlanCompletedSeason, undefined);
+
+    const defaults = getCEOSeasonPlanDefaults(state);
+    assert.ok(defaults.totalBudgetPool > 0);
+    assert.ok(defaults.objectives.length >= 4);
+
+    const chosenTransfer = 12_500_000;
+    const chosenWage = 950_000;
+    const chosenReserve = 3_000_000;
+    const startBalance = state.clubs[state.userClubId].balance;
+
+    state = applyCEOSeasonPlan(state, {
+      transferBudget: chosenTransfer,
+      wageBudget: chosenWage,
+      minCashReserve: chosenReserve,
+      objectives: [
+        {
+          id: 'obj_esp_s1',
+          category: 'esportivo',
+          title: 'Conquistar o título da Série A',
+          description: 'Meta escolhida pelo CEO.',
+          metricKey: 'league_position',
+          targetValue: 1,
+          unit: 'posicao',
+          lowerIsBetter: true,
+        },
+        {
+          id: 'obj_fin_s1',
+          category: 'financeiro',
+          title: 'Fechar com caixa forte',
+          description: 'Meta de caixa.',
+          metricKey: 'club_balance',
+          targetValue: startBalance + 5_000_000,
+          unit: 'dinheiro',
+          lowerIsBetter: false,
+        },
+      ],
+    });
+
+    assert.equal(state.clubs[state.userClubId].transferBudget, chosenTransfer);
+    assert.equal(state.clubs[state.userClubId].wageBudget, chosenWage);
+    assert.equal(state.governance?.financialPolicy?.minCashReserve, chosenReserve);
+    assert.equal(state.governance?.seasonPlanCompletedSeason, 1);
+    assert.equal(
+      state.governance?.objectives?.filter((o) => o.season === 1).length,
+      2,
+    );
+    assert.ok(state.newsFeed.some((n) => n.id === 'news_ceo_plan_s1'));
+
+    // Simulate reaching the financial target on round 5 -> milestone news emitted once
+    const reachedState = {
+      ...state,
+      currentRound: 5,
+      clubs: {
+        ...state.clubs,
+        [state.userClubId]: {
+          ...state.clubs[state.userClubId],
+          balance: startBalance + 6_000_000,
+        },
+      },
+    };
+    const afterHit = evaluateInstitutionalObjectives(reachedState, { emitMilestoneNews: true });
+    assert.ok(afterHit.newsFeed.some((n) => n.id === 'news_obj_hit_obj_fin_s1_s1'));
+
+    // Next season keeps seasonPlanCompletedSeason at 1 (< 2) so CEO must set Season 2 goals & budgets
+    const nextSeason = startNextSeason(afterHit);
+    assert.equal(nextSeason.season, 2);
+    assert.ok((nextSeason.governance?.seasonPlanCompletedSeason ?? 0) < nextSeason.season);
   });
 });

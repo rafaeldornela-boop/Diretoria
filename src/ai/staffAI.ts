@@ -1368,14 +1368,15 @@ export function migrateStaffAIState(state: GameState): GameState {
     ...(existing.conversations || {}),
   };
 
-  // Isolate memory if a different coach name now holds COACH_CONTACT_ID
-  const coachConv = nextConversations[COACH_CONTACT_ID];
-  const currentCoach = members.find((m) => m.staffId === COACH_CONTACT_ID);
-  if (coachConv && currentCoach && coachConv.personName !== currentCoach.name) {
-    const archiveKey = `${COACH_CONTACT_ID}__former_${normalizePromptKey(coachConv.personName).replace(/\s+/g, '_')}`;
-    nextConversations[archiveKey] = coachConv;
-    nextConversations[COACH_CONTACT_ID] = createInitialStaffConversation(state, currentCoach);
-    changed = true;
+  // Isolate memory whenever a different person now holds any coaching or executive staff role
+  for (const currentMember of members) {
+    const existingConv = nextConversations[currentMember.staffId];
+    if (existingConv && existingConv.personName !== currentMember.name) {
+      const archiveKey = `${currentMember.staffId}__former_${normalizePromptKey(existingConv.personName).replace(/\s+/g, '_')}`;
+      nextConversations[archiveKey] = existingConv;
+      nextConversations[currentMember.staffId] = createInitialStaffConversation(state, currentMember);
+      changed = true;
+    }
   }
 
   // Ensure version & arrays are safe on legacy/partial saves

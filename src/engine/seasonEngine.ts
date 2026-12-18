@@ -100,6 +100,11 @@ import {
   advanceStrategicProjectsRound,
   ensureFinancialGovernanceFields,
 } from './financialGovernanceEngine';
+import {
+  ensureStaffMarketState,
+  generateProceduralScouts,
+  refreshStaffMarket,
+} from './staffMarketEngine';
 import { formatMoney } from '../utils/format';
 
 export const TOTAL_SEASON_ROUNDS = 32;
@@ -425,6 +430,7 @@ export function createInitialStandings(
 
 export interface CreateNewGameOptions {
   worldSeed?: number;
+  ownerName?: string;
 }
 
 export function createNewGameState(
@@ -432,7 +438,7 @@ export function createNewGameState(
   customClub?: CustomClubOptions,
   options?: CreateNewGameOptions,
 ): GameState {
-  const { leagues, clubs: rawClubs, players: rawPlayers, scouts } = generateWorldDatabase(customClub);
+  const { leagues, clubs: rawClubs, players: rawPlayers } = generateWorldDatabase(customClub);
   const targetClubId = customClub ? 'hometown_fc' : userClubId;
   const worldSeed =
     options?.worldSeed ??
@@ -440,6 +446,8 @@ export function createNewGameState(
       targetClubId,
       customClub ? `${customClub.clubName}_${customClub.cityName}` : undefined,
     );
+  const resolvedOwnerName = customClub?.ownerName ?? options?.ownerName;
+  const scouts = generateProceduralScouts(worldSeed, resolvedOwnerName ? [resolvedOwnerName] : []);
 
   const youthInit = initializeWorldYouthAcademies({
     clubs: rawClubs,
@@ -513,7 +521,7 @@ export function createNewGameState(
     },
   ];
 
-  const { town, owner } = createInitialTownAndOwner(userClub, customClub?.ownerName);
+  const { town, owner } = createInitialTownAndOwner(userClub, resolvedOwnerName, worldSeed);
 
   const captureInit = initializeWorldCaptureNetworks({
     clubs,
@@ -560,14 +568,16 @@ export function createNewGameState(
   baseState.proposals = generateRoundProposals(baseState);
   baseState.conversations = createInitialConversations(baseState);
   baseState.newsFeed = createInitialNewsFeed(baseState);
-  return ensureFinancialGovernanceFields(
-    migrateGovernanceState(
-      migratePressAIState(
-        migrateStaffAIState(
-          migratePlayerAIDialoguesState(
-            migrateClubPresidentState(
-              initializeAutonomousMarketState(
-                initializeBehavioralSystem(initializeFootballEcosystem(baseState)),
+  return ensureStaffMarketState(
+    ensureFinancialGovernanceFields(
+      migrateGovernanceState(
+        migratePressAIState(
+          migrateStaffAIState(
+            migratePlayerAIDialoguesState(
+              migrateClubPresidentState(
+                initializeAutonomousMarketState(
+                  initializeBehavioralSystem(initializeFootballEcosystem(baseState)),
+                ),
               ),
             ),
           ),
@@ -1685,13 +1695,15 @@ export function startNextSeason(state: GameState): GameState {
     userPromoted,
   });
   const afterBehaviorSeason = advanceBehavioralSeason(afterNegs, state.season, nextSeasonNum);
-  return ensureFinancialGovernanceFields(
-    migrateGovernanceState(
-      migratePressAIState(
-        migrateStaffAIState(
-          migratePlayerAIDialoguesState(
-            migrateClubPresidentState(
-              advanceAutonomousMarketSeason(afterBehaviorSeason, state.season, nextSeasonNum),
+  return refreshStaffMarket(
+    ensureFinancialGovernanceFields(
+      migrateGovernanceState(
+        migratePressAIState(
+          migrateStaffAIState(
+            migratePlayerAIDialoguesState(
+              migrateClubPresidentState(
+                advanceAutonomousMarketSeason(afterBehaviorSeason, state.season, nextSeasonNum),
+              ),
             ),
           ),
         ),

@@ -26,6 +26,7 @@ import {
   ClubFacilities,
   ClubStaffCoach,
   ClubTransferOffer,
+  CoachCandidate,
   ConversationCategory,
   CustomClubOptions,
   GameScreen,
@@ -38,6 +39,7 @@ import {
   Scout,
   ScoutingMissionCriteria,
   ScoutingRegion,
+  StaffCandidate,
   TacticsConfig,
   TownProjects,
   WorkspaceTab,
@@ -69,6 +71,14 @@ import {
   resolveExecutiveProposal,
   upgradeTownProject,
 } from './engine/hometownEngine';
+import {
+  dismissClubCoach,
+  dismissClubScout,
+  dismissClubStaffMember,
+  ensureStaffMarketState,
+  hireClubStaffMember,
+  refreshStaffMarket,
+} from './engine/staffMarketEngine';
 import {
   COACH_CONTACT_ID,
   createInitialConversations,
@@ -160,6 +170,7 @@ import {
 } from './ai/pressAI';
 import { migrateGovernanceState } from './engine/governanceEngine';
 import {
+  applyCEOSeasonPlan,
   approveAndStartStrategicProject,
   cancelStrategicProject,
   ensureFinancialGovernanceFields,
@@ -173,6 +184,7 @@ import {
   submitProjectForApproval,
   updateFinancialPolicy,
   upsertInstitutionalObjective,
+  type CEOSeasonPlanInput,
 } from './engine/financialGovernanceEngine';
 import { getYouthFacilityUpgradeCost } from './engine/youthAcademyEngine';
 import {
@@ -190,7 +202,7 @@ import { SquadView } from './components/SquadView';
 import { YouthAcademyView } from './components/YouthAcademyView';
 import { NewsView } from './components/NewsView';
 import { ConversationsView, ConversationTarget } from './components/ConversationsView';
-import { HometownView } from './components/HometownView';
+import { HometownSubTab, HometownView } from './components/HometownView';
 import { TacticsView } from './components/TacticsView';
 import { PostMatchReportView } from './components/PostMatchReportView';
 import { TransfersView } from './components/TransfersView';
@@ -200,6 +212,7 @@ import { StatsAndLeaguesView } from './components/StatsAndLeaguesView';
 import { PlayerDetailModal } from './components/PlayerDetailModal';
 import { TransferNegotiationModal } from './components/TransferNegotiationModal';
 import { SeasonEndModal } from './components/SeasonEndModal';
+import { SeasonPlanningModal } from './components/SeasonPlanningModal';
 
 const STORAGE_KEY = 'tatica_pro_3d_save_v2';
 const IDB_NAME = 'diretoria_saves_db';
@@ -218,8 +231,16 @@ function migrateParsedSave(parsed: GameState | null | undefined): GameState | nu
     ) {
       const club = parsed.clubs[parsed.userClubId];
       const isLowerTier = club?.leagueId === 'br_d' || club?.leagueId === 'br_c';
-      if (!Array.isArray(parsed.owner.staff) || parsed.owner.staff.length === 0) {
-        parsed.owner.staff = createInitialClubStaff(isLowerTier);
+      if (
+        (!Array.isArray(parsed.owner.staff) || parsed.owner.staff.length === 0) &&
+        (!Array.isArray(parsed.owner.vacantStaffRoles) || parsed.owner.vacantStaffRoles.length === 0)
+      ) {
+        parsed.owner.staff = createInitialClubStaff(
+          isLowerTier,
+          `${parsed.userClubId}_${parsed.worldSeed ?? 2026}`,
+          [parsed.owner.name, parsed.owner.coach?.name].filter(Boolean),
+          club?.reputation,
+        );
       }
       if (parsed.owner.coach && parsed.owner.coach.trust === undefined) {
         parsed.owner.coach.trust = 76;
@@ -233,21 +254,24 @@ function migrateParsedSave(parsed: GameState | null | undefined): GameState | nu
       if (!Array.isArray(parsed.newsFeed) || parsed.newsFeed.length === 0) {
         parsed.newsFeed = createInitialNewsFeed(parsed);
       }
-      return ensureFinancialGovernanceFields(
-        migrateGovernanceState(
-        migratePressAIState(
-          migrateStaffAIState(
-            migratePlayerAIDialoguesState(
-              migrateClubPresidentState(
-                migrateAutonomousMarketState(
-                  migrateBehavioralSystemState(
-                    migrateLoanSystemState(
-                      migrateNegotiationState(
-                        migrateScoutingState(
-                          migrateFootballEcosystemState(
-                            migrateYouthDevelopmentState(
-                              migrateCaptureNetworkState(
-                                migrateYouthAcademyState(migrateGameStateIdentity(parsed)),
+      const migrated = ensureStaffMarketState(
+        ensureFinancialGovernanceFields(
+          migrateGovernanceState(
+            migratePressAIState(
+              migrateStaffAIState(
+                migratePlayerAIDialoguesState(
+                  migrateClubPresidentState(
+                    migrateAutonomousMarketState(
+                      migrateBehavioralSystemState(
+                        migrateLoanSystemState(
+                          migrateNegotiationState(
+                            migrateScoutingState(
+                              migrateFootballEcosystemState(
+                                migrateYouthDevelopmentState(
+                                  migrateCaptureNetworkState(
+                                    migrateYouthAcademyState(migrateGameStateIdentity(parsed)),
+                                  ),
+                                ),
                               ),
                             ),
                           ),
@@ -260,8 +284,21 @@ function migrateParsedSave(parsed: GameState | null | undefined): GameState | nu
             ),
           ),
         ),
-        ),
       );
+      if (
+        migrated.currentRound > 1 &&
+        migrated.governance &&
+        migrated.governance.seasonPlanCompletedSeason === undefined
+      ) {
+        return {
+          ...migrated,
+          governance: {
+            ...migrated.governance,
+            seasonPlanCompletedSeason: migrated.season,
+          },
+        };
+      }
+      return migrated;
     }
   } catch {
     return null;
@@ -401,6 +438,7 @@ export default function App() {
     isAutostart ? 'playing' : 'title',
   );
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('overview');
+  const [hometownInitialSubTab, setHometownInitialSubTab] = useState<HometownSubTab>('town');
   const [youthInitialSection, setYouthInitialSection] = useState<
     'academy' | 'development' | 'capture'
   >('academy');
@@ -541,10 +579,13 @@ export default function App() {
     leagueStandings.findIndex((s) => s.clubId === userClub.id) + 1;
 
   // Career Handlers
-  const handleStartNewCareer = (clubId: string) => {
+  const handleStartNewCareer = (clubId: string, ownerName?: string) => {
     careerSessionIdRef.current += 1;
     const careerSeed = (Math.floor(Math.random() * 1_900_000_000) + 1) ^ (Date.now() & 0x3fffffff);
-    const fresh = createNewGameState(clubId, undefined, { worldSeed: Math.abs(careerSeed) || 1 });
+    const fresh = createNewGameState(clubId, undefined, {
+      worldSeed: Math.abs(careerSeed) || 1,
+      ownerName,
+    });
     latestGameStateRef.current = fresh;
     savedCareerRef.current = fresh;
     setHasSavedCareer(true);
@@ -721,10 +762,14 @@ export default function App() {
     setGameState((prev) => injectOwnerCapital(prev, amount));
   };
 
-  const handleHireCoach = (coach: ClubStaffCoach) => {
+  const handleHireCoach = (coach: ClubStaffCoach | CoachCandidate) => {
+    const signingFee = 'signingFee' in coach ? coach.signingFee : 0;
     setGameState((prev) => {
-      const next = hireClubCoach(prev, coach);
-      if (next === prev) return next;
+      const next = hireClubCoach(prev, coach, { signingFee, chargeSeverance: true });
+      if (next === prev) {
+        showToast('Saldo insuficiente para contratar este técnico no momento.');
+        return prev;
+      }
       const withCoachMemoryIsolated = migrateStaffAIState(next);
       return recordPresidentInstitutionalDecision(
         withCoachMemoryIsolated,
@@ -733,6 +778,73 @@ export default function App() {
         8,
       );
     });
+  };
+
+  const handleDismissCoach = () => {
+    const res = dismissClubCoach(latestGameStateRef.current);
+    if (!res.ok) {
+      showToast(res.message);
+      return;
+    }
+    const isolated = migrateStaffAIState(res.nextState);
+    const recorded = recordPresidentInstitutionalDecision(
+      isolated,
+      `Desligamento no comando técnico: ${latestGameStateRef.current.owner.coach.name} foi dispensado.`,
+      'neutro',
+      6,
+    );
+    latestGameStateRef.current = recorded;
+    setGameState(recorded);
+    showToast(res.message);
+  };
+
+  const handleDismissStaffMember = (staffId: string) => {
+    const res = dismissClubStaffMember(latestGameStateRef.current, staffId);
+    if (!res.ok) {
+      showToast(res.message);
+      return;
+    }
+    const isolated = migrateStaffAIState(res.nextState);
+    latestGameStateRef.current = isolated;
+    setGameState(isolated);
+    showToast(res.message);
+  };
+
+  const handleHireStaffMember = (candidate: StaffCandidate) => {
+    const res = hireClubStaffMember(latestGameStateRef.current, candidate);
+    if (!res.ok) {
+      showToast(res.message);
+      return;
+    }
+    const isolated = migrateStaffAIState(res.nextState);
+    latestGameStateRef.current = isolated;
+    setGameState(isolated);
+    showToast(res.message);
+  };
+
+  const handleRefreshStaffMarket = () => {
+    setGameState((prev) => {
+      const next = refreshStaffMarket(prev);
+      latestGameStateRef.current = next;
+      return next;
+    });
+  };
+
+  const handleDismissScout = (scoutId: string) => {
+    const res = dismissClubScout(latestGameStateRef.current, scoutId);
+    if (!res.ok) {
+      showToast(res.message);
+      return;
+    }
+    latestGameStateRef.current = res.nextState;
+    setGameState(res.nextState);
+    showToast(res.message);
+  };
+
+  const handleOpenStaffManagement = () => {
+    setHometownInitialSubTab('staff');
+    setActiveTab('hometown');
+    setNavDrawerOpen(false);
   };
 
   const handleToggleDelegateCoach = () => {
@@ -1475,7 +1587,20 @@ export default function App() {
       return next;
     });
     setActiveTab('overview');
-    showToast(`Temporada ${gameState.season + 1} iniciada!`);
+    showToast(`Temporada ${gameState.season + 1} iniciada! Defina as metas e o orçamento.`);
+  };
+
+  const handleConfirmSeasonPlan = (plan: CEOSeasonPlanInput) => {
+    setGameState((prev) => {
+      const next = applyCEOSeasonPlan(prev, plan);
+      latestGameStateRef.current = next;
+      savedCareerRef.current = next;
+      void persistSaveState(next);
+      return next;
+    });
+    showToast(
+      `Plano da Temporada ${gameState.season} definido: ${plan.objectives.length} metas · Transf. ${formatMoney(plan.transferBudget)} · Folha ${formatMoney(plan.wageBudget)}/sem.`,
+    );
   };
 
   if (screen === 'title') {
@@ -1821,10 +1946,14 @@ export default function App() {
             nextFixture={nextFixture}
             opponentClub={opponentClub}
             lastMatch={gameState.lastMatchResult}
-            onNavigate={(tab) => setActiveTab(tab)}
+            onNavigate={(tab) => {
+              if (tab === 'hometown') setHometownInitialSubTab('town');
+              setActiveTab(tab);
+            }}
             onOpenPresidentOffice={() =>
               handleOpenConversation('president', CLUB_PRESIDENT_CONTACT_ID)
             }
+            onOpenStaffManagement={handleOpenStaffManagement}
             onOpenConversation={handleOpenConversation}
             onResolveProposal={handleResolveProposal}
             onApproveProject={handleApproveStrategicProject}
@@ -1935,18 +2064,23 @@ export default function App() {
                 onDispatchAIOperation={handleDispatchAIOperation}
                 getCareerSessionId={getCareerSessionId}
                 onInspectPlayer={setInspectedPlayer}
-                onOpenStaffMarket={() => setActiveTab('hometown')}
+                onOpenStaffMarket={handleOpenStaffManagement}
               />
             )}
 
             {activeTab === 'hometown' && (
               <HometownView
                 state={gameState}
+                initialSubTab={hometownInitialSubTab}
                 onUpgradeTown={handleUpgradeTown}
                 onResolveProposal={handleResolveProposal}
                 onBuyAsset={handleBuyAsset}
                 onInjectCapital={handleInjectCapital}
                 onHireCoach={handleHireCoach}
+                onDismissCoach={handleDismissCoach}
+                onDismissStaffMember={handleDismissStaffMember}
+                onHireStaffMember={handleHireStaffMember}
+                onRefreshStaffMarket={handleRefreshStaffMarket}
                 onToggleDelegateCoach={handleToggleDelegateCoach}
                 onPromoteHeir={handlePromoteHeir}
                 onPassTorch={handlePassTorch}
@@ -2000,6 +2134,7 @@ export default function App() {
                 clubs={gameState.clubs}
                 userClub={userClub}
                 onHireScout={handleHireScout}
+                onDismissScout={handleDismissScout}
                 onAssignScout={handleAssignScout}
                 onCreateMission={handleCreateMission}
                 onUpdateMission={handleUpdateMission}
@@ -2131,6 +2266,15 @@ export default function App() {
           onStartNextSeason={handleStartNextSeason}
         />
       )}
+
+      {!isSeasonOver &&
+        (gameState.governance?.seasonPlanCompletedSeason ?? 0) < gameState.season && (
+          <SeasonPlanningModal
+            key={`season_plan_${gameState.season}_${gameState.userClubId}`}
+            state={gameState}
+            onConfirm={handleConfirmSeasonPlan}
+          />
+        )}
 
       {/* Mobile Bottom Tab Bar (Thumb-Zone Navigation, <=15% total sticky height) */}
       <nav

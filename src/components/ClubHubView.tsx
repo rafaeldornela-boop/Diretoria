@@ -1,30 +1,18 @@
 import React, { useMemo, useState } from 'react';
 import {
-  AlertCircle,
   ArrowRight,
-  BarChart3,
-  Binoculars,
-  Building2,
   Calendar as CalendarIcon,
   CheckCircle2,
   ChevronRight,
-  Clock,
-  DollarSign,
   FastForward,
-  GraduationCap,
   Home,
-  Landmark,
   MessageSquare,
-  Newspaper,
   Plane,
   Play,
   ShieldCheck,
-  ShoppingBag,
   SkipForward,
-  Sliders,
-  Target,
   Trophy,
-  Users,
+  UserCheck,
 } from 'lucide-react';
 import {
   Club,
@@ -35,7 +23,6 @@ import {
   WorkspaceTab,
 } from '../types/game';
 import { ClubCrest } from './ClubCrest';
-import { TOWN_TIER_LABELS } from '../engine/hometownEngine';
 import {
   buildCEOCabinetData,
   type CabinetPriority,
@@ -61,6 +48,7 @@ interface ClubHubViewProps {
   lastMatch: Fixture | null;
   onNavigate: (tab: WorkspaceTab) => void;
   onOpenPresidentOffice?: () => void;
+  onOpenStaffManagement?: () => void;
   onOpenConversation?: (category: ConversationCategory, contactId: string) => void;
   onResolveProposal?: (proposalId: string, approve: boolean) => void;
   onApproveProject?: (projectId: string) => void;
@@ -74,16 +62,6 @@ interface ClubHubViewProps {
   onOpenMatchReport: (fixtureId?: string) => void;
   onSimulateRound: () => void;
   onSimulateToSeasonEnd: () => void;
-}
-
-interface SectorLink {
-  key?: string;
-  id: WorkspaceTab;
-  title: string;
-  meta: string;
-  alertText?: string;
-  icon: React.ComponentType<{ className?: string }>;
-  onClick?: () => void;
 }
 
 const PRIORITY_BADGE: Record<CabinetPriority, { label: string; className: string }> = {
@@ -116,6 +94,7 @@ export const ClubHubView: React.FC<ClubHubViewProps> = ({
   lastMatch,
   onNavigate,
   onOpenPresidentOffice,
+  onOpenStaffManagement,
   onOpenConversation,
   onResolveProposal,
   onApproveProject,
@@ -134,118 +113,11 @@ export const ClubHubView: React.FC<ClubHubViewProps> = ({
   const seasonFinished = state.currentRound > state.totalRounds;
   const shortLeagueName = leagueName.replace('Brasileirão ', '');
   const ownerName = state.owner.name;
-  const coachName = state.owner.coach.name;
-  const delegateCoach = state.owner.delegateLineupToCoach;
 
   const cabinet = useMemo(() => buildCEOCabinetData(state), [state]);
   const [selectedStaffId, setSelectedStaffId] = useState<string>('rep_coach');
   const activeStaffReport =
     cabinet.staffReports.find((r) => r.id === selectedStaffId) || cabinet.staffReports[0];
-
-  const sectorGroups: Array<{ title: string; items: SectorLink[] }> = [
-    {
-      title: 'Futebol & Campo',
-      items: [
-        {
-          id: 'squad',
-          title: 'Elenco Principal',
-          meta:
-            loanedOutCount > 0
-              ? `${squadCount} atletas · ${loanedOutCount} cedidos`
-              : `${squadCount} atletas`,
-          icon: Users,
-        },
-        {
-          id: 'tactics',
-          title: 'Diretrizes Táticas',
-          meta: `${userClub.tactics.formation} · ${delegateCoach ? 'Autônomo' : 'Direto'}`,
-          icon: Sliders,
-        },
-        {
-          id: 'youth',
-          title: 'Categorias de Base',
-          meta: `${youthCount} jovens`,
-          alertText: youthAlertsCount > 0 ? `${youthAlertsCount} alertas` : undefined,
-          icon: GraduationCap,
-        },
-        {
-          id: 'calendar',
-          title: 'Calendário',
-          meta: `Semana ${Math.min(state.currentRound, state.totalRounds)}/${state.totalRounds}`,
-          icon: CalendarIcon,
-        },
-        {
-          id: 'stats',
-          title: 'Ligas & Copas',
-          meta: `${userRank}º na ${shortLeagueName}`,
-          icon: BarChart3,
-        },
-      ],
-    },
-    {
-      title: 'Mercado & Finanças',
-      items: [
-        {
-          id: 'transfers',
-          title: 'Contratações',
-          meta: `Verba ${formatMoney(userClub.transferBudget)}`,
-          icon: ShoppingBag,
-        },
-        {
-          id: 'scouting',
-          title: 'Olheiros',
-          meta: `${activeScoutsCount} olheiros · ${scoutReportsCount} relat.`,
-          icon: Binoculars,
-        },
-        {
-          id: 'finances',
-          title: 'Finanças & Governança',
-          meta: `Caixa ${formatMoney(userClub.balance)}`,
-          icon: DollarSign,
-        },
-      ],
-    },
-    {
-      title: 'Governança & Clube',
-      items: [
-        {
-          key: 'president_office',
-          id: 'conversations',
-          title: 'Conselho Consultivo',
-          meta: state.clubPresident
-            ? `${state.clubPresident.identity.name} · Consultivo`
-            : 'Conselho Consultivo',
-          icon: Landmark,
-          onClick: onOpenPresidentOffice,
-        },
-        {
-          id: 'hometown',
-          title: 'Cidade & Dono',
-          meta: `${state.town.cityName} · ${TOWN_TIER_LABELS[state.town.tier]}`,
-          alertText:
-            pendingProposalsCount > 0
-              ? `${pendingProposalsCount} pendências`
-              : undefined,
-          icon: Building2,
-        },
-        {
-          id: 'conversations',
-          title: 'Conversas',
-          meta: `Técnico ${coachName}`,
-          icon: MessageSquare,
-        },
-        {
-          id: 'news',
-          title: 'Imprensa',
-          meta: unreadNewsCount > 0 ? `${unreadNewsCount} não lidas` : 'Em dia',
-          alertText: unreadNewsCount > 0 ? `${unreadNewsCount} novas` : undefined,
-          icon: Newspaper,
-        },
-      ],
-    },
-  ];
-
-  const policy = state.governance?.financialPolicy;
 
   return (
     <div className="space-y-6">
@@ -281,7 +153,7 @@ export const ClubHubView: React.FC<ClubHubViewProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-3 gap-4 sm:gap-6 pt-3 lg:pt-0 border-t lg:border-t-0 border-[#EDF2EF] shrink-0">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 sm:gap-6 pt-3 lg:pt-0 border-t lg:border-t-0 border-[#EDF2EF] shrink-0">
           <div>
             <div className="text-[11px] text-slate-500">Caixa do Clube</div>
             <div className="font-mono font-bold text-sm sm:text-base text-slate-900 tabular-nums">
@@ -301,6 +173,12 @@ export const ClubHubView: React.FC<ClubHubViewProps> = ({
             </div>
           </div>
           <div>
+            <div className="text-[11px] text-slate-500">Reputação</div>
+            <div className="font-mono font-bold text-sm sm:text-base text-slate-900 tabular-nums">
+              {cabinet.snapshot.institutional.reputation}
+            </div>
+          </div>
+          <div>
             <div className="text-[11px] text-slate-500">Torcida</div>
             <div className="font-mono font-bold text-sm sm:text-base text-slate-900 tabular-nums">
               {cabinet.snapshot.institutional.fanApproval}%
@@ -309,256 +187,143 @@ export const ClubHubView: React.FC<ClubHubViewProps> = ({
         </div>
       </section>
 
-      {/* AREA A: Visão Executiva (6 concise pulse cards) + Match Control */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-        {/* 6 Executive Pulse Summaries */}
-        <div className="lg:col-span-7 bg-white border border-[#E2E8E5] rounded-2xl p-5 shadow-[var(--shadow-card)] space-y-4">
+      {/* Next Match & Calendar Progression Card */}
+      <section className="bg-white border border-[#E2E8E5] rounded-2xl p-5 shadow-[var(--shadow-card)] flex flex-col lg:flex-row lg:items-center justify-between gap-4 relative overflow-hidden">
+        <div className="space-y-3 flex-1 min-w-0">
           <div className="flex items-center justify-between gap-2">
-            <h2 className="font-display text-base font-bold text-slate-900">
-              A. Visão Executiva do Clube
-            </h2>
-            <span className="text-[11px] text-slate-500">
-              Síntese gerencial em tempo real
-            </span>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+            <div className="text-xs font-semibold text-[#0F764A] flex items-center gap-1.5">
+              <Trophy className="w-3.5 h-3.5" />
+              <span>
+                {nextFixture
+                  ? `${nextFixture.competitionName || leagueName} · Sem. ${state.currentRound}`
+                  : seasonFinished
+                    ? `Temporada ${state.season} concluída`
+                    : `Semana ${state.currentRound} · Janela de copas`}
+              </span>
+            </div>
             <button
               type="button"
-              onClick={() => onNavigate('stats')}
-              className="text-left p-3 rounded-xl bg-[#F8FAF9] hover:bg-[#EDF2EF] border border-[#E2E8E5] transition-colors cursor-pointer"
+              onClick={() => onNavigate('calendar')}
+              className="text-xs font-semibold text-slate-600 hover:text-[#0F764A] inline-flex items-center gap-1 cursor-pointer"
             >
-              <div className="text-[11px] font-semibold text-[#0F764A]">Esportivo</div>
-              <div className="text-sm font-bold text-slate-900 mt-0.5 font-mono tabular-nums">
-                {cabinet.snapshot.sporting.rank}º · {cabinet.snapshot.sporting.recordLabel}
-              </div>
-              <div className="text-[11px] text-slate-500 mt-1 line-clamp-2">
-                {cabinet.snapshot.sporting.summary}
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onNavigate('finances')}
-              className="text-left p-3 rounded-xl bg-[#F8FAF9] hover:bg-[#EDF2EF] border border-[#E2E8E5] transition-colors cursor-pointer"
-            >
-              <div className="text-[11px] font-semibold text-[#0F764A]">Saúde Financeira</div>
-              <div
-                className={`text-sm font-bold mt-0.5 font-mono tabular-nums ${
-                  cabinet.snapshot.financial.riskLevel === 'critico'
-                    ? 'text-rose-700'
-                    : cabinet.snapshot.financial.riskLevel === 'atencao'
-                      ? 'text-amber-700'
-                      : 'text-slate-900'
-                }`}
-              >
-                {cabinet.snapshot.financial.weeklyNet >= 0 ? '+' : ''}
-                {formatMoney(cabinet.snapshot.financial.weeklyNet)}/sem
-              </div>
-              <div className="text-[11px] text-slate-500 mt-1 line-clamp-2">
-                {cabinet.snapshot.financial.summary}
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={onOpenPresidentOffice}
-              className="text-left p-3 rounded-xl bg-[#F8FAF9] hover:bg-[#EDF2EF] border border-[#E2E8E5] transition-colors cursor-pointer"
-            >
-              <div className="text-[11px] font-semibold text-[#0F764A]">Clima Institucional</div>
-              <div className="text-sm font-bold text-slate-900 mt-0.5 font-mono tabular-nums">
-                Rep. {cabinet.snapshot.institutional.reputation} · Torcida{' '}
-                {cabinet.snapshot.institutional.fanApproval}%
-              </div>
-              <div className="text-[11px] text-slate-500 mt-1 line-clamp-2">
-                {cabinet.snapshot.institutional.summary}
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onNavigate('squad')}
-              className="text-left p-3 rounded-xl bg-[#F8FAF9] hover:bg-[#EDF2EF] border border-[#E2E8E5] transition-colors cursor-pointer"
-            >
-              <div className="text-[11px] font-semibold text-[#0F764A]">Elenco Principal</div>
-              <div className="text-sm font-bold text-slate-900 mt-0.5 font-mono tabular-nums">
-                {cabinet.snapshot.squad.seniorCount} atletas · Moral {cabinet.snapshot.squad.avgMorale}
-              </div>
-              <div className="text-[11px] text-slate-500 mt-1 line-clamp-2">
-                {cabinet.snapshot.squad.summary}
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onNavigate('youth')}
-              className="text-left p-3 rounded-xl bg-[#F8FAF9] hover:bg-[#EDF2EF] border border-[#E2E8E5] transition-colors cursor-pointer"
-            >
-              <div className="text-[11px] font-semibold text-[#0F764A]">Categorias de Base</div>
-              <div className="text-sm font-bold text-slate-900 mt-0.5 font-mono tabular-nums">
-                {cabinet.snapshot.youth.youthCount} jovens · Nível{' '}
-                {cabinet.snapshot.youth.facilityLevel}/5
-              </div>
-              <div className="text-[11px] text-slate-500 mt-1 line-clamp-2">
-                {cabinet.snapshot.youth.summary}
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onNavigate('finances')}
-              className="text-left p-3 rounded-xl bg-[#F8FAF9] hover:bg-[#EDF2EF] border border-[#E2E8E5] transition-colors cursor-pointer"
-            >
-              <div className="text-[11px] font-semibold text-[#0F764A]">Projetos</div>
-              <div className="text-sm font-bold text-slate-900 mt-0.5 font-mono tabular-nums">
-                {cabinet.snapshot.projects.inExecutionCount} em curso ·{' '}
-                {cabinet.snapshot.projects.awaitingApprovalCount} p/ aval
-              </div>
-              <div className="text-[11px] text-slate-500 mt-1 line-clamp-2">
-                {cabinet.snapshot.projects.summary}
-              </div>
+              <CalendarIcon className="w-3.5 h-3.5" />
+              Calendário
             </button>
           </div>
-        </div>
 
-        {/* Next Match & Calendar Progression Card */}
-        <div className="lg:col-span-5 bg-white border border-[#E2E8E5] rounded-2xl p-5 shadow-[var(--shadow-card)] flex flex-col justify-between gap-4 relative overflow-hidden">
-          <div className="space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="text-xs font-semibold text-[#0F764A] flex items-center gap-1.5">
-                <Trophy className="w-3.5 h-3.5" />
-                <span>
-                  {nextFixture
-                    ? `${nextFixture.competitionName || leagueName} · Sem. ${state.currentRound}`
-                    : seasonFinished
-                      ? `Temporada ${state.season} concluída`
-                      : `Semana ${state.currentRound} · Janela de copas`}
-                </span>
+          {nextFixture && opponentClub ? (
+            <div className="flex items-center justify-between gap-3 py-1 max-w-xl">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <ClubCrest
+                  shortName={userClub.shortName}
+                  primaryColor={userClub.primaryColor}
+                  secondaryColor={userClub.secondaryColor}
+                  size={42}
+                />
+                <div className="min-w-0">
+                  <div className="font-display text-base font-bold text-slate-900 truncate">
+                    {userClub.shortName}
+                  </div>
+                  <div className="text-[11px] text-slate-500 inline-flex items-center gap-1">
+                    {nextFixture.homeClubId === userClub.id ? (
+                      <>
+                        <Home className="w-3 h-3 text-[#0F764A]" /> Casa
+                      </>
+                    ) : (
+                      <>
+                        <Plane className="w-3 h-3 text-slate-500" /> Fora
+                      </>
+                    )}
+                  </div>
+                </div>
               </div>
+
+              <span className="font-mono text-xs font-bold text-slate-400">VS</span>
+
+              <div className="flex items-center gap-2.5 min-w-0 flex-row-reverse text-right">
+                <ClubCrest
+                  shortName={opponentClub.shortName}
+                  primaryColor={opponentClub.primaryColor}
+                  secondaryColor={opponentClub.secondaryColor}
+                  size={40}
+                />
+                <div className="min-w-0">
+                  <div className="font-display text-base font-bold text-slate-900 truncate">
+                    {opponentClub.shortName}
+                  </div>
+                  <div className="text-[11px] text-slate-500 font-mono">
+                    Rep {opponentClub.reputation}
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <p className="text-xs text-slate-600 py-2">
+              {seasonFinished
+                ? 'Revise o balanço e objetivos da temporada antes de iniciar o próximo ciclo.'
+                : 'Avance a semana para simular os jogos paralelos e atualizar o clube.'}
+            </p>
+          )}
+
+          {lastMatch && (
+            <div className="flex items-center justify-between gap-2 text-xs text-slate-500 pt-2 border-t border-[#EDF2EF]">
+              <span className="font-mono tabular-nums">
+                Último: {state.clubs[lastMatch.homeClubId]?.shortName} {lastMatch.homeGoals}–
+                {lastMatch.awayGoals} {state.clubs[lastMatch.awayClubId]?.shortName}
+              </span>
               <button
                 type="button"
-                onClick={() => onNavigate('calendar')}
-                className="text-xs font-semibold text-slate-600 hover:text-[#0F764A] inline-flex items-center gap-1 cursor-pointer"
+                onClick={() => onOpenMatchReport(lastMatch.id)}
+                className="text-xs font-semibold text-[#0F764A] hover:underline inline-flex items-center gap-1 cursor-pointer"
               >
-                <CalendarIcon className="w-3.5 h-3.5" />
-                Calendário
+                Relatório <ArrowRight className="w-3 h-3" />
               </button>
             </div>
+          )}
+        </div>
 
-            {nextFixture && opponentClub ? (
-              <div className="flex items-center justify-between gap-3 py-1">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <ClubCrest
-                    shortName={userClub.shortName}
-                    primaryColor={userClub.primaryColor}
-                    secondaryColor={userClub.secondaryColor}
-                    size={42}
-                  />
-                  <div className="min-w-0">
-                    <div className="font-display text-base font-bold text-slate-900 truncate">
-                      {userClub.shortName}
-                    </div>
-                    <div className="text-[11px] text-slate-500 inline-flex items-center gap-1">
-                      {nextFixture.homeClubId === userClub.id ? (
-                        <>
-                          <Home className="w-3 h-3 text-[#0F764A]" /> Casa
-                        </>
-                      ) : (
-                        <>
-                          <Plane className="w-3 h-3 text-slate-500" /> Fora
-                        </>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                <span className="font-mono text-xs font-bold text-slate-400">VS</span>
-
-                <div className="flex items-center gap-2.5 min-w-0 flex-row-reverse text-right">
-                  <ClubCrest
-                    shortName={opponentClub.shortName}
-                    primaryColor={opponentClub.primaryColor}
-                    secondaryColor={opponentClub.secondaryColor}
-                    size={40}
-                  />
-                  <div className="min-w-0">
-                    <div className="font-display text-base font-bold text-slate-900 truncate">
-                      {opponentClub.shortName}
-                    </div>
-                    <div className="text-[11px] text-slate-500 font-mono">
-                      Rep {opponentClub.reputation}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <p className="text-xs text-slate-600 py-2">
-                {seasonFinished
-                  ? 'Revise o balanço e objetivos da temporada antes de iniciar o próximo ciclo.'
-                  : 'Avance a semana para simular os jogos paralelos e atualizar o clube.'}
-              </p>
-            )}
-
-            {lastMatch && (
-              <div className="flex items-center justify-between gap-2 text-xs text-slate-500 pt-2 border-t border-[#EDF2EF]">
-                <span className="font-mono tabular-nums">
-                  Último: {state.clubs[lastMatch.homeClubId]?.shortName} {lastMatch.homeGoals}–
-                  {lastMatch.awayGoals} {state.clubs[lastMatch.awayClubId]?.shortName}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => onOpenMatchReport(lastMatch.id)}
-                  className="text-xs font-semibold text-[#0F764A] hover:underline inline-flex items-center gap-1 cursor-pointer"
-                >
-                  Relatório <ArrowRight className="w-3 h-3" />
-                </button>
-              </div>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 pt-1">
-            {nextFixture ? (
-              <>
-                <button
-                  type="button"
-                  onClick={onPlayMatch}
-                  className="min-h-[40px] px-4 py-2 bg-[#0F764A] hover:bg-[#0B5E3A] text-white text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer flex-1"
-                >
-                  <Play className="w-3.5 h-3.5 fill-current" />
-                  Jogar Partida
-                </button>
-                <button
-                  type="button"
-                  onClick={onSimulateRound}
-                  className="min-h-[40px] px-3.5 py-2 bg-[#F4F7F5] hover:bg-[#EDF2EF] border border-[#CBD5D0] text-slate-800 text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <SkipForward className="w-3.5 h-3.5" />
-                  Simular
-                </button>
-              </>
-            ) : !seasonFinished ? (
+        <div className="flex flex-wrap items-center gap-2 pt-1 lg:pt-0 lg:shrink-0">
+          {nextFixture ? (
+            <>
+              <button
+                type="button"
+                onClick={onPlayMatch}
+                className="min-h-[40px] px-4 py-2 bg-[#0F764A] hover:bg-[#0B5E3A] text-white text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer flex-1 lg:flex-initial whitespace-nowrap"
+              >
+                <Play className="w-3.5 h-3.5 fill-current" />
+                Jogar Partida
+              </button>
               <button
                 type="button"
                 onClick={onSimulateRound}
-                className="min-h-[40px] px-4 py-2 bg-[#0F764A] hover:bg-[#0B5E3A] text-white text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer flex-1"
+                className="min-h-[40px] px-3.5 py-2 bg-[#F4F7F5] hover:bg-[#EDF2EF] border border-[#CBD5D0] text-slate-800 text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
                 <SkipForward className="w-3.5 h-3.5" />
-                Avançar Semana
+                Simular
               </button>
-            ) : null}
+            </>
+          ) : !seasonFinished ? (
+            <button
+              type="button"
+              onClick={onSimulateRound}
+              className="min-h-[40px] px-4 py-2 bg-[#0F764A] hover:bg-[#0B5E3A] text-white text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer flex-1 lg:flex-initial whitespace-nowrap"
+            >
+              <SkipForward className="w-3.5 h-3.5" />
+              Avançar Semana
+            </button>
+          ) : null}
 
-            {!seasonFinished && (
-              <button
-                type="button"
-                onClick={onSimulateToSeasonEnd}
-                title="Simular até o fim da temporada"
-                className="min-h-[40px] px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-[#F4F7F5] rounded-xl inline-flex items-center gap-1 cursor-pointer"
-              >
-                <FastForward className="w-3.5 h-3.5 text-amber-600" />
-                Fim da Época
-              </button>
-            )}
-          </div>
+          {!seasonFinished && (
+            <button
+              type="button"
+              onClick={onSimulateToSeasonEnd}
+              title="Simular até o fim da temporada"
+              className="min-h-[40px] px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-[#F4F7F5] rounded-xl inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            >
+              <FastForward className="w-3.5 h-3.5 text-amber-600" />
+              Fim da Época
+            </button>
+          )}
         </div>
       </section>
 
@@ -569,7 +334,7 @@ export const ClubHubView: React.FC<ClubHubViewProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="font-display text-base font-bold text-slate-900">
-                B. Decisões Pendentes do CEO
+                A. Decisões Pendentes do CEO
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
                 Apenas exceções, aprovações estratégicas e propostas que exigem sua autoridade executiva.
@@ -785,15 +550,25 @@ export const ClubHubView: React.FC<ClubHubViewProps> = ({
 
         {/* AREA C: Relatórios do Staff (Compact interactive executive switcher) */}
         <section className="lg:col-span-5 bg-white border border-[#E2E8E5] rounded-2xl p-5 shadow-[var(--shadow-card)] space-y-4">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="font-display text-base font-bold text-slate-900">
-                C. Relatórios do Staff
+                B. Relatórios do Staff
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Diagnósticos e pareceres por área (sem exigir aprovação rotineira).
+                Diagnósticos por área ou gerencie dispensas e novas contratações.
               </p>
             </div>
+            {onOpenStaffManagement && (
+              <button
+                type="button"
+                onClick={onOpenStaffManagement}
+                className="px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-[#E9F7F0] hover:bg-emerald-100 text-[#0F764A] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+              >
+                <UserCheck className="w-3.5 h-3.5" />
+                Gerir Staff
+              </button>
+            )}
           </div>
 
           <div className="flex flex-wrap gap-1.5">
@@ -876,10 +651,17 @@ export const ClubHubView: React.FC<ClubHubViewProps> = ({
                 {activeStaffReport.targetTab && (
                   <button
                     type="button"
-                    onClick={() => onNavigate(activeStaffReport.targetTab!)}
+                    onClick={() => {
+                      if (activeStaffReport.targetTab === 'hometown' && onOpenStaffManagement) {
+                        onOpenStaffManagement();
+                      } else {
+                        onNavigate(activeStaffReport.targetTab!);
+                      }
+                    }}
                     className="px-3 py-1.5 rounded-lg border border-[#CBD5D0] bg-white hover:bg-[#EDF2EF] text-slate-700 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                   >
-                    Abrir Setor <ArrowRight className="w-3.5 h-3.5" />
+                    {activeStaffReport.targetTab === 'hometown' ? 'Ir ao Mercado de Staff' : 'Abrir Setor'}{' '}
+                    <ArrowRight className="w-3.5 h-3.5" />
                   </button>
                 )}
               </div>
@@ -888,277 +670,120 @@ export const ClubHubView: React.FC<ClubHubViewProps> = ({
         </section>
       </div>
 
-      {/* AREA D (Monitoramento Estratégico) & AREA E (Agenda Executiva e Acontecimentos) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* AREA D: Monitoramento Estratégico */}
-        <section className="lg:col-span-7 bg-white border border-[#E2E8E5] rounded-2xl p-5 shadow-[var(--shadow-card)] space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="font-display text-base font-bold text-slate-900 flex items-center gap-2">
-              <Target className="w-4 h-4 text-[#0F764A]" />
-              D. Monitoramento Estratégico
-            </h2>
-            <button
-              type="button"
-              onClick={() => onNavigate('finances')}
-              className="text-xs font-semibold text-[#0F764A] hover:underline inline-flex items-center gap-1 cursor-pointer"
-            >
-              Gerir em Finanças <ArrowRight className="w-3.5 h-3.5" />
-            </button>
+      {/* AREA D: Agenda Executiva e Acontecimentos */}
+      <section className="bg-white border border-[#E2E8E5] rounded-2xl p-5 shadow-[var(--shadow-card)] space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="font-display text-base font-bold text-slate-900">
+            C. Agenda Executiva & Acontecimentos
+          </h2>
+          <button
+            type="button"
+            onClick={() => onNavigate('news')}
+            className="text-xs font-semibold text-[#0F764A] hover:underline inline-flex items-center gap-1 cursor-pointer"
+          >
+            Imprensa <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          <div className="lg:col-span-6">
+            {cabinet.agendaItems.length === 0 ? (
+              <p className="text-xs text-slate-500 py-3">
+                Nenhum evento crítico pendente nesta semana.
+              </p>
+            ) : (
+              <div className="divide-y divide-[#EDF2EF]">
+                {cabinet.agendaItems.map((ev) => {
+                  const badge = PRIORITY_BADGE[ev.priority];
+                  return (
+                    <button
+                      key={ev.id}
+                      type="button"
+                      onClick={() => onNavigate(ev.targetTab)}
+                      className="w-full py-2.5 first:pt-0 last:pb-0 text-left flex items-start justify-between gap-3 hover:bg-[#F8FAF9] -mx-2 px-2 rounded-lg transition-colors cursor-pointer"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold shrink-0 ${badge.className}`}
+                          >
+                            {ev.tag}
+                          </span>
+                          <span className="text-xs font-bold text-slate-900 truncate">
+                            {ev.title}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-500 truncate">{ev.detail}</div>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-slate-400 shrink-0 mt-1" />
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
-          {/* Institutional Objectives Summary */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            {cabinet.objectives.slice(0, 4).map((obj) => (
-              <div
-                key={obj.id}
-                className="rounded-xl bg-[#F8FAF9] border border-[#E2E8E5] p-3 space-y-1"
+          <div className="lg:col-span-6 space-y-2.5">
+            {cabinet.leadNews && (
+              <button
+                type="button"
+                onClick={() => {
+                  onMarkNewsRead(cabinet.leadNews!.id);
+                  onNavigate('news');
+                }}
+                className="w-full text-left p-3 rounded-xl bg-[#F8FAF9] hover:bg-[#EDF2EF] border border-[#E2E8E5] transition-colors cursor-pointer"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold text-slate-700 truncate">
-                    {obj.title}
-                  </span>
-                  <span
-                    className={`px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0 ${
-                      obj.status === 'atingido'
-                        ? 'bg-emerald-100 text-emerald-800'
-                        : obj.status === 'em_risco' || obj.status === 'nao_atingido'
-                          ? 'bg-rose-100 text-rose-800'
-                          : 'bg-sky-100 text-sky-800'
-                    }`}
-                  >
-                    {obj.status === 'atingido'
-                      ? 'Atingido'
-                      : obj.status === 'em_risco'
-                        ? 'Em Risco'
-                        : obj.status === 'nao_atingido'
-                          ? 'Não Atingido'
-                          : 'Em Curso'}
-                  </span>
+                <div className="text-[11px] font-semibold text-[#0F764A]">
+                  Manchete · {cabinet.leadNews.outlet}
                 </div>
-                <div className="text-[11px] font-mono text-slate-600 tabular-nums">
-                  Atual:{' '}
-                  {obj.unit === 'dinheiro'
-                    ? formatMoney(obj.currentValue)
-                    : obj.unit === 'posicao'
-                      ? `${obj.currentValue}º`
-                      : obj.currentValue}{' '}
-                  / Meta:{' '}
-                  {obj.unit === 'dinheiro'
-                    ? formatMoney(obj.targetValue)
-                    : obj.unit === 'posicao'
-                      ? `${obj.targetValue}º`
-                      : obj.targetValue}
+                <div className="text-xs font-bold text-slate-900 mt-0.5 line-clamp-2">
+                  {cabinet.leadNews.headline}
                 </div>
-              </div>
-            ))}
-          </div>
+              </button>
+            )}
 
-          {/* Budget Guardrails & Future Commitments */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs font-mono tabular-nums pt-1">
-            <div className="rounded-lg bg-[#F4F7F5] border border-[#E2E8E5] p-3">
-              <div className="text-[11px] font-sans text-slate-500">Reserva Mínima</div>
-              <div className="font-bold text-slate-900 mt-0.5">
-                {formatMoney(policy?.minCashReserve ?? 0)}
-              </div>
-            </div>
-            <div className="rounded-lg bg-[#F4F7F5] border border-[#E2E8E5] p-3">
-              <div className="text-[11px] font-sans text-slate-500">Saldo Projetado Época</div>
-              <div className="font-bold text-slate-900 mt-0.5">
-                {formatMoney(cabinet.projections.projectedSeasonEndBalance)}
-              </div>
-            </div>
-            <div className="rounded-lg bg-[#F4F7F5] border border-[#E2E8E5] p-3">
-              <div className="text-[11px] font-sans text-slate-500">Compromissos Futuros</div>
-              <div className="font-bold text-slate-900 mt-0.5">
-                {formatMoney(
-                  cabinet.projections.futureTransferCommitments +
-                    cabinet.projections.approvedProjectsCommitment,
-                )}
-              </div>
-            </div>
-          </div>
-
-          {/* Active Strategic Projects */}
-          {cabinet.activeProjects.length > 0 && (
-            <div className="space-y-1.5 pt-1">
-              <div className="text-xs font-semibold text-slate-700">Projetos Estratégicos</div>
-              <div className="divide-y divide-[#EDF2EF] border border-[#E2E8E5] rounded-xl bg-[#F8FAF9]">
-                {cabinet.activeProjects.slice(0, 3).map((proj) => (
-                  <div
-                    key={proj.id}
-                    className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+            {cabinet.secondaryNews.length > 0 && (
+              <div className="space-y-1.5">
+                {cabinet.secondaryNews.map((art) => (
+                  <button
+                    key={art.id}
+                    type="button"
+                    onClick={() => {
+                      onMarkNewsRead(art.id);
+                      onNavigate('news');
+                    }}
+                    className="w-full text-left px-3 py-2 rounded-lg bg-white hover:bg-[#F8FAF9] border border-[#EDF2EF] transition-colors cursor-pointer flex items-center justify-between gap-2 overflow-hidden"
                   >
-                    <span className="font-semibold text-slate-800 truncate">{proj.name}</span>
-                    <span className="font-mono text-[11px] text-emerald-700 shrink-0">
-                      {proj.status === 'em_execucao'
-                        ? `Previsão T${proj.expectedCompletionSeason}·S${proj.expectedCompletionRound}`
-                        : proj.status === 'concluido'
-                          ? 'Concluído'
-                          : 'Pendente'}
-                    </span>
-                  </div>
+                    <div className="min-w-0 flex-1 overflow-hidden leading-snug line-clamp-2">
+                      <span className="text-[10px] font-semibold text-slate-500">
+                        {art.outlet} ·{' '}
+                      </span>
+                      <span className="text-xs font-medium text-slate-800 break-words">
+                        {art.headline}
+                      </span>
+                    </div>
+                    <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  </button>
                 ))}
               </div>
-            </div>
-          )}
-        </section>
+            )}
 
-        {/* AREA E: Agenda Executiva e Acontecimentos */}
-        <section className="lg:col-span-5 bg-white border border-[#E2E8E5] rounded-2xl p-5 shadow-[var(--shadow-card)] space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="font-display text-base font-bold text-slate-900">
-              E. Agenda Executiva & Acontecimentos
-            </h2>
-            <button
-              type="button"
-              onClick={() => onNavigate('news')}
-              className="text-xs font-semibold text-[#0F764A] hover:underline inline-flex items-center gap-1 cursor-pointer"
-            >
-              Imprensa <ArrowRight className="w-3.5 h-3.5" />
-            </button>
+            {cabinet.backstageAlert && (
+              <button
+                type="button"
+                onClick={() => onNavigate('news')}
+                className="w-full text-left px-3 py-2 rounded-xl bg-amber-50/60 hover:bg-amber-50 border border-amber-200/80 transition-colors cursor-pointer"
+              >
+                <div className="text-[10px] font-bold uppercase tracking-wide text-amber-800">
+                  Bastidores · {cabinet.backstageAlert.label}
+                </div>
+                <div className="text-xs text-slate-700 mt-0.5 line-clamp-2">
+                  {cabinet.backstageAlert.summary}
+                </div>
+              </button>
+            )}
           </div>
-
-          {cabinet.agendaItems.length === 0 ? (
-            <p className="text-xs text-slate-500 py-3">
-              Nenhum evento crítico pendente nesta semana.
-            </p>
-          ) : (
-            <div className="divide-y divide-[#EDF2EF]">
-              {cabinet.agendaItems.map((ev) => {
-                const badge = PRIORITY_BADGE[ev.priority];
-                return (
-                  <button
-                    key={ev.id}
-                    type="button"
-                    onClick={() => onNavigate(ev.targetTab)}
-                    className="w-full py-2.5 first:pt-0 last:pb-0 text-left flex items-start justify-between gap-3 hover:bg-[#F8FAF9] -mx-2 px-2 rounded-lg transition-colors cursor-pointer"
-                  >
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="flex items-center gap-1.5">
-                        <span
-                          className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${badge.className}`}
-                        >
-                          {ev.tag}
-                        </span>
-                        <span className="text-xs font-bold text-slate-900 truncate">
-                          {ev.title}
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-slate-500 truncate">{ev.detail}</div>
-                    </div>
-                    <ChevronRight className="w-4 h-4 text-slate-400 shrink-0 mt-1" />
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {cabinet.leadNews && (
-            <button
-              type="button"
-              onClick={() => {
-                onMarkNewsRead(cabinet.leadNews!.id);
-                onNavigate('news');
-              }}
-              className="w-full text-left p-3 rounded-xl bg-[#F8FAF9] hover:bg-[#EDF2EF] border border-[#E2E8E5] transition-colors cursor-pointer"
-            >
-              <div className="text-[11px] font-semibold text-[#0F764A]">
-                Manchete · {cabinet.leadNews.outlet}
-              </div>
-              <div className="text-xs font-bold text-slate-900 mt-0.5 line-clamp-2">
-                {cabinet.leadNews.headline}
-              </div>
-            </button>
-          )}
-
-          {cabinet.secondaryNews.length > 0 && (
-            <div className="space-y-1.5">
-              {cabinet.secondaryNews.map((art) => (
-                <button
-                  key={art.id}
-                  type="button"
-                  onClick={() => {
-                    onMarkNewsRead(art.id);
-                    onNavigate('news');
-                  }}
-                  className="w-full text-left px-3 py-2 rounded-lg bg-white hover:bg-[#F8FAF9] border border-[#EDF2EF] transition-colors cursor-pointer flex items-center justify-between gap-2"
-                >
-                  <div className="min-w-0">
-                    <span className="text-[10px] font-semibold text-slate-500">{art.outlet} · </span>
-                    <span className="text-xs font-medium text-slate-800 truncate">{art.headline}</span>
-                  </div>
-                  <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                </button>
-              ))}
-            </div>
-          )}
-
-          {cabinet.backstageAlert && (
-            <button
-              type="button"
-              onClick={() => onNavigate('news')}
-              className="w-full text-left px-3 py-2 rounded-xl bg-amber-50/60 hover:bg-amber-50 border border-amber-200/80 transition-colors cursor-pointer"
-            >
-              <div className="text-[10px] font-bold uppercase tracking-wide text-amber-800">
-                Bastidores · {cabinet.backstageAlert.label}
-              </div>
-              <div className="text-xs text-slate-700 mt-0.5 line-clamp-2">
-                {cabinet.backstageAlert.summary}
-              </div>
-            </button>
-          )}
-        </section>
-      </div>
-
-      {/* Quick Sector Access */}
-      <section className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-        {sectorGroups.map((group) => (
-          <div
-            key={group.title}
-            className="bg-white border border-[#E2E8E5] rounded-2xl p-4 sm:p-5 shadow-[var(--shadow-card)] space-y-2.5"
-          >
-            <h2 className="font-display text-sm font-bold text-slate-500 px-1">
-              {group.title}
-            </h2>
-
-            <div className="divide-y divide-[#EDF2EF]">
-              {group.items.map((item) => {
-                const Icon = item.icon;
-                return (
-                  <button
-                    key={item.key || item.id}
-                    type="button"
-                    onClick={() => (item.onClick ? item.onClick() : onNavigate(item.id))}
-                    className="w-full min-h-[48px] py-2 px-2 text-left flex items-center justify-between gap-3 hover:bg-[#F8FAF9] rounded-lg transition-colors cursor-pointer group"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div className="w-8 h-8 rounded-lg bg-[#F4F7F5] border border-[#E2E8E5] flex items-center justify-center shrink-0 group-hover:border-[#B8E6CF] group-hover:bg-[#E9F7F0] transition-colors">
-                        <Icon className="w-4 h-4 text-[#0F764A]" />
-                      </div>
-                      <div className="min-w-0">
-                        <div className="text-sm font-semibold text-slate-900 truncate group-hover:text-[#0F764A] transition-colors">
-                          {item.title}
-                        </div>
-                        <div className="text-xs text-slate-500 font-mono tabular-nums truncate">
-                          {item.meta}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {item.alertText && (
-                        <span className="text-xs font-semibold text-amber-700 whitespace-nowrap">
-                          {item.alertText}
-                        </span>
-                      )}
-                      <ChevronRight className="w-4 h-4 text-slate-400 group-hover:text-[#0F764A] transition-colors" />
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        ))}
+        </div>
       </section>
     </div>
   );

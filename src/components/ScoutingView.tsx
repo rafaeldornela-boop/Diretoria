@@ -28,6 +28,7 @@ import {
   ShieldAlert,
   Target,
   UserCheck,
+  UserMinus,
   UserPlus,
 } from 'lucide-react';
 
@@ -39,6 +40,7 @@ interface ScoutingViewProps {
   clubs: Record<string, Club>;
   userClub: Club;
   onHireScout: (scoutId: string) => void;
+  onDismissScout?: (scoutId: string) => void;
   onAssignScout: (
     scoutId: string,
     region: ScoutingRegion,
@@ -85,6 +87,7 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
   clubs,
   userClub,
   onHireScout,
+  onDismissScout,
   onAssignScout,
   onCreateMission,
   onUpdateMission,
@@ -282,8 +285,20 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                             {s.nationality} · Especialidade: {s.specialtyRegion}
                           </div>
                         </div>
-                        <div className="text-right font-mono text-[11px] tabular-nums text-emerald-700">
-                          Téc {s.judgingAbility}/20 · Teto {s.judgingPotential}/20
+                        <div className="text-right space-y-1">
+                          <div className="font-mono text-[11px] tabular-nums text-emerald-700">
+                            Téc {s.judgingAbility}/20 · Teto {s.judgingPotential}/20
+                          </div>
+                          {onDismissScout && (
+                            <button
+                              type="button"
+                              onClick={() => onDismissScout(s.id)}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 text-[10px] font-semibold cursor-pointer"
+                            >
+                              <UserMinus className="w-3 h-3" />
+                              Dispensar
+                            </button>
+                          )}
                         </div>
                       </div>
 

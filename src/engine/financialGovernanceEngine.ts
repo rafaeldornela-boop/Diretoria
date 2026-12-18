@@ -27,6 +27,9 @@ import {
   upgradeClubYouthInfrastructure,
 } from './youthAcademyEngine';
 import { syncClubCaptureNetwork } from './regionalCaptureEngine';
+import { prependNewsArticles } from './newsEngine';
+import { formatMoney } from '../utils/format';
+import type { NewsArticle } from '../types/game';
 
 export interface CFOAlert {
   id: string;
@@ -303,18 +306,40 @@ export function evaluateProjectViability(
   };
 }
 
-export function evaluateInstitutionalObjectives(state: GameState): GameState {
+function formatObjectiveTargetValue(obj: Pick<InstitutionalObjective, 'targetValue' | 'unit'>): string {
+  switch (obj.unit) {
+    case 'dinheiro':
+      return formatMoney(obj.targetValue);
+    case 'posicao':
+      return `Top ${obj.targetValue}`;
+    case 'nivel':
+      return `Nível ${obj.targetValue}`;
+    case 'quantidade':
+      return `${obj.targetValue} atleta(s)`;
+    case 'pontos':
+      return `${obj.targetValue} pts`;
+  }
+}
+
+export function evaluateInstitutionalObjectives(
+  state: GameState,
+  options?: { emitMilestoneNews?: boolean },
+): GameState {
   const gov = state.governance;
   if (!gov || !gov.objectives) return state;
 
+  const club = state.clubs[state.userClubId];
   const seasonFinished = state.currentRound > state.totalRounds;
   const nearEnd = state.currentRound >= Math.max(1, state.totalRounds - 4);
   const minReserve = gov.financialPolicy?.minCashReserve ?? 0;
+  const existingNewsIds = new Set((state.newsFeed || []).map((n) => n.id));
+  const milestoneArticles: NewsArticle[] = [];
 
   const updatedObjectives: InstitutionalObjective[] = gov.objectives.map((obj) => {
     if (obj.season < state.season) {
       return obj;
     }
+    const prevStatus = obj.status;
     const currentValue = computeObjectiveMetricValue(state, obj.metricKey);
     const met = obj.lowerIsBetter
       ? currentValue <= obj.targetValue
@@ -333,6 +358,64 @@ export function evaluateInstitutionalObjectives(state: GameState): GameState {
       status = 'em_andamento';
     }
 
+    if (options?.emitMilestoneNews && club && state.currentRound >= 2) {
+      const targetLabel = formatObjectiveTargetValue(obj);
+      if (prevStatus !== 'atingido' && status === 'atingido') {
+        const hitId = `news_obj_hit_${obj.id}_s${state.season}`;
+        if (!existingNewsIds.has(hitId)) {
+          existingNewsIds.add(hitId);
+          milestoneArticles.push({
+            id: hitId,
+            season: state.season,
+            round: state.currentRound,
+            dayLabel: `T${state.season} · Sem. ${state.currentRound}`,
+            category: 'diretoria',
+            outlet: 'Portal Mercado FC',
+            headline: `Meta atingida: ${club.shortName} cumpre marco "${obj.title}"`,
+            summary: `Objetivo definido pelo CEO ${state.owner.name} (${targetLabel}) foi alcançado na semana ${state.currentRound}. O conselho e o staff celebram o avanço no planejamento da Temporada ${state.season}.`,
+            relatedClubId: club.id,
+            isBreaking: true,
+            read: false,
+          });
+        }
+      } else if (prevStatus !== 'nao_atingido' && status === 'nao_atingido') {
+        const missId = `news_obj_miss_${obj.id}_s${state.season}`;
+        if (!existingNewsIds.has(missId)) {
+          existingNewsIds.add(missId);
+          milestoneArticles.push({
+            id: missId,
+            season: state.season,
+            round: state.currentRound,
+            dayLabel: `T${state.season} · Sem. ${state.currentRound}`,
+            category: 'diretoria',
+            outlet: 'Gazeta do Gramado',
+            headline: `Meta não alcançada: ${club.shortName} fica abaixo de "${obj.title}"`,
+            summary: `Ao fim da Temporada ${state.season}, o ${club.name} não atingiu o marco estipulado pelo CEO (${targetLabel}) e deverá recalibrar o plano para o próximo ciclo.`,
+            relatedClubId: club.id,
+            isBreaking: true,
+            read: false,
+          });
+        }
+      } else if (prevStatus !== 'em_risco' && prevStatus !== 'nao_atingido' && status === 'em_risco') {
+        const riskId = `news_obj_risk_${obj.id}_s${state.season}`;
+        if (!existingNewsIds.has(riskId)) {
+          existingNewsIds.add(riskId);
+          milestoneArticles.push({
+            id: riskId,
+            season: state.season,
+            round: state.currentRound,
+            dayLabel: `T${state.season} · Sem. ${state.currentRound}`,
+            category: 'diretoria',
+            outlet: 'Diário da Bola BR',
+            headline: `Alerta na diretoria: meta "${obj.title}" entra em risco no ${club.shortName}`,
+            summary: `Com o andamento da Temporada ${state.season}, o objetivo traçado pelo CEO (${targetLabel}) demanda reação imediata do staff técnico e financeiro.`,
+            relatedClubId: club.id,
+            read: false,
+          });
+        }
+      }
+    }
+
     return {
       ...obj,
       currentValue,
@@ -343,6 +426,10 @@ export function evaluateInstitutionalObjectives(state: GameState): GameState {
 
   return {
     ...state,
+    newsFeed:
+      milestoneArticles.length > 0
+        ? prependNewsArticles(state.newsFeed, milestoneArticles)
+        : state.newsFeed,
     governance: {
       ...gov,
       objectives: updatedObjectives,
@@ -1353,7 +1440,7 @@ export function advanceStrategicProjectsRound(state: GameState): GameState {
     };
   }
 
-  return evaluateInstitutionalObjectives(working);
+  return evaluateInstitutionalObjectives(working, { emitMilestoneNews: true });
 }
 
 export function getSuggestedStrategicProjects(state: GameState): Array<{
@@ -1542,4 +1629,199 @@ export function requestGovernanceAdjustment(
     summary: `Ajuste solicitado para "${params.title}"${params.requestedBy ? ` (${params.requestedBy})` : ''}: ${note}`,
     financialImpact: params.financialImpact,
   });
+}
+
+export interface CEOSeasonPlanObjectiveInput {
+  id?: string;
+  category: InstitutionalObjectiveCategory;
+  title: string;
+  description: string;
+  metricKey: InstitutionalObjectiveMetricKey;
+  targetValue: number;
+  unit: InstitutionalObjective['unit'];
+  lowerIsBetter?: boolean;
+}
+
+export interface CEOSeasonPlanInput {
+  transferBudget: number;
+  wageBudget: number;
+  minCashReserve: number;
+  objectives: CEOSeasonPlanObjectiveInput[];
+}
+
+export interface CEOSeasonPlanDefaults {
+  transferBudget: number;
+  wageBudget: number;
+  minCashReserve: number;
+  totalBudgetPool: number;
+  maxTransferBudget: number;
+  minWageBudget: number;
+  currentWeeklyPlayerWages: number;
+  weeklyRecurringRevenue: number;
+  clubBalance: number;
+  leagueClubCount: number;
+  leagueTier: number;
+  leagueName: string;
+  objectives: CEOSeasonPlanObjectiveInput[];
+}
+
+export function getCEOSeasonPlanDefaults(state: GameState): CEOSeasonPlanDefaults {
+  const prepared = ensureFinancialGovernanceFields(state);
+  const club = prepared.clubs[prepared.userClubId];
+  const projections = computeFinancialProjections(prepared);
+  const league = prepared.leagues.find((l) => l.id === club.leagueId);
+  const leagueClubCount = Math.max(
+    8,
+    Object.values(prepared.clubs).filter((c) => c.leagueId === club.leagueId).length,
+  );
+  const leagueTier = league?.tier ?? 1;
+  const leagueName = league?.name || 'Campeonato Nacional';
+
+  const currentWeeklyPlayerWages = projections.weeklyPlayerWages;
+  const defaultWageBudget = Math.max(
+    club.wageBudget,
+    Math.round((currentWeeklyPlayerWages * 1.12) / 5_000) * 5_000,
+    50_000,
+  );
+  const defaultTransferBudget = Math.max(0, Math.round(club.transferBudget / 50_000) * 50_000);
+  // Same 35-week pool equivalence used in FinancesView, with extra headroom from healthy cash reserves
+  const basePool = defaultTransferBudget + defaultWageBudget * 35;
+  const cashHeadroom = Math.max(0, Math.round((club.balance * 0.2) / 50_000) * 50_000);
+  const totalBudgetPool = basePool + cashHeadroom;
+  const minWageBudget = Math.max(50_000, Math.round((currentWeeklyPlayerWages * 0.85) / 5_000) * 5_000);
+  const maxTransferBudget = Math.max(
+    defaultTransferBudget,
+    Math.round((totalBudgetPool - minWageBudget * 35) / 50_000) * 50_000,
+  );
+  const minCashReserve =
+    prepared.governance?.financialPolicy?.minCashReserve ??
+    Math.max(250_000, Math.round((club.balance * 0.15) / 50_000) * 50_000);
+
+  const defaultObjectives = buildDefaultObjectives(prepared, club).map((o) => ({
+    id: o.id,
+    category: o.category,
+    title: o.title,
+    description: o.description,
+    metricKey: o.metricKey,
+    targetValue: o.targetValue,
+    unit: o.unit,
+    lowerIsBetter: o.lowerIsBetter,
+  }));
+
+  return {
+    transferBudget: defaultTransferBudget,
+    wageBudget: defaultWageBudget,
+    minCashReserve,
+    totalBudgetPool,
+    maxTransferBudget,
+    minWageBudget,
+    currentWeeklyPlayerWages,
+    weeklyRecurringRevenue: projections.weeklyRecurringRevenue,
+    clubBalance: club.balance,
+    leagueClubCount,
+    leagueTier,
+    leagueName,
+    objectives: defaultObjectives,
+  };
+}
+
+/**
+ * Commits the CEO's pre-season plan (custom goals + transfer/wage budgets + cash guardrail)
+ * at the start of a career and at the start of every new season.
+ */
+export function applyCEOSeasonPlan(
+  state: GameState,
+  plan: CEOSeasonPlanInput,
+): GameState {
+  const prepared = ensureFinancialGovernanceFields(state);
+  const club = prepared.clubs[prepared.userClubId];
+  const gov = prepared.governance!;
+  const currentPolicy = gov.financialPolicy!;
+
+  const transferBudget = Math.max(0, Math.round(plan.transferBudget / 10_000) * 10_000);
+  const wageBudget = Math.max(50_000, Math.round(plan.wageBudget / 5_000) * 5_000);
+  const minCashReserve = Math.max(0, Math.round(plan.minCashReserve / 50_000) * 50_000);
+
+  const nextPolicy: FinancialPolicy = {
+    ...currentPolicy,
+    transferBudgetLimit: Math.max(transferBudget, Math.round((transferBudget * 1.1) / 50_000) * 50_000, 250_000),
+    wageCapLimit: Math.max(wageBudget, Math.round((wageBudget * 1.08) / 5_000) * 5_000, 50_000),
+    minCashReserve,
+    lastUpdatedSeason: prepared.season,
+    lastUpdatedRound: prepared.currentRound,
+  };
+
+  const chosenInputs =
+    plan.objectives.length > 0
+      ? plan.objectives
+      : buildDefaultObjectives(prepared, club);
+
+  const seasonObjectives: InstitutionalObjective[] = chosenInputs.map((input, idx) => {
+    const currentValue = computeObjectiveMetricValue(prepared, input.metricKey);
+    const lowerIsBetter = Boolean(input.lowerIsBetter);
+    const obj: InstitutionalObjective = {
+      id: input.id || `obj_${input.category}_s${prepared.season}_${idx + 1}`,
+      season: prepared.season,
+      category: input.category,
+      title: input.title.trim() || 'Meta da Temporada',
+      description: input.description.trim() || 'Meta oficial definida pelo CEO para a temporada.',
+      metricKey: input.metricKey,
+      targetValue: input.targetValue,
+      currentValue,
+      unit: input.unit,
+      lowerIsBetter,
+      status: 'em_andamento',
+      setBy: 'ceo',
+    };
+    obj.counselorNote = buildCounselorNote(prepared, obj);
+    return obj;
+  });
+
+  const archivedObjectives = (gov.objectives || []).filter((o) => o.season < prepared.season);
+  const headlineTargets = seasonObjectives
+    .slice(0, 2)
+    .map((o) => o.title)
+    .join(' · ');
+
+  const planNews: NewsArticle = {
+    id: `news_ceo_plan_s${prepared.season}`,
+    season: prepared.season,
+    round: prepared.currentRound,
+    dayLabel: `T${prepared.season} · Sem. ${prepared.currentRound}`,
+    category: 'diretoria',
+    outlet: 'Portal Mercado FC',
+    headline: `CEO ${prepared.owner.name} define metas e orçamento do ${club.shortName} para a Temporada ${prepared.season}`,
+    summary: `Orçamento fixado em ${formatMoney(transferBudget)} para transferências e ${formatMoney(wageBudget)}/sem na folha (reserva mínima de ${formatMoney(minCashReserve)}). Principais metas: ${headlineTargets}.`,
+    relatedClubId: club.id,
+    read: false,
+  };
+
+  const updatedState: GameState = {
+    ...prepared,
+    clubs: {
+      ...prepared.clubs,
+      [club.id]: {
+        ...club,
+        transferBudget,
+        wageBudget,
+      },
+    },
+    newsFeed: prependNewsArticles(
+      prepared.newsFeed.filter((n) => n.id !== planNews.id),
+      [planNews],
+    ),
+    governance: {
+      ...gov,
+      financialPolicy: nextPolicy,
+      objectives: [...seasonObjectives, ...archivedObjectives.slice(0, 10)],
+      seasonPlanCompletedSeason: prepared.season,
+    },
+  };
+
+  const withDecision = recordDirectCEODecision(updatedState, {
+    category: 'budget_definition',
+    summary: `Plano da Temporada ${prepared.season} confirmado: Transf. ${formatMoney(transferBudget)} · Folha ${formatMoney(wageBudget)}/sem · ${seasonObjectives.length} metas.`,
+  });
+
+  return evaluateInstitutionalObjectives(withDecision, { emitMilestoneNews: false });
 }

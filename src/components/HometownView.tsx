@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Building2,
   Check,
@@ -6,21 +6,37 @@ import {
   HeartHandshake,
   Landmark,
   MessageSquare,
+  RefreshCw,
   ShieldCheck,
   Sparkles,
   TrendingUp,
   UserCheck,
+  UserMinus,
+  UserPlus,
   Users,
   Wallet,
   X,
 } from 'lucide-react';
-import { ClubStaffCoach, ConversationCategory, GameState, TownProjects } from '../types/game';
+import {
+  ClubEmployeeRole,
+  ClubStaffCoach,
+  CoachCandidate,
+  ConversationCategory,
+  GameState,
+  StaffCandidate,
+  TownProjects,
+} from '../types/game';
 import {
   AVAILABLE_COACHES,
   getTownUpgradeCost,
   TOWN_PROJECT_META,
   TOWN_TIER_LABELS,
 } from '../engine/hometownEngine';
+import {
+  ALL_STAFF_ROLES,
+  getCoachSeveranceFee,
+  getStaffSeveranceFee,
+} from '../engine/staffMarketEngine';
 import { COACH_CONTACT_ID } from '../engine/presidentConversationEngine';
 import { TECHNICAL_MEETING_CONTACT_ID } from '../ai/staffAI';
 import { CLUB_PRESIDENT_CONTACT_ID } from '../ai/presidentAI';
@@ -29,13 +45,20 @@ import { formatMoney } from '../utils/format';
 import { makeCityMemoryKey } from '../engine/footballEcosystemEngine';
 import { CharacterPortrait } from './CharacterPortrait';
 
+export type HometownSubTab = 'town' | 'staff' | 'dynasty';
+
 interface Props {
   state: GameState;
+  initialSubTab?: HometownSubTab;
   onUpgradeTown: (projectKey: keyof TownProjects) => void;
   onResolveProposal: (proposalId: string, approve: boolean) => void;
   onBuyAsset: (assetId: string) => void;
   onInjectCapital: (amount: number) => void;
-  onHireCoach: (coach: ClubStaffCoach) => void;
+  onHireCoach: (coach: ClubStaffCoach | CoachCandidate) => void;
+  onDismissCoach: () => void;
+  onDismissStaffMember: (staffId: string) => void;
+  onHireStaffMember: (candidate: StaffCandidate) => void;
+  onRefreshStaffMarket: () => void;
   onToggleDelegateCoach: () => void;
   onPromoteHeir: (heirId: string) => void;
   onPassTorch: (heirId: string) => void;
@@ -43,26 +66,55 @@ interface Props {
   onOpenCaptureNetwork?: () => void;
 }
 
-type HometownSubTab = 'town' | 'staff' | 'dynasty';
-
 export const HometownView: React.FC<Props> = ({
   state,
+  initialSubTab,
   onUpgradeTown,
   onResolveProposal,
   onBuyAsset,
   onInjectCapital,
   onHireCoach,
+  onDismissCoach,
+  onDismissStaffMember,
+  onHireStaffMember,
+  onRefreshStaffMarket,
   onToggleDelegateCoach,
   onPromoteHeir,
   onPassTorch,
   onOpenConversation,
   onOpenCaptureNetwork,
 }) => {
-  const [subTab, setSubTab] = useState<HometownSubTab>('town');
+  const [subTab, setSubTab] = useState<HometownSubTab>(initialSubTab || 'town');
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [marketTab, setMarketTab] = useState<'staff' | 'coaches'>('staff');
+  const [selectedRoleFilter, setSelectedRoleFilter] = useState<'ALL' | ClubEmployeeRole>('ALL');
+  const [confirmDismissId, setConfirmDismissId] = useState<string | null>(null);
+  const marketSectionRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (initialSubTab) {
+      setSubTab(initialSubTab);
+    }
+  }, [initialSubTab]);
 
   const club = state.clubs[state.userClubId];
   const { town, owner, proposals } = state;
+  const staffMarket = state.staffMarket;
+  const coachCandidates: CoachCandidate[] =
+    staffMarket?.coaches && staffMarket.coaches.length > 0
+      ? staffMarket.coaches
+      : AVAILABLE_COACHES.map((c, idx) => ({
+          ...c,
+          id: `legacy_coach_${idx}`,
+          age: 44,
+          nationality: 'Brasil',
+          signingFee: 0,
+          experienceLabel: 'Mercado Nacional',
+        }));
+  const staffCandidates: StaffCandidate[] = staffMarket?.employees || [];
+  const vacantRoleCount = ALL_STAFF_ROLES.filter(
+    (role) => !owner.staff.some((e) => e.role === role),
+  ).length;
 
   const totalPassiveIncome = owner.assets
     .filter((a) => a.owned)
@@ -191,7 +243,12 @@ export const HometownView: React.FC<Props> = ({
           }`}
         >
           <UserCheck className="w-4 h-4" />
-          Comissão Técnica & Delegação
+          Staff, Comissão & Mercado
+          {(vacantRoleCount > 0 || owner.coach.isInterim) && (
+            <span className="ml-1 px-1.5 py-0.5 text-[11px] font-bold bg-amber-100 text-amber-800 rounded tabular-nums">
+              {vacantRoleCount + (owner.coach.isInterim ? 1 : 0)} vaga(s)
+            </span>
+          )}
         </button>
 
         <button
@@ -538,13 +595,13 @@ export const HometownView: React.FC<Props> = ({
         </div>
       )}
 
-      {/* TAB 2: EXECUTIVE STAFF & COACH DELEGATION */}
+      {/* TAB 2: EXECUTIVE STAFF, DISMISSAL & DYNAMIC STAFF MARKET */}
       {subTab === 'staff' && (
         <div className="space-y-6">
           <div className="bg-[#F8FAF9] border border-[#E2E8E5] rounded-xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div className="space-y-1">
               <h3 className="text-base font-bold text-slate-900">
-                Delegar Escalação ao Técnico Principal (Estilo Hometown FC)
+                Delegar Escalação ao Técnico Principal
               </h3>
               <p className="text-sm text-slate-500 max-w-2xl">
                 Quando ativado, seu técnico escala automaticamente o melhor time titular na formação preferida dele antes das rodadas simuladas. Desative quando quiser controlar cada posição manualmente na aba Táticas.
@@ -570,122 +627,560 @@ export const HometownView: React.FC<Props> = ({
             </button>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="bg-[#F8FAF9] border border-emerald-200 rounded-xl p-5 flex flex-col justify-between gap-4">
-              <div className="space-y-2">
-                <div className="text-xs font-bold uppercase tracking-wider text-emerald-700">
-                  Técnico Principal Atual
-                </div>
-                <div className="flex items-center justify-between">
-                  <h4 className="text-lg font-extrabold text-slate-900">{owner.coach.name}</h4>
-                  <span className="text-sm font-bold text-amber-700 tabular-nums">
+          {/* Current Head Coach + Current Executive/Technical Staff */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+            {/* Head Coach Card */}
+            <div
+              className={`lg:col-span-5 bg-[#F8FAF9] border rounded-xl p-5 flex flex-col justify-between gap-4 ${
+                owner.coach.isInterim ? 'border-amber-300 bg-amber-50/40' : 'border-emerald-200'
+              }`}
+            >
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className={`text-xs font-bold uppercase tracking-wider ${
+                      owner.coach.isInterim ? 'text-amber-700' : 'text-emerald-700'
+                    }`}
+                  >
+                    {owner.coach.isInterim ? 'Comando Interino (Vaga Aberta)' : 'Técnico Principal Atual'}
+                  </span>
+                  <span className="text-xs font-bold text-amber-700 tabular-nums">
                     Tática {owner.coach.rating} · Confiança {owner.coach.trust ?? 76}%
                   </span>
                 </div>
-                <p className="text-sm text-slate-700">
-                  Estilo: <span className="font-semibold text-slate-900">{owner.coach.style}</span> · Formação:{' '}
-                  <span className="font-semibold text-slate-900">{owner.coach.preferredFormation}</span>
-                </p>
-                <p className="text-xs text-slate-500 tabular-nums">
-                  Salário semanal: {formatMoney(owner.coach.weeklyWage, false)}/sem
-                </p>
+
+                <div className="flex items-center gap-3">
+                  <CharacterPortrait
+                    id={`coach_${owner.coach.name}`}
+                    name={owner.coach.name}
+                    role="coach"
+                    primaryColor={club.primaryColor}
+                    secondaryColor={club.secondaryColor}
+                    size={48}
+                    age={46}
+                  />
+                  <div className="min-w-0">
+                    <h4 className="text-lg font-extrabold text-slate-900 truncate">
+                      {owner.coach.name}
+                    </h4>
+                    <p className="text-xs text-slate-700">
+                      Estilo: <span className="font-semibold text-slate-900">{owner.coach.style}</span> · Formação:{' '}
+                      <span className="font-semibold text-slate-900">{owner.coach.preferredFormation}</span>
+                    </p>
+                    <p className="text-xs text-slate-500 tabular-nums">
+                      {owner.coach.isInterim
+                        ? 'Sem custo salarial adicional · Contrate um técnico no mercado abaixo'
+                        : `Salário: ${formatMoney(owner.coach.weeklyWage, false)}/sem · Rescisão: ${formatMoney(getCoachSeveranceFee(owner.coach), false)}`}
+                    </p>
+                  </div>
+                </div>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => onOpenConversation('coach', COACH_CONTACT_ID)}
-                  className="w-full py-2 px-3 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <MessageSquare className="w-3.5 h-3.5" />
-                  Conversar com Técnico
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onOpenConversation('coach', TECHNICAL_MEETING_CONTACT_ID)}
-                  className="w-full py-2 px-3 rounded-lg bg-white hover:bg-[#E9F7F0] border border-emerald-300 text-emerald-800 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <Users className="w-3.5 h-3.5" />
-                  Reunião Técnica
-                </button>
+
+              <div className="space-y-2 pt-2 border-t border-[#E2E8E5]">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onOpenConversation('coach', COACH_CONTACT_ID)}
+                    className="w-full py-2 px-3 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <MessageSquare className="w-3.5 h-3.5" />
+                    Conversar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenConversation('coach', TECHNICAL_MEETING_CONTACT_ID)}
+                    className="w-full py-2 px-3 rounded-lg bg-white hover:bg-[#E9F7F0] border border-emerald-300 text-emerald-800 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Users className="w-3.5 h-3.5" />
+                    Reunião Técnica
+                  </button>
+                </div>
+
+                {!owner.coach.isInterim ? (
+                  confirmDismissId === 'head_coach' ? (
+                    <div className="flex items-center gap-2 bg-rose-50 border border-rose-200 rounded-lg p-2">
+                      <span className="text-[11px] font-semibold text-rose-800 flex-1">
+                        Confirmar dispensa? Rescisão de {formatMoney(getCoachSeveranceFee(owner.coach), false)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onDismissCoach();
+                          setConfirmDismissId(null);
+                          setMarketTab('coaches');
+                          flash(`${owner.coach.name} dispensado. Comissão Interina assumiu.`);
+                        }}
+                        className="px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer shrink-0"
+                      >
+                        Confirmar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDismissId(null)}
+                        className="px-2 py-1 rounded bg-white border border-slate-200 text-slate-600 text-[11px] font-semibold cursor-pointer shrink-0"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDismissId('head_coach')}
+                      className="w-full py-2 px-3 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <UserMinus className="w-3.5 h-3.5" />
+                      Dispensar Técnico Atual
+                    </button>
+                  )
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMarketTab('coaches');
+                      marketSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    }}
+                    className="w-full py-2 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    Contratar Novo Técnico no Mercado
+                  </button>
+                )}
               </div>
             </div>
 
-            <div className="bg-[#F8FAF9] border border-[#E2E8E5] rounded-xl p-5 space-y-3">
-              <div className="text-xs font-bold uppercase tracking-wider text-sky-700">
-                Diretoria & Funcionários do Clube
-              </div>
-              <div className="divide-y divide-[#EDF2EF]">
-                {owner.staff.map((emp) => (
-                  <div
-                    key={emp.id}
-                    className="py-2 flex items-center justify-between gap-2 text-xs"
-                  >
-                    <div className="min-w-0">
-                      <div className="font-bold text-slate-900 truncate">{emp.name}</div>
-                      <div className="text-[11px] text-slate-500 truncate">
-                        {emp.role} · Confiança {emp.trust}%
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => onOpenConversation('staff', emp.id)}
-                      className="px-2.5 py-1 rounded-lg bg-[#EDF2EF] hover:bg-[#E2E8E5] border border-[#E2E8E5] text-emerald-700 font-semibold flex items-center gap-1 shrink-0 cursor-pointer"
-                    >
-                      <MessageSquare className="w-3 h-3" />
-                      Conversar
-                    </button>
+            {/* Executive & Technical Staff Roster (All 6 Roles, Occupied or Vacant) */}
+            <div className="lg:col-span-7 bg-[#F8FAF9] border border-[#E2E8E5] rounded-xl p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-bold uppercase tracking-wider text-sky-700">
+                    Diretoria & Staff Atual ({owner.staff.length}/{ALL_STAFF_ROLES.length} preenchidos)
                   </div>
-                ))}
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Você pode dispensar qualquer profissional atual e contratar novos especialistas no mercado abaixo.
+                  </p>
+                </div>
+              </div>
+
+              <div className="divide-y divide-[#EDF2EF]">
+                {ALL_STAFF_ROLES.map((role) => {
+                  const emp = owner.staff.find((e) => e.role === role);
+                  if (!emp) {
+                    return (
+                      <div
+                        key={role}
+                        className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-bold text-amber-800 flex items-center gap-1.5">
+                            <span>{role}</span>
+                            <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
+                              Cargo Vago
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            Nenhum profissional contratado para esta pasta.
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMarketTab('staff');
+                            setSelectedRoleFilter(role);
+                            marketSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] text-white text-xs font-bold flex items-center gap-1 shrink-0 cursor-pointer"
+                        >
+                          <UserPlus className="w-3.5 h-3.5" />
+                          Contratar
+                        </button>
+                      </div>
+                    );
+                  }
+
+                  const sevFee = getStaffSeveranceFee(emp.weeklyWage);
+                  const isConfirming = confirmDismissId === emp.id;
+
+                  return (
+                    <div key={emp.id} className="py-2.5 space-y-2 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-bold text-slate-900 truncate">{emp.name}</span>
+                            <span className="text-[11px] font-mono font-bold text-emerald-700 tabular-nums">
+                              Nv. {emp.rating}
+                            </span>
+                            <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                              {formatMoney(emp.weeklyWage, false)}/sem
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-500 truncate">
+                            {emp.role} · {emp.specialty} · Confiança {emp.trust}%
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => onOpenConversation('staff', emp.id)}
+                            className="px-2.5 py-1.5 rounded-lg bg-[#EDF2EF] hover:bg-[#E2E8E5] border border-[#E2E8E5] text-emerald-700 font-semibold flex items-center gap-1 cursor-pointer"
+                          >
+                            <MessageSquare className="w-3 h-3" />
+                            Conversar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMarketTab('staff');
+                              setSelectedRoleFilter(emp.role);
+                              marketSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-sky-50 border border-slate-200 text-sky-700 font-semibold cursor-pointer"
+                          >
+                            Substituir
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDismissId(isConfirming ? null : emp.id)}
+                            className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-rose-50 border border-rose-200 text-rose-700 font-semibold flex items-center gap-1 cursor-pointer"
+                          >
+                            <UserMinus className="w-3 h-3" />
+                            Dispensar
+                          </button>
+                        </div>
+                      </div>
+
+                      {isConfirming && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+                          <span className="text-[11px] font-semibold text-rose-800">
+                            Dispensar {emp.name} ({emp.role})? Rescisão contratual: {formatMoney(sevFee, false)}.
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onDismissStaffMember(emp.id);
+                                setConfirmDismissId(null);
+                                setMarketTab('staff');
+                                setSelectedRoleFilter(emp.role);
+                                flash(`${emp.name} (${emp.role}) dispensado.`);
+                              }}
+                              className="px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer"
+                            >
+                              Confirmar Dispensa
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDismissId(null)}
+                              className="px-2 py-1 rounded bg-white border border-slate-200 text-slate-600 text-[11px] font-semibold cursor-pointer"
+                            >
+                              Cancelar
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </div>
           </div>
 
-          <div className="space-y-3">
-            <h3 className="text-base font-bold text-slate-900">Mercado de Técnicos Brasileiros</h3>
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-              {AVAILABLE_COACHES.map((coach) => {
-                const isCurrent = owner.coach.name === coach.name;
-                return (
-                  <div
-                    key={coach.name}
-                    className={`bg-[#F8FAF9] border rounded-xl p-4 flex flex-col justify-between gap-4 ${
-                      isCurrent ? 'border-emerald-200' : 'border-[#E2E8E5]'
+          {/* Dynamic Market Section: Staff + Coaches */}
+          <div ref={marketSectionRef} className="space-y-4 pt-2 border-t border-[#E2E8E5]">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Mercado de Profissionais Disponíveis
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Profissionais livres gerados para esta carreira. Contrate para preencher vagas ou substituir membros atuais.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex rounded-lg border border-[#E2E8E5] bg-[#F4F7F5] p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setMarketTab('staff')}
+                    className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                      marketTab === 'staff'
+                        ? 'bg-white text-emerald-700 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between">
-                        <h4 className="text-sm font-bold text-slate-900">{coach.name}</h4>
-                        <span className="text-xs font-bold text-amber-700 tabular-nums">
-                          Tática {coach.rating}
-                        </span>
-                      </div>
-                      <p className="text-xs text-slate-700">
-                        Estilo: {coach.style} · Formação: {coach.preferredFormation}
-                      </p>
-                      <div className="text-xs text-slate-500 pt-1 tabular-nums">
-                        Salário: {formatMoney(coach.weeklyWage, false)}/sem
-                      </div>
-                    </div>
+                    Diretoria & Staff ({staffCandidates.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMarketTab('coaches')}
+                    className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                      marketTab === 'coaches'
+                        ? 'bg-white text-emerald-700 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Técnicos ({coachCandidates.length})
+                  </button>
+                </div>
 
-                    <button
-                      type="button"
-                      disabled={isCurrent}
-                      onClick={() => {
-                        onHireCoach(coach);
-                        flash(`${coach.name} contratado como novo técnico principal!`);
-                      }}
-                      className={`w-full py-2 px-3 rounded-lg text-xs font-bold transition-colors tabular-nums cursor-pointer ${
-                        isCurrent
-                          ? 'bg-[#E9F7F0] text-emerald-700 border border-emerald-200 cursor-default'
-                          : 'bg-sky-600 hover:bg-sky-500 text-white'
+                <button
+                  type="button"
+                  onClick={() => {
+                    onRefreshStaffMarket();
+                    flash('Nova lista de profissionais livres mapeada no mercado!');
+                  }}
+                  className="px-3 py-1.5 rounded-lg border border-[#CBD5D0] bg-white hover:bg-[#EDF2EF] text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5 text-emerald-700" />
+                  Buscar Novos Candidatos
+                </button>
+              </div>
+            </div>
+
+            {marketTab === 'staff' && (
+              <div className="space-y-4">
+                {/* Role filter buttons */}
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedRoleFilter('ALL')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                      selectedRoleFilter === 'ALL'
+                        ? 'bg-[#0F764A] border-[#0F764A] text-white'
+                        : 'bg-white border-[#E2E8E5] text-slate-700 hover:bg-[#F4F7F5]'
+                    }`}
+                  >
+                    Todos os Cargos
+                  </button>
+                  {ALL_STAFF_ROLES.map((role) => {
+                    const isVacant = !owner.staff.some((e) => e.role === role);
+                    const active = selectedRoleFilter === role;
+                    return (
+                      <button
+                        key={role}
+                        type="button"
+                        onClick={() => setSelectedRoleFilter(role)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
+                          active
+                            ? 'bg-[#0F764A] border-[#0F764A] text-white'
+                            : 'bg-white border-[#E2E8E5] text-slate-700 hover:bg-[#F4F7F5]'
+                        }`}
+                      >
+                        <span>{role}</span>
+                        {isVacant && (
+                          <span
+                            className={`w-2 h-2 rounded-full ${
+                              active ? 'bg-amber-300' : 'bg-amber-500'
+                            }`}
+                            title="Cargo vago"
+                          />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {(() => {
+                  const filtered = staffCandidates.filter(
+                    (c) => selectedRoleFilter === 'ALL' || c.role === selectedRoleFilter,
+                  );
+                  if (filtered.length === 0) {
+                    return (
+                      <div className="bg-[#F8FAF9] border border-[#E2E8E5] rounded-xl p-6 text-center space-y-2">
+                        <p className="text-sm text-slate-600">
+                          Nenhum candidato restante para este filtro.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onRefreshStaffMarket();
+                            flash('Novos profissionais disponíveis carregados!');
+                          }}
+                          className="px-4 py-2 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          Buscar Novos Candidatos
+                        </button>
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                      {filtered.map((cand) => {
+                        const existing = owner.staff.find((e) => e.role === cand.role);
+                        const sevCost = existing ? getStaffSeveranceFee(existing.weeklyWage) : 0;
+                        const totalCost = cand.signingFee + sevCost;
+                        const canAfford = club.balance >= totalCost;
+
+                        return (
+                          <div
+                            key={cand.id}
+                            className="bg-[#F8FAF9] border border-[#E2E8E5] rounded-xl p-4 flex flex-col justify-between gap-3.5"
+                          >
+                            <div className="space-y-2">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <div className="text-[11px] font-bold uppercase tracking-wider text-sky-700">
+                                    {cand.role}
+                                  </div>
+                                  <h4 className="text-sm font-bold text-slate-900 truncate mt-0.5">
+                                    {cand.name}
+                                  </h4>
+                                  <div className="text-[11px] text-slate-500">
+                                    {cand.nationality} · {cand.age} anos · {cand.experienceLabel}
+                                  </div>
+                                </div>
+                                <span className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-xs font-mono font-bold text-emerald-700 tabular-nums shrink-0">
+                                  Nv. {cand.rating}
+                                </span>
+                              </div>
+
+                              <p className="text-xs text-slate-700 leading-relaxed">
+                                Especialidade: <span className="font-semibold text-slate-900">{cand.specialty}</span>
+                              </p>
+
+                              <div className="text-[11px] text-slate-600 bg-white border border-[#EDF2EF] rounded-lg p-2.5 space-y-1 font-mono tabular-nums">
+                                <div className="flex justify-between">
+                                  <span className="font-sans text-slate-500">Salário</span>
+                                  <span className="font-semibold text-slate-900">
+                                    {formatMoney(cand.weeklyWage, false)}/sem
+                                  </span>
+                                </div>
+                                <div className="flex justify-between">
+                                  <span className="font-sans text-slate-500">Luvas</span>
+                                  <span className="font-semibold text-slate-900">
+                                    {formatMoney(cand.signingFee, false)}
+                                  </span>
+                                </div>
+                                {existing && (
+                                  <div className="flex justify-between text-rose-700">
+                                    <span className="font-sans">Rescisão ({existing.name.split(' ')[0]})</span>
+                                    <span className="font-semibold">
+                                      +{formatMoney(sevCost, false)}
+                                    </span>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+
+                            <button
+                              type="button"
+                              disabled={!canAfford}
+                              onClick={() => {
+                                onHireStaffMember(cand);
+                                flash(`${cand.name} contratado(a) como ${cand.role}!`);
+                              }}
+                              className={`w-full py-2 px-3 rounded-lg text-xs font-bold transition-colors tabular-nums cursor-pointer flex items-center justify-center gap-1.5 ${
+                                canAfford
+                                  ? existing
+                                    ? 'bg-sky-600 hover:bg-sky-700 text-white'
+                                    : 'bg-[#0F764A] hover:bg-[#0B5E3A] text-white'
+                                  : 'bg-[#EDF2EF] text-slate-500 cursor-not-allowed'
+                              }`}
+                            >
+                              <UserPlus className="w-3.5 h-3.5" />
+                              {!canAfford
+                                ? `Saldo insuficiente (${formatMoney(totalCost, false)})`
+                                : existing
+                                  ? `Substituir por ${formatMoney(totalCost, false)}`
+                                  : `Contratar (${formatMoney(totalCost, false)})`}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
+              </div>
+            )}
+
+            {marketTab === 'coaches' && (
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                {coachCandidates.map((coach) => {
+                  const isCurrent = owner.coach.name === coach.name;
+                  const sevCost =
+                    !isCurrent && !owner.coach.isInterim ? getCoachSeveranceFee(owner.coach) : 0;
+                  const totalCost = coach.signingFee + sevCost;
+                  const canAfford = club.balance >= totalCost;
+
+                  return (
+                    <div
+                      key={coach.id}
+                      className={`bg-[#F8FAF9] border rounded-xl p-4 flex flex-col justify-between gap-4 ${
+                        isCurrent ? 'border-emerald-300' : 'border-[#E2E8E5]'
                       }`}
                     >
-                      {isCurrent ? 'Técnico Atual do Clube' : `Contratar ${coach.name}`}
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
+                      <div className="space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <h4 className="text-sm font-bold text-slate-900 truncate">
+                              {coach.name}
+                            </h4>
+                            <div className="text-[11px] text-slate-500">
+                              {coach.nationality} · {coach.age} anos · {coach.experienceLabel}
+                            </div>
+                          </div>
+                          <span className="px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-xs font-mono font-bold text-amber-700 tabular-nums shrink-0">
+                            Tática {coach.rating}
+                          </span>
+                        </div>
+
+                        <p className="text-xs text-slate-700">
+                          Estilo: <span className="font-semibold text-slate-900">{coach.style}</span> · Formação:{' '}
+                          <span className="font-semibold text-slate-900">{coach.preferredFormation}</span>
+                        </p>
+
+                        <div className="text-[11px] text-slate-600 bg-white border border-[#EDF2EF] rounded-lg p-2.5 space-y-1 font-mono tabular-nums">
+                          <div className="flex justify-between">
+                            <span className="font-sans text-slate-500">Salário</span>
+                            <span className="font-semibold text-slate-900">
+                              {formatMoney(coach.weeklyWage, false)}/sem
+                            </span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="font-sans text-slate-500">Luvas</span>
+                            <span className="font-semibold text-slate-900">
+                              {formatMoney(coach.signingFee, false)}
+                            </span>
+                          </div>
+                          {sevCost > 0 && (
+                            <div className="flex justify-between text-rose-700">
+                              <span className="font-sans">Rescisão técnico atual</span>
+                              <span className="font-semibold">+{formatMoney(sevCost, false)}</span>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={isCurrent || !canAfford}
+                        onClick={() => {
+                          onHireCoach(coach);
+                          flash(`${coach.name} contratado como novo técnico principal!`);
+                        }}
+                        className={`w-full py-2 px-3 rounded-lg text-xs font-bold transition-colors tabular-nums cursor-pointer ${
+                          isCurrent
+                            ? 'bg-[#E9F7F0] text-emerald-700 border border-emerald-200 cursor-default'
+                            : canAfford
+                              ? 'bg-[#0F764A] hover:bg-[#0B5E3A] text-white'
+                              : 'bg-[#EDF2EF] text-slate-500 cursor-not-allowed'
+                        }`}
+                      >
+                        {isCurrent
+                          ? 'Técnico Atual do Clube'
+                          : !canAfford
+                            ? `Saldo insuficiente (${formatMoney(totalCost, false)})`
+                            : totalCost > 0
+                              ? `Contratar (${formatMoney(totalCost, false)})`
+                              : `Contratar ${coach.name}`}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       )}

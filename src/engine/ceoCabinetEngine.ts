@@ -616,101 +616,161 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
         ? 'ressalva'
         : 'alinhado';
 
+  const hasActiveDirector = prepared.owner.staff.some(
+    (s) => s.id === 'staff_director' || s.role === 'Diretor de Futebol',
+  );
+  const hasActiveCfo = prepared.owner.staff.some(
+    (s) => s.id === 'staff_cfo' || s.role === 'Diretor Financeiro',
+  );
+  const hasActiveYouthDir = prepared.owner.staff.some(
+    (s) => s.id === 'staff_youth_director' || s.role === 'Diretor de Base',
+  );
+
+  const seasonObjectivesForStaff = (gov.objectives || []).filter((o) => o.season === prepared.season);
+  const sportingObj = seasonObjectivesForStaff.find((o) => o.category === 'esportivo');
+  const financialObj = seasonObjectivesForStaff.find((o) => o.category === 'financeiro');
+  const youthObj = seasonObjectivesForStaff.find((o) => o.category === 'base');
+  const achievedObjsCount = seasonObjectivesForStaff.filter((o) => o.status === 'atingido').length;
+  const atRiskObjs = seasonObjectivesForStaff.filter(
+    (o) => o.status === 'em_risco' || o.status === 'nao_atingido',
+  );
+
+  const objectiveNote = (obj?: typeof sportingObj): string => {
+    if (!obj) return '';
+    if (obj.status === 'atingido') return ` Meta "${obj.title}" atingida.`;
+    if (obj.status === 'nao_atingido') return ` Alerta: meta "${obj.title}" não foi alcançada.`;
+    if (obj.status === 'em_risco') return ` Atenção: meta "${obj.title}" está em risco.`;
+    return '';
+  };
+
   const staffReports: CEOStaffReportItem[] = [
     {
       id: 'rep_coach',
       memberId: ORG_MEMBER_IDS.headCoach,
       name: coach.name,
-      roleLabel: `Treinador Principal · ${coach.style}`,
+      roleLabel: coach.isInterim
+        ? 'Comando Interino · Vaga Aberta'
+        : `Treinador Principal · ${coach.style}`,
       specialty: 'esportivo',
-      stance: coachStance,
-      autonomyNote: prepared.owner.delegateLineupToCoach
-        ? 'Autonomia esportiva ativa (escalação e tática)'
-        : 'Comando tático compartilhado com diretoria',
-      headline:
-        lowFitnessCount > 0
+      stance: coach.isInterim ? 'ressalva' : coachStance,
+      autonomyNote: coach.isInterim
+        ? 'Comando temporário — contrate um treinador definitivo no setor de Staff'
+        : prepared.owner.delegateLineupToCoach
+          ? 'Autonomia esportiva ativa (escalação e tática)'
+          : 'Comando tático compartilhado com diretoria',
+      headline: coach.isInterim
+        ? `Comissão Interina no comando · ${rank}º lugar`
+        : lowFitnessCount > 0
           ? `${rank}º lugar · ${lowFitnessCount} atleta(s) com desgaste físico`
           : `${rank}º lugar · Elenco com moral média ${avgMorale}/100`,
       reportSummary:
         latestCoachMsg?.text.slice(0, 180) ||
-        `Esquema ${club.tactics.formation} (${club.tactics.mentality}). Grupo com ${seniorSquad.length} atletas disponíveis para a semana ${prepared.currentRound}.`,
-      recommendation:
-        lowFitnessCount >= 3
-          ? 'Ajustar carga física e avaliar rotação para preservar condição de jogo.'
-          : rank <= 4
-            ? 'Manter base tática e foco na consistência competitiva.'
-            : 'Reforçar competitividade nos setores com menor rendimento.',
-      priority: coachStance === 'ressalva' || lowFitnessCount >= 3 ? 'importante' : 'informativo',
+        `Esquema ${club.tactics.formation} (${club.tactics.mentality}). Grupo com ${seniorSquad.length} atletas disponíveis para a semana ${prepared.currentRound}.${objectiveNote(sportingObj)}`,
+      recommendation: coach.isInterim
+        ? 'Avalie os candidatos no Mercado de Staff para contratar um treinador definitivo.'
+        : sportingObj?.status === 'em_risco'
+          ? `Foco total na meta esportiva (${sportingObj.title}): priorizar titulares descansados nos próximos jogos.`
+          : lowFitnessCount >= 3
+            ? 'Ajustar carga física e avaliar rotação para preservar condição de jogo.'
+            : rank <= 4
+              ? 'Manter base tática e foco na consistência competitiva.'
+              : 'Reforçar competitividade nos setores com menor rendimento.',
+      priority:
+        coach.isInterim ||
+        coachStance === 'ressalva' ||
+        lowFitnessCount >= 3 ||
+        sportingObj?.status === 'em_risco'
+          ? 'importante'
+          : 'informativo',
       conversationCategory: 'coach',
       conversationContactId: COACH_CONTACT_ID,
-      targetTab: 'tactics',
+      targetTab: coach.isInterim ? 'hometown' : 'tactics',
     },
     {
       id: 'rep_director',
       memberId: ORG_MEMBER_IDS.sportingDirector,
-      name: director.name,
+      name: hasActiveDirector ? director.name : 'Cargo Vago',
       roleLabel: 'Diretor de Futebol',
       specialty: 'mercado',
-      stance: directorStance,
-      autonomyNote:
-        transferPolicy.mode === 'delegated_autonomous'
+      stance: hasActiveDirector ? directorStance : 'ressalva',
+      autonomyNote: hasActiveDirector
+        ? transferPolicy.mode === 'delegated_autonomous'
           ? `Delegado até ${formatMoney(transferPolicy.limits.maxFinancialValue || 0)}`
-          : 'Exige aval executivo nas operações',
+          : 'Exige aval executivo nas operações'
+        : 'Pasta vaga — contrate um novo Diretor de Futebol no mercado de staff',
       headline: `Verba ${formatMoney(club.transferBudget)} · ${prepared.scouts.filter((s) => s.hired).length} olheiro(s) ativo(s)`,
-      reportSummary:
-        latestDirectorMsg?.text.slice(0, 180) ||
-        `Elenco com ${seniorSquad.length} atletas. ${incomingOffers.length > 0 ? `${incomingOffers.length} proposta(s) recebida(s) em análise.` : 'Monitoramento contínuo de oportunidades na janela.'}`,
-      recommendation:
-        seniorSquad.length < 21
+      reportSummary: hasActiveDirector
+        ? latestDirectorMsg?.text.slice(0, 180) ||
+          `Elenco com ${seniorSquad.length} atletas. ${incomingOffers.length > 0 ? `${incomingOffers.length} proposta(s) recebida(s) em análise.` : 'Monitoramento contínuo de oportunidades na janela.'}`
+        : 'O cargo de Diretor de Futebol está vago após dispensa. Acesse Gestão de Staff para contratar um substituto.',
+      recommendation: hasActiveDirector
+        ? seniorSquad.length < 21
           ? 'Ampliar profundidade do elenco via mercado ou promoção da base.'
-          : 'Operar com seletividade dentro do orçamento de transferências.',
-      priority: incomingOffers.length > 0 ? 'importante' : 'informativo',
-      conversationCategory: 'staff',
-      conversationContactId: 'staff_director',
-      targetTab: 'transfers',
+          : 'Operar com seletividade dentro do orçamento de transferências.'
+        : 'Contrate um novo Diretor de Futebol para reforçar as negociações e indicações.',
+      priority: !hasActiveDirector || incomingOffers.length > 0 ? 'importante' : 'informativo',
+      conversationCategory: hasActiveDirector ? 'staff' : undefined,
+      conversationContactId: hasActiveDirector ? 'staff_director' : undefined,
+      targetTab: hasActiveDirector ? 'transfers' : 'hometown',
     },
     {
       id: 'rep_cfo',
       memberId: ORG_MEMBER_IDS.cfo,
-      name: cfoMember?.name || getCFOMemberName(prepared),
+      name: hasActiveCfo ? cfoMember?.name || getCFOMemberName(prepared) : 'Cargo Vago',
       roleLabel: 'Diretor Financeiro (CFO)',
       specialty: 'financeiro',
-      stance: cfoStance,
-      autonomyNote: `Administra fluxo e manutenção dentro das diretrizes do CEO`,
+      stance: hasActiveCfo ? cfoStance : 'ressalva',
+      autonomyNote: hasActiveCfo
+        ? `Administra fluxo e manutenção dentro das diretrizes do CEO`
+        : 'Pasta vaga — contrate um novo Diretor Financeiro no mercado de staff',
       headline: `Caixa ${formatMoney(club.balance)} · Fluxo ${projections.weeklyProjectedNet >= 0 ? '+' : ''}${formatMoney(projections.weeklyProjectedNet)}/sem`,
-      reportSummary:
-        projections.cfoAlerts[0]?.detail ||
-        `Projeção de fim de temporada em ${formatMoney(projections.projectedSeasonEndBalance)}, respeitando reserva mínima de ${formatMoney(gov.financialPolicy?.minCashReserve ?? 0)}.`,
-      recommendation:
-        projections.cfoAlerts[0]?.recommendation ||
-        'Manter disciplina na folha salarial e aprovar projetos apenas com reserva preservada.',
+      reportSummary: hasActiveCfo
+        ? (projections.cfoAlerts[0]?.detail ||
+            `Projeção de fim de temporada em ${formatMoney(projections.projectedSeasonEndBalance)}, respeitando reserva mínima de ${formatMoney(gov.financialPolicy?.minCashReserve ?? 0)}.`) +
+          objectiveNote(financialObj)
+        : 'Diretoria Financeira sem titular no momento. O controle provisório segue no gabinete do CEO.',
+      recommendation: hasActiveCfo
+        ? projections.cfoAlerts[0]?.recommendation ||
+          'Manter disciplina na folha salarial e aprovar projetos apenas com reserva preservada.'
+        : 'Contrate um novo Diretor Financeiro para monitorar fluxo de caixa e viabilidade.',
       priority:
-        projections.riskLevel === 'critico'
-          ? 'urgente'
-          : projections.riskLevel === 'atencao'
-            ? 'importante'
-            : 'informativo',
-      targetTab: 'finances',
+        !hasActiveCfo
+          ? 'importante'
+          : projections.riskLevel === 'critico'
+            ? 'urgente'
+            : projections.riskLevel === 'atencao' || financialObj?.status === 'em_risco'
+              ? 'importante'
+              : 'informativo',
+      conversationCategory: hasActiveCfo ? 'staff' : undefined,
+      conversationContactId: hasActiveCfo ? 'staff_cfo' : undefined,
+      targetTab: hasActiveCfo ? 'finances' : 'hometown',
     },
     {
       id: 'rep_youth',
       memberId: ORG_MEMBER_IDS.youthDirector,
-      name: youthDirMember?.name || 'Diretor da Base',
+      name: hasActiveYouthDir ? youthDirMember?.name || 'Diretor da Base' : 'Cargo Vago',
       roleLabel: 'Diretor das Categorias de Base',
       specialty: 'base',
-      stance: youthStance,
-      autonomyNote: 'Gerencia treinos, categorias e rotina de formação',
+      stance: hasActiveYouthDir ? youthStance : 'ressalva',
+      autonomyNote: hasActiveYouthDir
+        ? 'Gerencia treinos, categorias e rotina de formação'
+        : 'Pasta vaga — contrate um novo Diretor de Base no mercado de staff',
       headline: `${youthPlayers.length} jovens · Academia Nível ${club.facilities.youth}/5`,
-      reportSummary:
-        readyYouthCount > 0
-          ? `${readyYouthCount} atleta(s) com maturidade para transição ou contrato profissional.`
-          : 'Categorias em evolução regular sob supervisão técnica da base.',
-      recommendation:
-        club.facilities.youth < 3
+      reportSummary: hasActiveYouthDir
+        ? (readyYouthCount > 0
+            ? `${readyYouthCount} atleta(s) com maturidade para transição ou contrato profissional.`
+            : 'Categorias em evolução regular sob supervisão técnica da base.') +
+          objectiveNote(youthObj)
+        : 'Diretoria de Base sem titular. Contrate um novo profissional para liderar a formação.',
+      recommendation: hasActiveYouthDir
+        ? club.facilities.youth < 3
           ? 'Avaliar projeto estratégico de expansão estrutural quando o caixa permitir.'
-          : 'Priorizar minutos em campo e transição gradual dos destaques do Sub-20.',
-      priority: readyYouthCount >= 2 ? 'importante' : 'informativo',
-      targetTab: 'youth',
+          : 'Priorizar minutos em campo e transição gradual dos destaques do Sub-20.'
+        : 'Contrate um novo Diretor de Base no mercado de staff.',
+      priority: !hasActiveYouthDir || readyYouthCount >= 2 ? 'importante' : 'informativo',
+      conversationCategory: hasActiveYouthDir ? 'staff' : undefined,
+      conversationContactId: hasActiveYouthDir ? 'staff_youth_director' : undefined,
+      targetTab: hasActiveYouthDir ? 'youth' : 'hometown',
     },
     {
       id: 'rep_advisor',
@@ -724,12 +784,14 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
       reportSummary:
         prepared.clubPresident?.recentTranscript?.slice().reverse().find((m) => m.sender === 'president')
           ?.text.slice(0, 180) ||
-        `Acompanha o cumprimento das metas da Temporada ${prepared.season} e a estabilidade institucional do ${club.shortName}.`,
+        (atRiskObjs.length > 0
+          ? `Atenção às metas da Temporada ${prepared.season}: ${atRiskObjs.length} objetivo(s) em risco (${atRiskObjs[0].title}) e ${achievedObjsCount}/${seasonObjectivesForStaff.length} atingido(s).`
+          : `Balanço das metas da Temporada ${prepared.season}: ${achievedObjsCount}/${seasonObjectivesForStaff.length} objetivo(s) atingido(s) até o momento no ${club.shortName}.`),
       recommendation:
         advisorArchetype === 'austeridade_estrategica' && projections.weeklyProjectedNet < 0
           ? 'Recomenda contenção de despesas para proteger o balanço anual.'
           : 'Sugere manter coerência entre ambição esportiva e planejamento financeiro.',
-      priority: advisorTrust < 45 ? 'importante' : 'informativo',
+      priority: advisorTrust < 45 || atRiskObjs.length > 0 ? 'importante' : 'informativo',
       conversationCategory: 'president',
       conversationContactId: 'club_president',
     },

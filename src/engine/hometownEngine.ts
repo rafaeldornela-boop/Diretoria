@@ -63,6 +63,11 @@ import {
   classifyClubOriginTier,
   recomputeFormativeWeights,
 } from './footballEcosystemEngine';
+import {
+  generateProceduralInitialCoach,
+  generateProceduralInitialStaff,
+  getCoachSeveranceFee,
+} from './staffMarketEngine';
 
 export const TOWN_TIER_LABELS: Record<TownState['tier'], string> = {
   1: 'Vila Local',
@@ -211,62 +216,58 @@ export function computeTownTier(projects: TownProjects): TownState['tier'] {
   return 1;
 }
 
-export function createInitialClubStaff(isLowerTier: boolean): ClubEmployee[] {
-  return [
-    {
-      id: 'staff_director',
-      name: 'Paulo Bracks',
-      role: 'Diretor de Futebol',
-      rating: isLowerTier ? 72 : 82,
-      trust: 76,
-      weeklyWage: isLowerTier ? 14_000 : 45_000,
-      specialty: 'Olho Clínico no Mercado Nacional',
-    },
-    {
-      id: 'staff_cfo',
-      name: 'Marina Carvalho',
-      role: 'Diretor Financeiro',
-      rating: isLowerTier ? 74 : 84,
-      trust: 78,
-      weeklyWage: isLowerTier ? 12_000 : 38_000,
-      specialty: 'Equilíbrio Orçamentário & Sócios',
-    },
-    {
-      id: 'staff_fitness',
-      name: 'Dr. Rodrigo Alencar',
-      role: 'Preparador Físico',
-      rating: isLowerTier ? 71 : 83,
-      trust: 75,
-      weeklyWage: isLowerTier ? 10_000 : 32_000,
-      specialty: 'Fisiologia Esportiva & Prevenção',
-    },
-    {
-      id: 'staff_scout',
-      name: 'Sérgio Oliveira',
-      role: 'Chefe de Olheiros',
-      rating: isLowerTier ? 70 : 81,
-      trust: 74,
-      weeklyWage: isLowerTier ? 9_500 : 28_000,
-      specialty: 'Captação de Jovens & Base Regional',
-    },
-    {
-      id: 'staff_marketing',
-      name: 'Camila Nogueira',
-      role: 'Diretor de Marketing',
-      rating: isLowerTier ? 73 : 82,
-      trust: 77,
-      weeklyWage: isLowerTier ? 9_000 : 30_000,
-      specialty: 'Engajamento da Torcida & Patrocínios',
-    },
-    createDefaultYouthDirector(isLowerTier),
-  ];
+export function createInitialClubStaff(
+  isLowerTier: boolean,
+  seed: number | string = 'default_staff',
+  excludedNames: string[] = [],
+  clubReputation?: number,
+): ClubEmployee[] {
+  return generateProceduralInitialStaff(isLowerTier, seed, excludedNames, clubReputation);
 }
+
+const TOWN_MAYOR_NAMES = [
+  'Prefeita Helena Duarte',
+  'Prefeito Marcos Vinícius Rocha',
+  'Prefeita Patrícia Vasconcelos',
+  'Prefeito Cláudio Mendonça',
+  'Prefeita Renata Alencar',
+  'Prefeito Gilberto Peixoto',
+  'Prefeita Simone Magalhães',
+  'Prefeito Augusto Lacerda',
+];
+
+const TOWN_FAN_LEADER_NAMES = [
+  'Beto "Bandeirão"',
+  'Zé "Tamborim"',
+  'Carla "Arquibancada"',
+  'Toninho "Camisa 12"',
+  'Duda "Bateria"',
+  'Gerson "Mosaico"',
+  'Nando "Caldeirão"',
+  'Lúcia "Faixa"',
+];
+
+const TOWN_TYCOON_NAMES = [
+  'Roberto Fonseca',
+  'Henrique Drummond',
+  'Márcia Bastos',
+  'Antônio Guimarães',
+  'Eduardo Queiroz',
+  'Beatriz Pacheco',
+  'Sérgio Cavalcanti',
+  'Fernando Camargo',
+];
 
 export function createInitialTownAndOwner(
   club: Club,
   ownerName = 'Carlos Eduardo',
+  worldSeed?: number,
 ): { town: TownState; owner: OwnerProfile } {
   const isLowerTier = club.leagueId === 'br_d' || club.leagueId === 'br_c';
+  const effectiveSeed = worldSeed ?? 2026;
+  const townRng = createSeededRng(`town_npcs_${club.id}_${effectiveSeed}`);
+  const pickNpc = (pool: string[]) => pool[Math.floor(townRng() * pool.length) % pool.length];
+
   const baseLvl = club.isCustomHometown
     ? 1
     : club.leagueId === 'br_d'
@@ -294,6 +295,20 @@ export function createInitialTownAndOwner(
           ? 850_000
           : 2_600_000;
 
+  const cleanOwnerName = ownerName.trim() || 'CEO';
+  const defaultCoach = generateProceduralInitialCoach(
+    club,
+    `${club.id}_${effectiveSeed}`,
+    [cleanOwnerName],
+  );
+  const staff = createInitialClubStaff(
+    isLowerTier,
+    `${club.id}_${effectiveSeed}`,
+    [cleanOwnerName, defaultCoach.name],
+    club.reputation,
+  );
+  const canonicalDirector = staff[0];
+
   const town: TownState = {
     cityName: club.city || 'São Paulo',
     stateCode: club.stateCode || 'BR',
@@ -304,28 +319,28 @@ export function createInitialTownAndOwner(
     npcs: [
       {
         id: 'npc_mayor',
-        name: 'Prefeita Helena Duarte',
+        name: pickNpc(TOWN_MAYOR_NAMES),
         role: 'Prefeito(a)',
         approval: 65,
         perkSummary: 'Aprovação >= 75 concede 15% de desconto em obras na cidade.',
       },
       {
         id: 'npc_fans',
-        name: 'Beto "Bandeirão"',
+        name: pickNpc(TOWN_FAN_LEADER_NAMES),
         role: 'Líder da Torcida',
         approval: 72,
         perkSummary: 'Aprovação alta eleva a ocupação do estádio e o fator casa.',
       },
       {
         id: 'npc_director',
-        name: 'Paulo Bracks',
+        name: canonicalDirector.name,
         role: 'Diretor de Futebol',
         approval: 74,
         perkSummary: 'Indica oportunidades de mercado e renovações na Mesa do CEO.',
       },
       {
         id: 'npc_tycoon',
-        name: 'Roberto Fonseca',
+        name: pickNpc(TOWN_TYCOON_NAMES),
         role: 'Empresário Local',
         approval: 62,
         perkSummary: 'Traz patrocínios regionais extras conforme a cidade evolui.',
@@ -333,32 +348,8 @@ export function createInitialTownAndOwner(
     ],
   };
 
-  const defaultCoach: ClubStaffCoach = isLowerTier
-    ? {
-        name: 'Marcelo Cabo',
-        style: 'Equilibrado',
-        rating: club.leagueId === 'br_d' ? 68 : 73,
-        preferredFormation: club.tactics.formation,
-        weeklyWage: club.leagueId === 'br_d' ? 12_000 : 24_000,
-        trust: 76,
-      }
-    : {
-        name: 'Abel Mendes',
-        style: 'Ofensivo',
-        rating: club.reputation >= 82 ? 85 : 79,
-        preferredFormation: club.tactics.formation,
-        weeklyWage: club.reputation >= 82 ? 95_000 : 52_000,
-        trust: 78,
-      };
-
-  const staff = createInitialClubStaff(isLowerTier);
-  const canonicalDirector = staff[0];
-  town.npcs = town.npcs.map((npc) =>
-    npc.id === 'npc_director' ? { ...npc, name: canonicalDirector.name } : npc,
-  );
-
   const owner: OwnerProfile = {
-    name: ownerName.trim() || 'CEO',
+    name: cleanOwnerName,
     roleTitle: DEFAULT_CEO_TITLE,
     age: 34,
     generation: 1,
@@ -392,6 +383,7 @@ export function createInitialTownAndOwner(
       weeklyWage: canonicalDirector.weeklyWage,
     },
     staff,
+    vacantStaffRoles: [],
   };
 
   return { town, owner };
@@ -1090,7 +1082,7 @@ export function injectOwnerCapital(state: GameState, amount: number): GameState 
 export function hireClubCoach(
   state: GameState,
   coach: ClubStaffCoach,
-  options?: { requesterMemberId?: string },
+  options?: { requesterMemberId?: string; signingFee?: number; chargeSeverance?: boolean },
 ): GameState {
   const club = state.clubs[state.userClubId];
   const authRequest = {
@@ -1106,14 +1098,62 @@ export function hireClubCoach(
     return auditedState;
   }
 
+  const prevCoach = auditedState.owner.coach;
+  const severanceFee =
+    options?.chargeSeverance && prevCoach && !prevCoach.isInterim && prevCoach.name !== coach.name
+      ? getCoachSeveranceFee(prevCoach)
+      : 0;
+  const signingFee = options?.signingFee ?? 0;
+  const totalFee = severanceFee + signingFee;
+
+  if (totalFee > 0 && club.balance < totalFee) {
+    return auditedState;
+  }
+
   const squad = Object.values(auditedState.players).filter(
     (p) => p.clubId === club.id && isSeniorSquadPlayer(p),
   );
   const { starterIds, benchIds } = autoPickBestLineup(squad, coach.preferredFormation);
   const hiredCoach: ClubStaffCoach = {
-    ...coach,
+    name: coach.name,
+    style: coach.style,
+    rating: coach.rating,
+    preferredFormation: coach.preferredFormation,
+    weeklyWage: coach.weeklyWage,
     trust: 78,
+    isInterim: false,
   };
+
+  const nextFinances = [...auditedState.finances];
+  if (severanceFee > 0) {
+    nextFinances.unshift({
+      id: `fin_coach_sev_${Date.now()}`,
+      round: auditedState.currentRound,
+      season: auditedState.season,
+      category: 'Salários',
+      description: `Rescisão contratual de ${prevCoach.name} na troca de comando`,
+      amount: -severanceFee,
+    });
+  }
+  if (signingFee > 0) {
+    nextFinances.unshift({
+      id: `fin_coach_sign_${Date.now()}`,
+      round: auditedState.currentRound,
+      season: auditedState.season,
+      category: 'Luvas & Comissões',
+      description: `Luvas de contratação do treinador ${hiredCoach.name}`,
+      amount: -signingFee,
+    });
+  }
+
+  const nextStaffMarket = auditedState.staffMarket
+    ? {
+        ...auditedState.staffMarket,
+        coaches: auditedState.staffMarket.coaches.filter(
+          (c) => c.name.toLowerCase() !== hiredCoach.name.toLowerCase(),
+        ),
+      }
+    : undefined;
 
   const hiredState: GameState = {
     ...auditedState,
@@ -1121,6 +1161,8 @@ export function hireClubCoach(
       ...auditedState.owner,
       coach: hiredCoach,
     },
+    finances: nextFinances,
+    staffMarket: nextStaffMarket,
     conversations: {
       ...(auditedState.conversations || {}),
       head_coach: {
@@ -1152,6 +1194,7 @@ export function hireClubCoach(
       ...auditedState.clubs,
       [club.id]: {
         ...club,
+        balance: club.balance - totalFee,
         tactics: auditedState.owner.delegateLineupToCoach
           ? {
               ...club.tactics,

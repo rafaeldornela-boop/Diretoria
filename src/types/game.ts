@@ -1660,6 +1660,7 @@ export interface ClubStaffCoach {
   preferredFormation: FormationKey;
   weeklyWage: number;
   trust?: number; // 0-100 relationship with President
+  isInterim?: boolean;
 }
 
 export interface ClubSportingDirector {
@@ -1685,6 +1686,35 @@ export interface ClubEmployee {
   trust: number; // 0-100
   weeklyWage: number;
   specialty: string;
+}
+
+export interface StaffCandidate {
+  id: string;
+  name: string;
+  age: number;
+  nationality: string;
+  role: ClubEmployeeRole;
+  rating: number; // 60-95
+  weeklyWage: number;
+  signingFee: number;
+  specialty: string;
+  experienceLabel: string;
+}
+
+export interface CoachCandidate extends ClubStaffCoach {
+  id: string;
+  age: number;
+  nationality: string;
+  signingFee: number;
+  experienceLabel: string;
+}
+
+export interface StaffMarketState {
+  coaches: CoachCandidate[];
+  employees: StaffCandidate[];
+  lastRefreshedSeason: number;
+  lastRefreshedRound: number;
+  refreshCount: number;
 }
 
 export type ConversationCategory = 'president' | 'coach' | 'players' | 'staff' | 'agents';
@@ -1733,6 +1763,8 @@ export interface OwnerProfile {
   /** Legacy compatibility projection synchronized from canonical Diretor de Futebol in orgChart/staff */
   sportingDirector: ClubSportingDirector;
   staff: ClubEmployee[];
+  /** Roles explicitly left vacant after CEO dismissal until a replacement is hired */
+  vacantStaffRoles?: ClubEmployeeRole[];
 }
 
 export type ExecutiveProposalType =
@@ -3341,6 +3373,7 @@ export interface GovernanceState {
   infrastructureBudgetSpentSeason?: number;
   youthBudgetSpentSeason?: number;
   lastFinancialEvalSeason?: number;
+  seasonPlanCompletedSeason?: number;
 }
 
 export interface GameState {
@@ -3383,4 +3416,5 @@ export interface GameState {
   pressAI?: PressAISystemState;
   agentAI?: import('../ai/agentAI').AgentAIState;
   governance?: GovernanceState;
+  staffMarket?: StaffMarketState;
 }

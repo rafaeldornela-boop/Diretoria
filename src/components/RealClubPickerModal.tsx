@@ -7,6 +7,8 @@ import { ArrowLeft, Play, Search, X } from 'lucide-react';
 interface RealClubPickerModalProps {
   leagues: League[];
   clubs: Record<string, Club>;
+  ownerName?: string;
+  onBack?: () => void;
   onClose: () => void;
   onStartCareer: (clubId: string) => void;
 }
@@ -14,6 +16,8 @@ interface RealClubPickerModalProps {
 export const RealClubPickerModal: React.FC<RealClubPickerModalProps> = ({
   leagues,
   clubs,
+  ownerName,
+  onBack,
   onClose,
   onStartCareer,
 }) => {
@@ -72,21 +76,23 @@ export const RealClubPickerModal: React.FC<RealClubPickerModalProps> = ({
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
-              onClick={onClose}
+              onClick={onBack || onClose}
               className="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
-              Voltar
+              {onBack ? 'Alterar Nome' : 'Voltar'}
             </button>
             <div className="min-w-0">
               <h2
                 id="real-club-picker-title"
                 className="font-display text-lg sm:text-xl font-bold text-slate-900 truncate"
               >
-                Escolher Clube Real
+                Passo 2 de 2 · Escolher Clube Real
               </h2>
               <p className="text-xs text-slate-500 truncate">
-                Selecione uma liga e escolha o clube que deseja presidir
+                {ownerName
+                  ? `CEO ${ownerName} · Selecione a liga e o clube que deseja presidir`
+                  : 'Selecione uma liga e escolha o clube que deseja presidir'}
               </p>
             </div>
           </div>

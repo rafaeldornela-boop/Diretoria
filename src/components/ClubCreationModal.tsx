@@ -5,6 +5,8 @@ import { ClubCrest } from './ClubCrest';
 import { ArrowLeft, Play, X } from 'lucide-react';
 
 interface ClubCreationModalProps {
+  initialOwnerName?: string;
+  onBack?: () => void;
   onClose: () => void;
   onStartCustomHometown: (options: CustomClubOptions) => void;
 }
@@ -19,6 +21,8 @@ const COLOR_PRESETS = [
 ];
 
 export const ClubCreationModal: React.FC<ClubCreationModalProps> = ({
+  initialOwnerName,
+  onBack,
   onClose,
   onStartCustomHometown,
 }) => {
@@ -30,7 +34,7 @@ export const ClubCreationModal: React.FC<ClubCreationModalProps> = ({
   const [stateCode, setStateCode] = useState<string>(defaultCity.stateCode);
   const [stateCupId, setStateCupId] = useState(defaultCity.stateCupId);
   const [stadiumName, setStadiumName] = useState<string>(defaultCity.stadium);
-  const [ownerName, setOwnerName] = useState<string>('Carlos Eduardo Mendes');
+  const [ownerName, setOwnerName] = useState<string>(initialOwnerName?.trim() || 'Carlos Eduardo Mendes');
   const [primaryColor, setPrimaryColor] = useState<string>('#10B981');
   const [secondaryColor, setSecondaryColor] = useState<string>('#F8FAFC');
   const [formError, setFormError] = useState<string | null>(null);
@@ -118,18 +122,18 @@ export const ClubCreationModal: React.FC<ClubCreationModalProps> = ({
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
-              onClick={onClose}
+              onClick={onBack || onClose}
               className="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
-              Voltar
+              {onBack ? 'Alterar Nome' : 'Voltar'}
             </button>
             <div className="min-w-0">
               <h2
                 id="club-creation-title"
                 className="font-display text-lg sm:text-xl font-bold text-slate-900 truncate"
               >
-                Criar Clube na Sua Cidade
+                Passo 2 de 2 · Criar Clube na Sua Cidade
               </h2>
               <p className="text-xs text-slate-500 truncate">
                 Estreia na Série D · Cidade evolutiva de Vila a Metrópole

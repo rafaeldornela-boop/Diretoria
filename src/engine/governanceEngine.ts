@@ -105,10 +105,11 @@ export function syncCanonicalClubLeadership(
   owner: OwnerProfile,
   town: TownState,
   isLowerTier: boolean,
-): { owner: OwnerProfile; town: TownState; canonicalDirector: ClubEmployee } {
+): { owner: OwnerProfile; town: TownState; canonicalDirector: ClubEmployee | null } {
   const rawStaff = Array.isArray(owner.staff) ? [...owner.staff] : [];
+  const vacantSet = new Set<ClubEmployeeRole>(owner.vacantStaffRoles || []);
 
-  // Deduplicate Diretor de Futebol entries: keep single canonical staff_director
+  // Deduplicate Diretor de Futebol entries: keep single canonical staff_director unless explicitly vacant
   const directorCandidates = rawStaff.filter(
     (s) => s.id === 'staff_director' || s.role === 'Diretor de Futebol',
   );
@@ -116,7 +117,7 @@ export function syncCanonicalClubLeadership(
     (s) => s.id !== 'staff_director' && s.role !== 'Diretor de Futebol',
   );
 
-  let canonicalDirector: ClubEmployee;
+  let canonicalDirector: ClubEmployee | null = null;
   if (directorCandidates.length > 0) {
     const primary =
       directorCandidates.find((s) => s.id === 'staff_director') || directorCandidates[0];
@@ -133,7 +134,8 @@ export function syncCanonicalClubLeadership(
         'Negociação de Contratos e Mercado',
       trust: primary.trust ?? 76,
     };
-  } else {
+    vacantSet.delete('Diretor de Futebol');
+  } else if (!vacantSet.has('Diretor de Futebol')) {
     canonicalDirector = {
       id: 'staff_director',
       name: owner.sportingDirector?.name || (isLowerTier ? 'Fabiano Soares' : 'Paulo Bracks'),
@@ -146,21 +148,24 @@ export function syncCanonicalClubLeadership(
     };
   }
 
-  // Deduplicate Diretor de Base entries and guarantee presence
+  // Deduplicate Diretor de Base entries and guarantee presence unless explicitly vacant
   const youthCandidates = nonDirectors.filter(
     (s) => s.id === 'staff_youth_director' || s.role === 'Diretor de Base',
   );
   const remainingStaff = nonDirectors.filter(
     (s) => s.id !== 'staff_youth_director' && s.role !== 'Diretor de Base',
   );
-  const canonicalYouthDirector: ClubEmployee =
-    youthCandidates.length > 0
-      ? {
-          ...(youthCandidates.find((s) => s.id === 'staff_youth_director') || youthCandidates[0]),
-          id: 'staff_youth_director',
-          role: 'Diretor de Base',
-        }
-      : createDefaultYouthDirector(isLowerTier);
+  let canonicalYouthDirector: ClubEmployee | null = null;
+  if (youthCandidates.length > 0) {
+    canonicalYouthDirector = {
+      ...(youthCandidates.find((s) => s.id === 'staff_youth_director') || youthCandidates[0]),
+      id: 'staff_youth_director',
+      role: 'Diretor de Base',
+    };
+    vacantSet.delete('Diretor de Base');
+  } else if (!vacantSet.has('Diretor de Base')) {
+    canonicalYouthDirector = createDefaultYouthDirector(isLowerTier);
+  }
 
   // Deduplicate any remaining staff by id (defensive idempotency)
   const seenIds = new Set<string>(['staff_director', 'staff_youth_director']);
@@ -168,23 +173,36 @@ export function syncCanonicalClubLeadership(
   for (const emp of remainingStaff) {
     if (!seenIds.has(emp.id)) {
       seenIds.add(emp.id);
+      vacantSet.delete(emp.role);
       dedupedRest.push(emp);
     }
   }
 
-  const nextStaff: ClubEmployee[] = [canonicalDirector, ...dedupedRest, canonicalYouthDirector];
+  const nextStaff: ClubEmployee[] = [
+    ...(canonicalDirector ? [canonicalDirector] : []),
+    ...dedupedRest,
+    ...(canonicalYouthDirector ? [canonicalYouthDirector] : []),
+  ];
 
   const syncedOwner: OwnerProfile = {
     ...owner,
     name: owner.name?.trim() || 'CEO',
     roleTitle: owner.roleTitle?.trim() || DEFAULT_CEO_TITLE,
-    sportingDirector: {
-      name: canonicalDirector.name,
-      rating: canonicalDirector.rating,
-      specialty: canonicalDirector.specialty,
-      weeklyWage: canonicalDirector.weeklyWage,
-    },
+    sportingDirector: canonicalDirector
+      ? {
+          name: canonicalDirector.name,
+          rating: canonicalDirector.rating,
+          specialty: canonicalDirector.specialty,
+          weeklyWage: canonicalDirector.weeklyWage,
+        }
+      : {
+          name: 'Cargo Vago',
+          rating: 60,
+          specialty: 'Diretoria interina (aguardando contratação)',
+          weeklyWage: 0,
+        },
     staff: nextStaff,
+    vacantStaffRoles: Array.from(vacantSet),
   };
 
   // Sync town NPC reference for Diretor de Futebol to prevent identity drift
@@ -195,7 +213,7 @@ export function syncCanonicalClubLeadership(
           npc.id === 'npc_director'
             ? {
                 ...npc,
-                name: canonicalDirector.name,
+                name: canonicalDirector ? canonicalDirector.name : 'Cargo Vago (Futebol)',
                 role: 'Diretor de Futebol',
               }
             : npc,
@@ -216,12 +234,12 @@ export function getCanonicalSportingDirector(state: GameState): ClubEmployee {
   if (found) return found;
   return {
     id: 'staff_director',
-    name: state.owner.sportingDirector.name,
+    name: state.owner.sportingDirector?.name || 'Cargo Vago',
     role: 'Diretor de Futebol',
-    rating: state.owner.sportingDirector.rating,
-    trust: 76,
-    weeklyWage: state.owner.sportingDirector.weeklyWage,
-    specialty: state.owner.sportingDirector.specialty,
+    rating: state.owner.sportingDirector?.rating || 60,
+    trust: 70,
+    weeklyWage: state.owner.sportingDirector?.weeklyWage || 0,
+    specialty: state.owner.sportingDirector?.specialty || 'Diretoria interina (aguardando contratação)',
   };
 }
 
@@ -830,6 +848,7 @@ export function migrateGovernanceState(state: GameState): GameState {
     infrastructureBudgetSpentSeason: existingGov?.infrastructureBudgetSpentSeason,
     youthBudgetSpentSeason: existingGov?.youthBudgetSpentSeason,
     lastFinancialEvalSeason: existingGov?.lastFinancialEvalSeason,
+    seasonPlanCompletedSeason: existingGov?.seasonPlanCompletedSeason,
   };
 
   const withGov: GameState = {
