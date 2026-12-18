@@ -41,15 +41,20 @@ import type {
   ReadonlyCoachMatchSnapshot,
 } from '../types/coachDecision';
 import {
+  appendCoachDecisionRecord,
   buildCoachMatchProfile,
   buildDeterministicOpponentCoach,
+  buildObservationFromSnapshot,
   cloneCoachMatchSnapshot,
   computePerformanceDelta,
   createCoachEvaluationId,
+  createCoachRecordId,
   createCoachRngStream,
   createEmptyCoachMatchMemory,
   recordCoachEvaluation,
+  sampleCoachDecisionEntropy,
 } from './coachDecisionInfrastructure';
+import { evaluateCoachDecision } from './coachDecisionEngine';
 import { createMatchRng, deriveMatchSeed } from './matchSeed';
 
 export { createMatchRng, deriveMatchSeed };
@@ -1358,6 +1363,7 @@ function buildCoachTeamSnapshot(
     averageFitness,
     momentaryStats: {
       possessionPct,
+      possessionUnits: rt.possessionUnits,
       shots: rt.stats.shots,
       shotsOnTarget: rt.stats.shotsOnTarget,
       shotsOffTarget: rt.stats.shotsOffTarget,
@@ -2266,6 +2272,7 @@ export function simulateMatch(
     }
 
     // 8-checkpoint coach evaluation schedule (15', 25', 35', 45', 55', 65', 75', 85')
+    // Phase 3C: Perception & Judgment ONLY — proposals are recorded as not_validated and NEVER executed.
     while (
       nextEvaluationIdx < COACH_EVALUATION_MINUTES.length &&
       minute >= COACH_EVALUATION_MINUTES[nextEvaluationIdx]
@@ -2285,8 +2292,6 @@ export function simulateMatch(
         oppGoals: awayGoals,
         previousSnapshot: homeCoachCtx.memory.lastSnapshot,
       });
-      homeCoachCtx.memory = recordCoachEvaluation(homeCoachCtx.memory, homeSnap);
-
       const awaySnap = buildCoachMatchSnapshot({
         fixtureId: fixture.id,
         season,
@@ -2299,7 +2304,69 @@ export function simulateMatch(
         oppGoals: homeGoals,
         previousSnapshot: awayCoachCtx.memory.lastSnapshot,
       });
+
+      homeCoachCtx.memory = recordCoachEvaluation(homeCoachCtx.memory, homeSnap);
       awayCoachCtx.memory = recordCoachEvaluation(awayCoachCtx.memory, awaySnap);
+
+      const homeEntropy = sampleCoachDecisionEntropy(homeCoachCtx.rng);
+      const awayEntropy = sampleCoachDecisionEntropy(awayCoachCtx.rng);
+
+      const homeEval = evaluateCoachDecision({
+        snapshot: homeSnap,
+        profile: homeCoachCtx.profile,
+        previousRecords: homeCoachCtx.memory.records,
+        entropy: homeEntropy,
+      });
+      const awayEval = evaluateCoachDecision({
+        snapshot: awaySnap,
+        profile: awayCoachCtx.profile,
+        previousRecords: awayCoachCtx.memory.records,
+        entropy: awayEntropy,
+      });
+
+      homeCoachCtx.memory = appendCoachDecisionRecord(homeCoachCtx.memory, {
+        recordId: createCoachRecordId(fixture.id, 'home', minute, evalIndex),
+        evaluationId: homeSnap.evaluationId,
+        minute,
+        side: 'home',
+        coachId: homeCoachCtx.profile.coachId,
+        coachName: homeCoachCtx.profile.name,
+        observation: buildObservationFromSnapshot(
+          homeSnap,
+          homeEval.analysis.summary,
+          homeEval.analysis.diagnostics.map((d) => d.type),
+        ),
+        analysis: homeEval.analysis,
+        decision: homeEval.decision,
+        rationale: homeEval.rationale,
+        confidence: homeEval.confidence,
+        validationStatus: 'not_validated',
+        accepted: false,
+        executed: false,
+        consequences: null,
+      });
+
+      awayCoachCtx.memory = appendCoachDecisionRecord(awayCoachCtx.memory, {
+        recordId: createCoachRecordId(fixture.id, 'away', minute, evalIndex),
+        evaluationId: awaySnap.evaluationId,
+        minute,
+        side: 'away',
+        coachId: awayCoachCtx.profile.coachId,
+        coachName: awayCoachCtx.profile.name,
+        observation: buildObservationFromSnapshot(
+          awaySnap,
+          awayEval.analysis.summary,
+          awayEval.analysis.diagnostics.map((d) => d.type),
+        ),
+        analysis: awayEval.analysis,
+        decision: awayEval.decision,
+        rationale: awayEval.rationale,
+        confidence: awayEval.confidence,
+        validationStatus: 'not_validated',
+        accepted: false,
+        executed: false,
+        consequences: null,
+      });
 
       if (context.onSnapshotObservation) {
         try {

@@ -92,6 +92,7 @@ export interface CoachPlayerSnapshot {
 
 export interface CoachTeamMomentaryStats {
   possessionPct: number;
+  possessionUnits?: number;
   shots: number;
   shotsOnTarget: number;
   shotsOffTarget: number;
@@ -137,7 +138,10 @@ export interface CoachPerformanceDelta {
   shotsForDelta: number;
   shotsOnTargetForDelta: number;
   shotsAgainstDelta: number;
+  /** Change in cumulative possession percentage since the previous evaluation. */
   possessionPctDelta: number;
+  /** Estimated possession share exclusively during the interval between consecutive evaluations. */
+  intervalPossessionPct?: number | null;
   passAccuracyPctDelta: number;
   tacklesDelta: number;
   interceptionsDelta: number;
@@ -240,6 +244,40 @@ export interface CoachDecisionConsequence {
   summary?: string;
 }
 
+export type CoachDiagnosticType =
+  | 'fatigue'
+  | 'individual_underperformance'
+  | 'defensive_pressure'
+  | 'low_chance_creation'
+  | 'attacking_inefficiency'
+  | 'midfield_control'
+  | 'disciplinary_risk'
+  | 'game_state';
+
+export interface CoachDiagnostic {
+  type: CoachDiagnosticType;
+  severity: number; // 0..100
+  confidence: number; // 0..1
+  evidence: string[];
+  affectedPlayerId?: string;
+}
+
+export interface CoachMatchAnalysis {
+  evaluationId: string;
+  minute: number;
+  diagnostics: CoachDiagnostic[];
+  primaryConcern?: CoachDiagnosticType;
+  summary: string;
+}
+
+export interface CoachDecisionEntropy {
+  perceptionRolls: readonly number[];
+  falsePositiveRolls: readonly number[];
+  judgmentRolls: readonly number[];
+}
+
+export type CoachValidationStatus = 'not_validated' | 'accepted' | 'rejected';
+
 export interface CoachDecisionRecord {
   recordId: string;
   evaluationId: string;
@@ -248,11 +286,25 @@ export interface CoachDecisionRecord {
   coachId: string;
   coachName: string;
   observation: CoachDecisionObservation;
+  analysis?: CoachMatchAnalysis;
   decision: CoachDecision;
   rationale: string;
   confidence: number; // 0..1
+  /**
+   * Validation status of the decision proposal.
+   * In Phase 3C (perception & judgment only), proposals are always recorded as `'not_validated'`.
+   */
+  validationStatus?: CoachValidationStatus;
+  /**
+   * Indicates whether the match engine accepted the proposal.
+   * Always `false` while `validationStatus === 'not_validated'` (Phase 3C).
+   */
   accepted: boolean;
   rejectionReason?: string;
+  /**
+   * Indicates whether the match engine executed the proposal on match state.
+   * Always `false` in Phase 3C; execution belongs to Phase 3D.
+   */
   executed: boolean;
   consequences: CoachDecisionConsequence | null;
 }

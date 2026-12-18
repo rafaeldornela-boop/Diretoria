@@ -255,6 +255,36 @@ export function createCoachRngStream(matchSeed: number, side: 'home' | 'away'): 
   return createMatchRng(deriveCoachStreamSeed(matchSeed, side));
 }
 
+export const COACH_PERCEPTION_ROLL_COUNT = 8;
+export const COACH_FALSE_POSITIVE_ROLL_COUNT = 2;
+export const COACH_JUDGMENT_ROLL_COUNT = 6;
+
+/**
+ * Draws a fixed number of deterministic rolls from the coach's private RNG stream.
+ * Always consumes the exact same count of rolls regardless of downstream diagnostics.
+ */
+export function sampleCoachDecisionEntropy(
+  rng: () => number,
+): import('../types/coachDecision').CoachDecisionEntropy {
+  const perceptionRolls: number[] = [];
+  for (let i = 0; i < COACH_PERCEPTION_ROLL_COUNT; i++) {
+    perceptionRolls.push(rng());
+  }
+  const falsePositiveRolls: number[] = [];
+  for (let i = 0; i < COACH_FALSE_POSITIVE_ROLL_COUNT; i++) {
+    falsePositiveRolls.push(rng());
+  }
+  const judgmentRolls: number[] = [];
+  for (let i = 0; i < COACH_JUDGMENT_ROLL_COUNT; i++) {
+    judgmentRolls.push(rng());
+  }
+  return {
+    perceptionRolls,
+    falsePositiveRolls,
+    judgmentRolls,
+  };
+}
+
 export function createCoachEvaluationId(
   fixtureId: string,
   side: 'home' | 'away',
@@ -311,6 +341,25 @@ export function computePerformanceDelta(
     }
   }
 
+  const prevOwnUnits = previous.ownTeam.momentaryStats.possessionUnits;
+  const currOwnUnits = current.ownTeam.momentaryStats.possessionUnits;
+  const prevOppUnits = previous.opponentTeam.momentaryStats.possessionUnits;
+  const currOppUnits = current.opponentTeam.momentaryStats.possessionUnits;
+  let intervalPossessionPct: number | null = null;
+  if (
+    typeof prevOwnUnits === 'number' &&
+    typeof currOwnUnits === 'number' &&
+    typeof prevOppUnits === 'number' &&
+    typeof currOppUnits === 'number'
+  ) {
+    const ownDelta = Math.max(0, currOwnUnits - prevOwnUnits);
+    const oppDelta = Math.max(0, currOppUnits - prevOppUnits);
+    const totalDelta = ownDelta + oppDelta;
+    if (totalDelta > 0) {
+      intervalPossessionPct = Math.round((ownDelta / totalDelta) * 100);
+    }
+  }
+
   return {
     previousEvaluationMinute: previous.minute,
     minutesElapsed: Math.max(0, current.minute - previous.minute),
@@ -335,6 +384,7 @@ export function computePerformanceDelta(
     possessionPctDelta:
       current.ownTeam.momentaryStats.possessionPct -
       previous.ownTeam.momentaryStats.possessionPct,
+    intervalPossessionPct,
     passAccuracyPctDelta:
       current.ownTeam.momentaryStats.passAccuracyPct -
       previous.ownTeam.momentaryStats.passAccuracyPct,

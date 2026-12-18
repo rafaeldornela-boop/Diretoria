@@ -1,0 +1,441 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  evaluateCoachDecision,
+  judgeMatchDecision,
+  perceiveMatchSnapshot,
+} from './coachDecisionEngine';
+import {
+  buildCoachMatchProfile,
+  sampleCoachDecisionEntropy,
+  createCoachRngStream,
+} from './coachDecisionInfrastructure';
+import { createNewGameState } from './seasonEngine';
+import { simulateMatch } from './matchSimulationEngine';
+import type {
+  CoachDecisionEntropy,
+  CoachMatchProfile,
+  CoachMatchSnapshot,
+  CoachPlayerSnapshot,
+} from '../types/coachDecision';
+import type { ClubStaffCoach, Position, PlayerRole } from '../types/game';
+
+function makePlayer(
+  id: string,
+  pos: Position,
+  role: PlayerRole,
+  slotIndex: number | null,
+  overrides: Partial<CoachPlayerSnapshot> = {},
+): CoachPlayerSnapshot {
+  const isBench = slotIndex === null;
+  return {
+    playerId: id,
+    name: `Jogador ${id}`,
+    naturalPosition: pos,
+    secondaryPositions: [],
+    matchPosition: pos,
+    assignedRole: role,
+    positionalCompatibility: 1.0,
+    slotIndex,
+    status: isBench ? 'bench' : 'on_pitch',
+    onPitch: !isBench,
+    started: !isBench,
+    sentOff: false,
+    injured: false,
+    enteredMinute: 0,
+    exitedMinute: null,
+    minutesPlayed: isBench ? 0 : 60,
+    fitness: isBench ? 95 : 86,
+    overall: 78,
+    availableForSubstitution: true,
+    livePerformanceScore: 6.7,
+    stats: {
+      goals: 0,
+      assists: 0,
+      xg: 0.05,
+      xa: 0.05,
+      shots: 1,
+      shotsOnTarget: 0,
+      keyPasses: 1,
+      passesAttempted: 18,
+      passesCompleted: 15,
+      passAccuracyPct: 83,
+      tackles: 1,
+      interceptions: 1,
+      duelsWon: 3,
+      duelsLost: 2,
+      foulsCommitted: 0,
+      saves: 0,
+      goalsConceded: 0,
+      yellowCards: 0,
+      redCards: 0,
+      offensiveActions: 3,
+      defensiveActions: 2,
+    },
+    ...overrides,
+  };
+}
+
+function makeSnapshot(overrides: Partial<CoachMatchSnapshot> = {}): CoachMatchSnapshot {
+  const starters: CoachPlayerSnapshot[] = [
+    makePlayer('gk', 'GOL', 'Goleiro Líbero', 0, { fitness: 96 }),
+    makePlayer('le', 'LE', 'Lateral Ofensivo', 1),
+    makePlayer('z1', 'ZAG', 'Zagueiro Construtor', 2),
+    makePlayer('z2', 'ZAG', 'Zagueiro Rebatedor', 3),
+    makePlayer('ld', 'LD', 'Lateral Ofensivo', 4),
+    makePlayer('vol', 'VOL', 'Volante Primeiro', 5),
+    makePlayer('mc1', 'MC', 'Box-to-Box', 6),
+    makePlayer('mc2', 'MC', 'Armador Avançado', 7),
+    makePlayer('pe', 'PE', 'Ponta Invertido', 8),
+    makePlayer('ata', 'ATA', 'Centroavante Fixo', 9),
+    makePlayer('pd', 'PD', 'Ponta Invertido', 10),
+  ];
+  const bench: CoachPlayerSnapshot[] = [
+    makePlayer('b_gk', 'GOL', 'Goleiro Líbero', null),
+    makePlayer('b_zag', 'ZAG', 'Zagueiro Construtor', null),
+    makePlayer('b_vol', 'VOL', 'Volante Primeiro', null),
+    makePlayer('b_mc', 'MC', 'Box-to-Box', null),
+    makePlayer('b_ata', 'ATA', 'Centroavante Fixo', null),
+  ];
+
+  const ownTeam = overrides.ownTeam ?? {
+    clubId: 'home_club',
+    side: 'home' as const,
+    score: 1,
+    formation: '4-3-3' as const,
+    tactics: {
+      formation: '4-3-3' as const,
+      mentality: 'equilibrada' as const,
+      defensiveLine: 'media' as const,
+      pressing: 'padrao' as const,
+      passingStyle: 'misto' as const,
+      tempo: 'padrao' as const,
+      width: 'equilibrada' as const,
+      starterIds: starters.map((p) => p.playerId),
+      benchIds: bench.map((p) => p.playerId),
+      slotRoles: {},
+    },
+    substitutionsUsed: 0,
+    substitutionsRemaining: 5,
+    activePlayerCount: 11,
+    averageFitness: 87,
+    momentaryStats: {
+      possessionPct: 52,
+      possessionUnits: 120,
+      shots: 8,
+      shotsOnTarget: 4,
+      shotsOffTarget: 4,
+      bigChances: 1,
+      bigChancesMissed: 0,
+      xg: 1.05,
+      passesAttempted: 190,
+      passesCompleted: 158,
+      passAccuracyPct: 83,
+      tackles: 8,
+      interceptions: 6,
+      corners: 3,
+      fouls: 6,
+      yellowCards: 0,
+      redCards: 0,
+      saves: 2,
+      counterAttacks: 1,
+      setPieces: 2,
+    },
+    players: [...starters, ...bench],
+  };
+
+  const opponentTeam = overrides.opponentTeam ?? {
+    ...structuredClone(ownTeam),
+    clubId: 'away_club',
+    side: 'away' as const,
+    score: 1,
+    momentaryStats: {
+      ...ownTeam.momentaryStats,
+      possessionPct: 48,
+      possessionUnits: 110,
+      shots: 6,
+      shotsOnTarget: 2,
+      xg: 0.72,
+    },
+  };
+
+  return {
+    evaluationId: 'eval_fx1_home_m65_e6',
+    evaluationIndex: 6,
+    fixtureId: 'fx1',
+    season: 1,
+    minute: 65,
+    isKnockout: false,
+    ownSide: 'home',
+    scoreDiff: 0,
+    ownTeam,
+    opponentTeam,
+    deltaFromPrevious: {
+      previousEvaluationMinute: 55,
+      minutesElapsed: 10,
+      scoreDiffDelta: 0,
+      goalsForDelta: 0,
+      goalsAgainstDelta: 0,
+      xgForDelta: 0.22,
+      xgAgainstDelta: 0.14,
+      shotsForDelta: 2,
+      shotsOnTargetForDelta: 1,
+      shotsAgainstDelta: 1,
+      possessionPctDelta: 0,
+      intervalPossessionPct: 52,
+      passAccuracyPctDelta: 0,
+      tacklesDelta: 2,
+      interceptionsDelta: 1,
+      averageFitnessDelta: -2.2,
+      playerFitnessDeltas: {},
+      playerPerformanceDeltas: {},
+    },
+    ...overrides,
+  };
+}
+
+function makeProfile(
+  style: ClubStaffCoach['style'],
+  perception = 85,
+  judgment = 85,
+  isInterim = false,
+): CoachMatchProfile {
+  return buildCoachMatchProfile(
+    {
+      name: `Técnico ${style}`,
+      style,
+      rating: Math.round((perception + judgment) / 2),
+      preferredFormation: '4-3-3',
+      weeklyWage: 50_000,
+      trust: 75,
+      isInterim,
+      competencies: {
+        perception,
+        judgment,
+        execution: 75,
+      },
+    },
+    {
+      clubId: 'home_club',
+      side: 'home',
+      season: 1,
+      isUserClub: true,
+    },
+  );
+}
+
+const NEUTRAL_ENTROPY: CoachDecisionEntropy = {
+  perceptionRolls: [0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6],
+  falsePositiveRolls: [0.9, 0.9],
+  judgmentRolls: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5],
+};
+
+test('perception detects collective and individual fatigue strictly from on-pitch players', () => {
+  const snap = makeSnapshot();
+  // Make bench exhausted (should NOT affect fatigue diagnostic)
+  for (const p of snap.ownTeam.players) {
+    if (p.status === 'bench') p.fitness = 50;
+  }
+  const cleanAnalysis = perceiveMatchSnapshot(snap, makeProfile('Equilibrado', 90, 90), NEUTRAL_ENTROPY);
+  assert.ok(!cleanAnalysis.diagnostics.some((d) => d.type === 'fatigue'));
+
+  // Now exhaust one outfield starter
+  const tiredStarter = snap.ownTeam.players.find((p) => p.playerId === 'mc1')!;
+  tiredStarter.fitness = 62;
+  const indAnalysis = perceiveMatchSnapshot(snap, makeProfile('Equilibrado', 90, 90), NEUTRAL_ENTROPY);
+  const fatigueDiag = indAnalysis.diagnostics.find((d) => d.type === 'fatigue');
+  assert.ok(fatigueDiag);
+  assert.equal(fatigueDiag.affectedPlayerId, 'mc1');
+  assert.ok(fatigueDiag.evidence.length > 0);
+});
+
+test('perception detects underperformance, defensive pressure, low chance creation, inefficiency, midfield control, disciplinary risk, and game state', () => {
+  const snap = makeSnapshot({ minute: 75, scoreDiff: -1 });
+  snap.ownTeam.score = 0;
+  snap.opponentTeam.score = 1;
+  snap.ownTeam.momentaryStats.xg = 1.45;
+  snap.ownTeam.momentaryStats.bigChancesMissed = 2;
+  snap.ownTeam.momentaryStats.passAccuracyPct = 64;
+  snap.opponentTeam.momentaryStats.xg = 2.1;
+  snap.opponentTeam.momentaryStats.shots = 14;
+  snap.deltaFromPrevious!.xgAgainstDelta = 0.55;
+  snap.deltaFromPrevious!.shotsAgainstDelta = 4;
+  snap.deltaFromPrevious!.intervalPossessionPct = 34;
+
+  const poorPlayer = snap.ownTeam.players.find((p) => p.playerId === 'pd')!;
+  poorPlayer.minutesPlayed = 60;
+  poorPlayer.livePerformanceScore = 5.4;
+  poorPlayer.stats.duelsWon = 1;
+  poorPlayer.stats.duelsLost = 6;
+  poorPlayer.stats.passesAttempted = 14;
+  poorPlayer.stats.passesCompleted = 7;
+  poorPlayer.stats.passAccuracyPct = 50;
+  snap.deltaFromPrevious!.playerPerformanceDeltas['pd'] = -0.4;
+
+  const booked = snap.ownTeam.players.find((p) => p.playerId === 'vol')!;
+  booked.stats.yellowCards = 1;
+  booked.stats.foulsCommitted = 3;
+
+  const analysis = perceiveMatchSnapshot(snap, makeProfile('Equilibrado', 92, 90), NEUTRAL_ENTROPY);
+  const types = new Set(analysis.diagnostics.map((d) => d.type));
+  assert.ok(types.has('individual_underperformance'));
+  assert.ok(types.has('defensive_pressure'));
+  assert.ok(types.has('attacking_inefficiency'));
+  assert.ok(types.has('midfield_control'));
+  assert.ok(types.has('disciplinary_risk'));
+  assert.ok(types.has('game_state'));
+
+  // Separate test for low_chance_creation (high possession without shots)
+  const stagnantSnap = makeSnapshot({ minute: 45, scoreDiff: 0 });
+  stagnantSnap.ownTeam.momentaryStats.possessionPct = 62;
+  stagnantSnap.ownTeam.momentaryStats.shots = 2;
+  stagnantSnap.ownTeam.momentaryStats.xg = 0.14;
+  stagnantSnap.deltaFromPrevious!.shotsForDelta = 0;
+  stagnantSnap.deltaFromPrevious!.xgForDelta = 0;
+  const stagAnalysis = perceiveMatchSnapshot(stagnantSnap, makeProfile('Equilibrado', 92, 90), NEUTRAL_ENTROPY);
+  assert.ok(stagAnalysis.diagnostics.some((d) => d.type === 'low_chance_creation'));
+});
+
+test('coach returns no_action when match is stable and avoids repeating identical tactical proposals', () => {
+  const snap = makeSnapshot({ minute: 25, scoreDiff: 0 });
+  const profile = makeProfile('Equilibrado', 85, 85);
+  const res = evaluateCoachDecision({
+    snapshot: snap,
+    profile,
+    previousRecords: [],
+    entropy: NEUTRAL_ENTROPY,
+  });
+  assert.equal(res.decision.type, 'no_action');
+
+  // Verify repetition penalty reduces re-proposing the exact same change
+  const trailing = makeSnapshot({ minute: 65, scoreDiff: -1 });
+  trailing.ownTeam.score = 0;
+  trailing.opponentTeam.score = 1;
+  trailing.ownTeam.momentaryStats.shots = 2;
+  trailing.ownTeam.momentaryStats.xg = 0.2;
+  const first = evaluateCoachDecision({
+    snapshot: trailing,
+    profile: makeProfile('Ofensivo', 90, 90),
+    previousRecords: [],
+    entropy: NEUTRAL_ENTROPY,
+  });
+  assert.equal(first.decision.type, 'tactical_adjustment');
+
+  const second = evaluateCoachDecision({
+    snapshot: makeSnapshot({ ...trailing, minute: 75, evaluationIndex: 7 }),
+    profile: makeProfile('Ofensivo', 90, 90),
+    previousRecords: [
+      {
+        recordId: 'rec_1',
+        evaluationId: trailing.evaluationId,
+        minute: 65,
+        side: 'home',
+        coachId: profile.coachId,
+        coachName: profile.name,
+        observation: {
+          minute: 65,
+          scoreDiff: -1,
+          possessionPct: 52,
+          xgFor: 0.2,
+          xgAgainst: 0.72,
+          shotsFor: 2,
+          shotsAgainst: 6,
+          averageFitness: 87,
+          summary: '',
+          signals: [],
+        },
+        decision: first.decision,
+        rationale: first.rationale,
+        confidence: first.confidence,
+        validationStatus: 'not_validated',
+        accepted: false,
+        executed: false,
+        consequences: null,
+      },
+    ],
+    entropy: NEUTRAL_ENTROPY,
+  });
+  assert.notDeepEqual(second.decision, first.decision);
+});
+
+test('different styles and competency levels produce plausibly distinct readings and decisions', () => {
+  const snap = makeSnapshot({ minute: 65, scoreDiff: 0 });
+  snap.opponentTeam.momentaryStats.shots = 8;
+  snap.opponentTeam.momentaryStats.xg = 1.15;
+  snap.deltaFromPrevious!.xgAgainstDelta = 0.38;
+  snap.deltaFromPrevious!.shotsAgainstDelta = 3;
+  snap.ownTeam.momentaryStats.shots = 1;
+  snap.ownTeam.momentaryStats.xg = 0.08;
+  snap.deltaFromPrevious!.shotsForDelta = 0;
+  snap.deltaFromPrevious!.xgForDelta = 0;
+
+  const offensive = evaluateCoachDecision({
+    snapshot: snap,
+    profile: makeProfile('Ofensivo', 88, 88),
+    previousRecords: [],
+    entropy: NEUTRAL_ENTROPY,
+  });
+  const defensive = evaluateCoachDecision({
+    snapshot: snap,
+    profile: makeProfile('Defesa Sólida', 88, 88),
+    previousRecords: [],
+    entropy: NEUTRAL_ENTROPY,
+  });
+  assert.notDeepEqual(offensive.decision, defensive.decision);
+
+  // Low perception can miss a moderate signal when perception roll is low
+  const lowPercEntropy: CoachDecisionEntropy = {
+    perceptionRolls: [0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05],
+    falsePositiveRolls: [0.95, 0.95],
+    judgmentRolls: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5],
+  };
+  const modSnap = makeSnapshot({ minute: 55, scoreDiff: 0 });
+  modSnap.opponentTeam.momentaryStats.xg = 1.25;
+  modSnap.opponentTeam.momentaryStats.shots = 8;
+  const highRead = perceiveMatchSnapshot(modSnap, makeProfile('Equilibrado', 95, 90), lowPercEntropy);
+  const lowRead = perceiveMatchSnapshot(modSnap, makeProfile('Equilibrado', 50, 90), lowPercEntropy);
+  assert.ok(highRead.diagnostics.length >= lowRead.diagnostics.length);
+
+  // Verify no formation_change or role_or_position_adjustment is ever emitted
+  assert.notEqual(offensive.decision.type, 'formation_change');
+  assert.notEqual(offensive.decision.type, 'role_or_position_adjustment');
+  assert.notEqual(defensive.decision.type, 'formation_change');
+  assert.notEqual(defensive.decision.type, 'role_or_position_adjustment');
+
+  // Verify deterministic entropy sampling produces identical outputs
+  const rngA = createCoachRngStream(12345, 'home');
+  const rngB = createCoachRngStream(12345, 'home');
+  const eA = sampleCoachDecisionEntropy(rngA);
+  const eB = sampleCoachDecisionEntropy(rngB);
+  assert.deepEqual(eA, eB);
+
+  const evalA = judgeMatchDecision(snap, makeProfile('Equilibrado', 70, 55), offensive.analysis, [], eA);
+  const evalB = judgeMatchDecision(snap, makeProfile('Equilibrado', 70, 55), offensive.analysis, [], eB);
+  assert.deepEqual(evalA, evalB);
+});
+
+test('simulateMatch records 8 evaluations and 8 not_validated, non-executed decision records for both coaches', () => {
+  const state = createNewGameState('flamengo');
+  const fx = state.fixtures.find((f) => f.round <= 4)!;
+  const out = simulateMatch(fx, state.clubs, state.players, {
+    season: state.season,
+    worldSeed: 2026,
+    includeFullReport: true,
+  });
+
+  for (const side of ['home', 'away'] as const) {
+    const mem = out.coachMemory![side];
+    assert.equal(mem.evaluationsCount, 8);
+    assert.equal(mem.records.length, 8);
+    for (const rec of mem.records) {
+      assert.equal(rec.validationStatus, 'not_validated');
+      assert.equal(rec.accepted, false);
+      assert.equal(rec.executed, false);
+      assert.equal(rec.consequences, null);
+      assert.ok(rec.analysis);
+      assert.notEqual(rec.decision.type, 'formation_change');
+      assert.notEqual(rec.decision.type, 'role_or_position_adjustment');
+    }
+    assert.equal(out.report?.coachMemory?.[side].records.length, 8);
+  }
+});
