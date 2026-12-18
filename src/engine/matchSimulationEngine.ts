@@ -270,6 +270,230 @@ function evalTacticalNumber<K extends TacticalAdjustableField>(
   return evalTacticalDistribution(rt.tacticalBlend[field], valueFn);
 }
 
+function getNormalizedDistributionEntries<K extends TacticalAdjustableField>(
+  distribution: TacticalFieldDistribution<K>,
+  fallback: TacticsConfig[K],
+): Array<[TacticsConfig[K], number]> {
+  const raw: Array<[TacticsConfig[K], number]> = [];
+  let sum = 0;
+
+  for (const [key, weight] of Object.entries(distribution) as Array<
+    [TacticsConfig[K], number | undefined]
+  >) {
+    if (typeof weight === 'number' && Number.isFinite(weight) && weight > WEIGHT_EPSILON) {
+      raw.push([key, weight]);
+      sum += weight;
+    }
+  }
+
+  if (raw.length === 0 || sum <= 0) {
+    return [[fallback, 1.0]];
+  }
+
+  return raw.map(([key, weight]) => [key, weight / sum]);
+}
+
+export interface EffectiveTacticalMetrics {
+  attackPower: number;
+  midfieldControl: number;
+  defenseSolidity: number;
+  pressingIntensity: number;
+  compactness: number;
+  widthSpread: number;
+}
+
+/**
+ * Computes the expected team tactical metrics over the joint distribution of the
+ * 5 categorical fields consumed by `computeTacticalMetrics()` (`mentality`,
+ * `pressing`, `defensiveLine`, `width`, `passingStyle`).
+ *
+ * The distributions already incorporate `competencies.execution`; do NOT apply
+ * `computeTacticalExecutionFactor()` again on the returned metrics.
+ */
+export function computeEffectiveTacticalMetrics(
+  baseTactics: TacticsConfig,
+  tacticalBlend: TacticalBlendMap,
+  players: Record<string, Player>,
+): EffectiveTacticalMetrics {
+  const mentalityEntries = getNormalizedDistributionEntries<'mentality'>(
+    tacticalBlend.mentality,
+    baseTactics.mentality,
+  );
+  const pressingEntries = getNormalizedDistributionEntries<'pressing'>(
+    tacticalBlend.pressing,
+    baseTactics.pressing,
+  );
+  const defensiveLineEntries = getNormalizedDistributionEntries<'defensiveLine'>(
+    tacticalBlend.defensiveLine,
+    baseTactics.defensiveLine,
+  );
+  const widthEntries = getNormalizedDistributionEntries<'width'>(
+    tacticalBlend.width,
+    baseTactics.width,
+  );
+  const passingStyleEntries = getNormalizedDistributionEntries<'passingStyle'>(
+    tacticalBlend.passingStyle,
+    baseTactics.passingStyle,
+  );
+
+  let attackPower = 0;
+  let midfieldControl = 0;
+  let defenseSolidity = 0;
+  let pressingIntensity = 0;
+  let compactness = 0;
+  let widthSpread = 0;
+  let totalWeight = 0;
+
+  for (const [mentality, wm] of mentalityEntries) {
+    for (const [pressing, wp] of pressingEntries) {
+      const wmp = wm * wp;
+      if (wmp <= WEIGHT_EPSILON) continue;
+      for (const [defensiveLine, wd] of defensiveLineEntries) {
+        const wmpd = wmp * wd;
+        if (wmpd <= WEIGHT_EPSILON) continue;
+        for (const [width, ww] of widthEntries) {
+          const wmpdw = wmpd * ww;
+          if (wmpdw <= WEIGHT_EPSILON) continue;
+          for (const [passingStyle, wps] of passingStyleEntries) {
+            const jw = wmpdw * wps;
+            if (jw <= WEIGHT_EPSILON) continue;
+
+            const m = computeTacticalMetrics(
+              {
+                ...baseTactics,
+                mentality,
+                pressing,
+                defensiveLine,
+                width,
+                passingStyle,
+              },
+              players,
+            );
+            attackPower += m.attackPower * jw;
+            midfieldControl += m.midfieldControl * jw;
+            defenseSolidity += m.defenseSolidity * jw;
+            pressingIntensity += m.pressingIntensity * jw;
+            compactness += m.compactness * jw;
+            widthSpread += m.widthSpread * jw;
+            totalWeight += jw;
+          }
+        }
+      }
+    }
+  }
+
+  if (totalWeight <= 0) {
+    const fallback = computeTacticalMetrics(baseTactics, players);
+    return {
+      attackPower: fallback.attackPower,
+      midfieldControl: fallback.midfieldControl,
+      defenseSolidity: fallback.defenseSolidity,
+      pressingIntensity: fallback.pressingIntensity,
+      compactness: fallback.compactness,
+      widthSpread: fallback.widthSpread,
+    };
+  }
+
+  return {
+    attackPower: attackPower / totalWeight,
+    midfieldControl: midfieldControl / totalWeight,
+    defenseSolidity: defenseSolidity / totalWeight,
+    pressingIntensity: pressingIntensity / totalWeight,
+    compactness: compactness / totalWeight,
+    widthSpread: widthSpread / totalWeight,
+  };
+}
+
+/**
+ * Computes late-game tactical urgency scaled proportionally by the effective
+ * `mentality` distribution when protecting a lead (minute >= 72, scoreDiff > 0).
+ */
+export function computeLateLeadUrgency(
+  mentalityDist: TacticalFieldDistribution<'mentality'>,
+  minute: number,
+  scoreDiff: number,
+): { urgencyAtk: number; urgencyDef: number } {
+  if (minute >= 60 && scoreDiff < 0) {
+    return {
+      urgencyAtk: Math.min(4.5, Math.abs(scoreDiff) * 2.2),
+      urgencyDef: -Math.min(3.5, Math.abs(scoreDiff) * 1.6),
+    };
+  }
+  if (minute >= 72 && scoreDiff > 0) {
+    const nonPressaoShare = evalTacticalDistribution(mentalityDist, (m) =>
+      m !== 'pressao_total' ? 1 : 0,
+    );
+    return {
+      urgencyAtk: nonPressaoShare === 0 ? 0 : -2.2 * nonPressaoShare,
+      urgencyDef: nonPressaoShare === 0 ? 0 : 2.8 * nonPressaoShare,
+    };
+  }
+  return { urgencyAtk: 0, urgencyDef: 0 };
+}
+
+/**
+ * Computes effective role-adjusted slot coordinates over the joint distribution
+ * of `mentality`, `defensiveLine`, and `width` for incoming substitutes.
+ */
+export function computeEffectiveRoleAdjustedCoord(
+  slot: FormationSlot,
+  role: PlayerRole,
+  baseTactics: TacticsConfig,
+  tacticalBlend: Pick<TacticalBlendMap, 'mentality' | 'defensiveLine' | 'width'>,
+  side: 'home' | 'away',
+): { x: number; y: number } {
+  const mentalityEntries = getNormalizedDistributionEntries<'mentality'>(
+    tacticalBlend.mentality,
+    baseTactics.mentality,
+  );
+  const defensiveLineEntries = getNormalizedDistributionEntries<'defensiveLine'>(
+    tacticalBlend.defensiveLine,
+    baseTactics.defensiveLine,
+  );
+  const widthEntries = getNormalizedDistributionEntries<'width'>(
+    tacticalBlend.width,
+    baseTactics.width,
+  );
+
+  let xSum = 0;
+  let ySum = 0;
+  let totalWeight = 0;
+
+  for (const [mentality, wm] of mentalityEntries) {
+    for (const [defensiveLine, wd] of defensiveLineEntries) {
+      const wmd = wm * wd;
+      if (wmd <= WEIGHT_EPSILON) continue;
+      for (const [width, ww] of widthEntries) {
+        const jw = wmd * ww;
+        if (jw <= WEIGHT_EPSILON) continue;
+        const coord = computeRoleAdjustedCoord(
+          slot,
+          role,
+          {
+            ...baseTactics,
+            mentality,
+            defensiveLine,
+            width,
+          },
+          side,
+        );
+        xSum += coord.x * jw;
+        ySum += coord.y * jw;
+        totalWeight += jw;
+      }
+    }
+  }
+
+  if (totalWeight <= 0) {
+    return computeRoleAdjustedCoord(slot, role, baseTactics, side);
+  }
+
+  return {
+    x: xSum / totalWeight,
+    y: ySum / totalWeight,
+  };
+}
+
 interface TeamRuntime {
   side: 'home' | 'away';
   club: Club;
@@ -653,15 +877,11 @@ function computeLiveStrength(
   avgEff /= Math.max(1, activeCount);
 
   // Scoreline tactical urgency late in match
-  let urgencyAtk = 0;
-  let urgencyDef = 0;
-  if (minute >= 60 && scoreDiff < 0) {
-    urgencyAtk = Math.min(4.5, Math.abs(scoreDiff) * 2.2);
-    urgencyDef = -Math.min(3.5, Math.abs(scoreDiff) * 1.6);
-  } else if (minute >= 72 && scoreDiff > 0 && rt.tactics.mentality !== 'pressao_total') {
-    urgencyAtk = -2.2;
-    urgencyDef = 2.8;
-  }
+  const { urgencyAtk, urgencyDef } = computeLateLeadUrgency(
+    rt.tacticalBlend.mentality,
+    minute,
+    scoreDiff,
+  );
 
   const needBoost = (rt.competitiveNeed - 0.5) * 2.4;
 
@@ -977,7 +1197,13 @@ function maybeMakeSubstitution(
   const slots = FORMATION_SLOTS[rt.tactics.formation];
   const slot = slots[subOut.slotIndex] || slots[slots.length - 1];
   const role = subOut.role;
-  const coord = computeRoleAdjustedCoord(slot, role, rt.tactics, rt.side);
+  const coord = computeEffectiveRoleAdjustedCoord(
+    slot,
+    role,
+    rt.tactics,
+    rt.tacticalBlend,
+    rt.side,
+  );
   const subInState: SimPlayerState = {
     player: bestSubIn,
     team: rt.side,
@@ -1777,18 +2003,11 @@ function applyCoachDecision(
 
   if (decision.type === 'tactical_adjustment') {
     const prevTactics = rt.tactics;
-    const prevAttack = rt.attackPower;
-    const prevMid = rt.midfieldControl;
-    const prevDef = rt.defenseSolidity;
-    const prevPress = rt.pressingIntensity;
-    const prevComp = rt.compactness;
-    const prevWidth = rt.widthSpread;
 
     rt.tactics = {
       ...rt.tactics,
       ...decision.changes,
     };
-    const metrics = computeTacticalMetrics(rt.tactics, players);
     const execFactor = computeTacticalExecutionFactor(coachCtx.profile.competencies.execution);
 
     // Accumulate weighted categorical distribution ONLY for fields that actually changed.
@@ -1837,13 +2056,19 @@ function applyCoachDecision(
       );
     }
 
-    // Exact convex accumulation (no intermediate round1 drift across successive adjustments)
-    rt.attackPower = prevAttack + (metrics.attackPower - prevAttack) * execFactor;
-    rt.midfieldControl = prevMid + (metrics.midfieldControl - prevMid) * execFactor;
-    rt.defenseSolidity = prevDef + (metrics.defenseSolidity - prevDef) * execFactor;
-    rt.pressingIntensity = prevPress + (metrics.pressingIntensity - prevPress) * execFactor;
-    rt.compactness = prevComp + (metrics.compactness - prevComp) * execFactor;
-    rt.widthSpread = prevWidth + (metrics.widthSpread - prevWidth) * execFactor;
+    // Recalculate derived metrics ONCE from the joint effective distributions.
+    // Do NOT apply execFactor again here — the distributions already incorporate it.
+    const effectiveMetrics = computeEffectiveTacticalMetrics(
+      rt.tactics,
+      rt.tacticalBlend,
+      players,
+    );
+    rt.attackPower = effectiveMetrics.attackPower;
+    rt.midfieldControl = effectiveMetrics.midfieldControl;
+    rt.defenseSolidity = effectiveMetrics.defenseSolidity;
+    rt.pressingIntensity = effectiveMetrics.pressingIntensity;
+    rt.compactness = effectiveMetrics.compactness;
+    rt.widthSpread = effectiveMetrics.widthSpread;
     return { accepted: true, executed: true };
   }
 
@@ -1876,7 +2101,13 @@ function applyCoachDecision(
   outPlayer.onPitch = false;
   outPlayer.exitedMinute = minute;
 
-  const coord = computeRoleAdjustedCoord(slot, targetRole, rt.tactics, rt.side);
+  const coord = computeEffectiveRoleAdjustedCoord(
+    slot,
+    targetRole,
+    rt.tactics,
+    rt.tacticalBlend,
+    rt.side,
+  );
   const subInState: SimPlayerState = {
     player: inPlayer,
     team: rt.side,
