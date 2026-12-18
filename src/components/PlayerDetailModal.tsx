@@ -148,10 +148,12 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
   getCareerSessionId,
 }) => {
   const [confirmRelease, setConfirmRelease] = useState(false);
-  const [activeModalTab, setActiveModalTab] = useState<'dossier' | 'conversation'>('dossier');
+  const [activeModalTab, setActiveModalTab] = useState<
+    'overview' | 'profile' | 'career' | 'conversation'
+  >('overview');
 
   useEffect(() => {
-    setActiveModalTab('dossier');
+    setActiveModalTab('overview');
     setConfirmRelease(false);
   }, [player.id]);
 
@@ -231,143 +233,238 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
           ? `Leitura ${externalVis.knowledgeLevel}%`
           : 'Acione olheiro/observador';
 
+  const hasProfileTab = Boolean(
+    isUserPlayer ||
+      isYouth ||
+      userCaptureReport ||
+      externalVis?.hasAnyIntel ||
+      (player.captureObservationHistory && player.captureObservationHistory.length > 0) ||
+      (youthDevDiag &&
+        (isYouth ||
+          youthDevDiag.dev.completedSpecialPrograms.length > 0 ||
+          youthDevDiag.dev.recentEvents.length > 0)) ||
+      (player.youthDevelopmentHistory && player.youthDevelopmentHistory.length > 0),
+  );
+
+  const hasCareerTab = Boolean(
+    (isUserPlayer && !isYouth && player.contract) ||
+      player.activeLoan ||
+      player.youthOriginSource ||
+      player.originCity ||
+      player.originClubOrProject ||
+      player.careerHistory.length > 0 ||
+      player.formationRecord ||
+      (player.transferHistory && player.transferHistory.length > 0) ||
+      (player.loanHistory && player.loanHistory.length > 0) ||
+      (player.careerMilestones && player.careerMilestones.length > 0) ||
+      player.careerStatus === 'retired',
+  );
+
+  const headerProfileSummary =
+    isUserPlayer || isYouth
+      ? `${player.playingProfile} · ${player.personality.archetype}`
+      : userCaptureReport
+        ? userCaptureReport.observedProfile
+        : externalVis?.observedProfile
+          ? `${externalVis.observedProfile} · ${externalVis.knownPersonality || 'Em apuração'}`
+          : 'Aguardando observação';
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/45 backdrop-blur-[2px] p-0 sm:p-4"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/50 backdrop-blur-[2px] p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label={`Perfil de ${player.name}`}
+      onClick={onClose}
     >
-      <div className="w-full max-w-3xl bg-white border border-[#CBD5D0] rounded-t-2xl sm:rounded-2xl shadow-2xl overflow-hidden max-h-[94dvh] sm:max-h-[90vh] flex flex-col pb-safe">
+      <div
+        className="w-full max-w-3xl bg-white border-t sm:border border-[#CBD5D0] rounded-t-3xl sm:rounded-2xl shadow-2xl overflow-hidden h-[93dvh] sm:h-auto sm:max-h-[90vh] flex flex-col pb-safe"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Mobile Sheet Handle */}
+        <div className="sm:hidden flex justify-center pt-2 pb-0.5 bg-[#F8FAF9] shrink-0">
+          <span aria-hidden="true" className="w-10 h-1 rounded-full bg-slate-300" />
+        </div>
+
         {/* Header */}
-        <div className="flex items-start justify-between gap-4 px-5 sm:px-6 py-4 sm:py-5 border-b border-[#E2E8E5] bg-[#F8FAF9]">
-          <div className="flex items-center gap-4 min-w-0">
-            <CharacterPortrait
-              id={player.id}
-              name={player.name}
-              role="player"
-              primaryColor={club?.primaryColor || '#10B981'}
-              secondaryColor={club?.secondaryColor || '#F8FAFC'}
-              size={60}
-              age={player.age}
-            />
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 text-xs text-slate-500 mb-1 flex-wrap">
-                <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 font-mono font-semibold">
-                  {player.position}
-                  {player.secondaryPositions?.length > 0
-                    ? `/${player.secondaryPositions.join('/')}`
-                    : ''}
-                </span>
-                {isYouth && player.youthCategory && (
-                  <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 font-semibold">
-                    {YOUTH_CATEGORY_SPECS[player.youthCategory].label}
+        <div className="px-4 sm:px-6 pt-2.5 sm:pt-4 pb-3 sm:pb-4 border-b border-[#E2E8E5] bg-[#F8FAF9] shrink-0 space-y-2">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 sm:gap-3.5 min-w-0 flex-1">
+              <CharacterPortrait
+                id={player.id}
+                name={player.name}
+                role="player"
+                primaryColor={club?.primaryColor || '#10B981'}
+                secondaryColor={club?.secondaryColor || '#F8FAFC'}
+                size={48}
+                age={player.age}
+              />
+              <div className="min-w-0 flex-1">
+                <h2 className="font-display text-lg sm:text-2xl font-bold text-slate-900 truncate leading-tight">
+                  {player.name}
+                </h2>
+                <div className="flex items-center gap-1.5 text-xs text-slate-600 mt-0.5 min-w-0 flex-wrap">
+                  <span className="font-mono font-bold text-[#0F764A] shrink-0">
+                    {player.position}
+                    {player.secondaryPositions?.length > 0
+                      ? `/${player.secondaryPositions.join('/')}`
+                      : ''}
                   </span>
-                )}
-                <CountryFlag country={player.nationality} size={16} />
-                <span>{player.nationality}</span>
-                <span>·</span>
-                <span>{player.age} anos</span>
-                <span>·</span>
-                {club && (
-                  <ClubCrest
-                    shortName={club.shortName}
-                    primaryColor={club.primaryColor}
-                    secondaryColor={club.secondaryColor}
-                    size={18}
-                  />
-                )}
-                <span className="truncate">
-                  {club
-                    ? club.name
-                    : isCaptureProspect
-                      ? `Captação · ${player.originCity || 'Base Regional'}`
-                      : 'Agente / Mercado Livre'}
-                </span>
+                  {isYouth && player.youthCategory && (
+                    <>
+                      <span className="text-slate-300" aria-hidden="true">·</span>
+                      <span className="font-semibold text-sky-700 shrink-0">
+                        {YOUTH_CATEGORY_SPECS[player.youthCategory].label}
+                      </span>
+                    </>
+                  )}
+                  <span className="text-slate-300" aria-hidden="true">·</span>
+                  <span className="font-mono tabular-nums shrink-0">{player.age}a</span>
+                  <span className="text-slate-300" aria-hidden="true">·</span>
+                  <CountryFlag country={player.nationality} size={14} />
+                  {club && (
+                    <>
+                      <span className="text-slate-300 hidden sm:inline" aria-hidden="true">·</span>
+                      <ClubCrest
+                        shortName={club.shortName}
+                        primaryColor={club.primaryColor}
+                        secondaryColor={club.secondaryColor}
+                        size={16}
+                      />
+                    </>
+                  )}
+                  <span className="truncate text-slate-500">
+                    {club ? (
+                      <>
+                        <span className="sm:hidden">{club.shortName}</span>
+                        <span className="hidden sm:inline">{club.name}</span>
+                      </>
+                    ) : isCaptureProspect ? (
+                      player.originCity || 'Base Regional'
+                    ) : (
+                      'Mercado Livre'
+                    )}
+                  </span>
+                </div>
               </div>
-              <h2 className="font-display text-xl sm:text-2xl font-bold text-slate-900 truncate">
-                {player.name}
-              </h2>
-              <div className="text-xs text-emerald-700 mt-1">
-                {isUserPlayer || isYouth
-                  ? `Perfil: ${player.playingProfile} · ${player.personality.archetype}`
-                  : userCaptureReport
-                    ? `Perfil observado: ${userCaptureReport.observedProfile}`
-                    : externalVis?.observedProfile
-                      ? `Perfil estimado: ${externalVis.observedProfile} · ${externalVis.knownPersonality || 'Personalidade em apuração'}`
-                      : 'Perfil de jogo aguardando relatório de observação'}
+            </div>
+
+            <div className="flex items-center gap-3 shrink-0">
+              <div className="hidden sm:block text-right">
+                <div className="text-[10px] font-semibold text-slate-500">
+                  {isYouth || isCaptureProspect ? 'Projeção Estimada' : 'Projeção'}
+                </div>
+                <div className="text-sm font-bold text-[#0F764A] whitespace-nowrap">
+                  {headerProjectionLabel}
+                </div>
+                <div className="text-[11px] text-slate-500 font-mono tabular-nums whitespace-nowrap">
+                  {headerSubNote}
+                </div>
               </div>
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Fechar perfil"
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl bg-[#EDF2EF] hover:bg-[#E2E8E5] text-slate-700 transition-colors cursor-pointer shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
-            <div className={activeModalTab === 'conversation' ? 'hidden sm:block text-right' : 'text-right'}>
-              <div className="text-[10px] uppercase tracking-wider text-slate-500">
-                {isYouth || isCaptureProspect ? 'Projeção Estimada' : 'Projeção'}
-              </div>
-              <div className="text-sm font-bold text-emerald-700 whitespace-nowrap">
-                {headerProjectionLabel}
-              </div>
-              <div className="text-[11px] text-slate-500 font-mono tabular-nums whitespace-nowrap">
-                {headerSubNote}
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Fechar perfil"
-              className="p-2 rounded-lg bg-[#EDF2EF] hover:bg-[#243242] text-slate-700 cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
+          {/* Mobile Compact Projection & Profile Strip */}
+          <div
+            className={`${
+              activeModalTab === 'conversation' ? 'hidden' : 'flex'
+            } flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] pt-1 border-t border-[#EDF2EF] sm:border-t-0 sm:pt-0`}
+          >
+            <span className="text-slate-600 truncate max-w-full">
+              <span className="font-semibold text-slate-700">Perfil:</span> {headerProfileSummary}
+            </span>
+            <span className="sm:hidden font-semibold text-[#0F764A] whitespace-nowrap">
+              {headerProjectionLabel}
+            </span>
           </div>
         </div>
 
-        {/* Modal Mode Tabs for User Club Players */}
-        {canConverseDirectly && (
-          <div
-            role="tablist"
-            aria-label="Seções do dossiê do jogador"
-            className="px-5 sm:px-6 pt-2.5 bg-[#F8FAF9] border-b border-[#E2E8E5] flex items-center gap-2"
+        {/* Section Tabs Bar (Single-row horizontally scrollable on mobile, 44px touch targets) */}
+        <div
+          role="tablist"
+          aria-label="Seções do dossiê do jogador"
+          className="px-4 sm:px-6 bg-white border-b border-[#E2E8E5] flex items-center gap-1 overflow-x-auto shrink-0"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeModalTab === 'overview'}
+            onClick={() => setActiveModalTab('overview')}
+            className={`min-h-[44px] px-3 sm:px-3.5 py-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              activeModalTab === 'overview'
+                ? 'border-[#0F764A] text-[#0F764A]'
+                : 'border-transparent text-slate-600 hover:text-slate-900'
+            }`}
           >
+            Resumo
+          </button>
+
+          {hasProfileTab && (
             <button
               type="button"
               role="tab"
-              aria-selected={activeModalTab === 'dossier'}
-              onClick={() => setActiveModalTab('dossier')}
-              className={`px-3.5 py-2 text-xs font-semibold border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
-                activeModalTab === 'dossier'
+              aria-selected={activeModalTab === 'profile'}
+              onClick={() => setActiveModalTab('profile')}
+              className={`min-h-[44px] px-3 sm:px-3.5 py-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                activeModalTab === 'profile'
                   ? 'border-[#0F764A] text-[#0F764A]'
                   : 'border-transparent text-slate-600 hover:text-slate-900'
               }`}
             >
-              Dossiê do Atleta
+              {isYouth ? 'Base & Perfil' : 'Perfil'}
             </button>
+          )}
+
+          {hasCareerTab && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeModalTab === 'career'}
+              onClick={() => setActiveModalTab('career')}
+              className={`min-h-[44px] px-3 sm:px-3.5 py-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                activeModalTab === 'career'
+                  ? 'border-[#0F764A] text-[#0F764A]'
+                  : 'border-transparent text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Contrato & Carreira
+            </button>
+          )}
+
+          {canConverseDirectly && (
             <button
               type="button"
               role="tab"
               aria-selected={activeModalTab === 'conversation'}
               onClick={() => setActiveModalTab('conversation')}
-              className={`px-3.5 py-2 text-xs font-semibold border-b-2 transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+              className={`min-h-[44px] px-3 sm:px-3.5 py-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                 activeModalTab === 'conversation'
                   ? 'border-[#0F764A] text-[#0F764A]'
                   : 'border-transparent text-slate-600 hover:text-slate-900'
               }`}
             >
               <MessageSquare className="w-3.5 h-3.5" />
-              Conversa Individual
+              Conversar
               {savedDialogueCount > 0 && (
-                <span className="px-1.5 py-0.2 rounded bg-emerald-50 border border-emerald-200 text-[10px] font-mono font-bold text-emerald-800">
-                  {savedDialogueCount}
+                <span className="font-mono text-[11px] text-[#0F764A] tabular-nums">
+                  ({savedDialogueCount})
                 </span>
               )}
             </button>
-          </div>
-        )}
+          )}
+        </div>
 
         {/* Body */}
         {activeModalTab === 'conversation' && canConverseDirectly && state && onDispatchAIOperation ? (
-          <div className="p-4 sm:p-5 overflow-y-auto flex-1 bg-[#F4F7F5]/60">
+          <div className="p-3.5 sm:p-5 overflow-y-auto flex-1 bg-[#F4F7F5]/60">
             <PlayerConversationPanel
               state={state}
               player={player}
@@ -378,18 +475,18 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
             />
           </div>
         ) : (
-        <div className="p-5 sm:p-6 overflow-y-auto space-y-6">
-          {/* Youth Status Alert Banner */}
-          {isYouth && youthObs && (player.ageLimitWarning || youthObs.readyForPromotion) && (
+        <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-5">
+          {/* Youth Status Alert Banner (Always visible on Overview) */}
+          {activeModalTab === 'overview' && isYouth && youthObs && (player.ageLimitWarning || youthObs.readyForPromotion) && (
             <div
-              className={`rounded-lg border px-4 py-2.5 text-xs flex items-center gap-2.5 ${
+              className={`rounded-xl border px-3.5 py-2.5 text-xs flex items-start gap-2.5 ${
                 player.ageLimitWarning
-                  ? 'bg-amber-50 border-amber-200 text-amber-700'
-                  : 'bg-[#E9F7F0] border-emerald-200 text-emerald-700'
+                  ? 'bg-amber-50 border-amber-200 text-amber-800'
+                  : 'bg-[#E9F7F0] border-emerald-200 text-emerald-800'
               }`}
             >
-              <AlertTriangle className="w-4 h-4 shrink-0" />
-              <span>
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span className="leading-relaxed">
                 {player.ageLimitWarning
                   ? `${youthObs.ageStatusLabel} — decida entre promover ao profissional, mover de categoria ou dispensar.`
                   : `${youthObs.readinessLabel} — comissão técnica indica que o jovem já tem condições de subir ao elenco principal.`}
@@ -397,42 +494,44 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
             </div>
           )}
 
-          {/* Contract & Condition strip */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 font-mono tabular-nums">
-            <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg p-3">
-              <div className="text-[11px] text-slate-500 font-sans">
-                {isYouth ? 'Avaliação Patrimonial' : 'Valor de Mercado'}
+          {/* Contract & Condition strip (Overview) */}
+          {activeModalTab === 'overview' && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3 font-mono tabular-nums">
+              <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-xl p-3">
+                <div className="text-[11px] text-slate-500 font-sans truncate">
+                  {isYouth ? 'Patrimônio' : 'Valor de Mercado'}
+                </div>
+                <div className="text-sm sm:text-base font-bold text-[#0F764A] mt-0.5 truncate">
+                  {formatMoney(player.marketValue)}
+                </div>
               </div>
-              <div className="text-base font-bold text-emerald-700">
-                {formatMoney(player.marketValue)}
+              <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-xl p-3">
+                <div className="text-[11px] text-slate-500 font-sans truncate">
+                  {isYouth ? 'Bolsa / Salário' : 'Salário Sem.'}
+                </div>
+                <div className="text-sm sm:text-base font-bold text-slate-900 mt-0.5 truncate">
+                  {formatMoney(player.wage, false)}
+                </div>
+              </div>
+              <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-xl p-3">
+                <div className="text-[11px] text-slate-500 font-sans truncate">Vínculo</div>
+                <div className="text-sm sm:text-base font-bold text-slate-900 font-sans mt-0.5 truncate">
+                  {isYouth
+                    ? `${CONTRACT_LABELS[player.youthContractType ?? 'formacao']} · ${player.contractYears}a`
+                    : `${player.contractYears} ${player.contractYears === 1 ? 'ano' : 'anos'}`}
+                </div>
+              </div>
+              <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-xl p-3">
+                <div className="text-[11px] text-slate-500 font-sans truncate">Físico / Moral</div>
+                <div className="text-sm sm:text-base font-bold text-slate-900 mt-0.5">
+                  {player.fitness}% / {player.morale}%
+                </div>
               </div>
             </div>
-            <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg p-3">
-              <div className="text-[11px] text-slate-500 font-sans">
-                {isYouth ? 'Bolsa / Salário Sem.' : 'Salário Semanal'}
-              </div>
-              <div className="text-base font-bold text-slate-900">
-                {formatMoney(player.wage, false)}
-              </div>
-            </div>
-            <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg p-3">
-              <div className="text-[11px] text-slate-500 font-sans">Vínculo</div>
-              <div className="text-base font-bold text-slate-900 font-sans">
-                {isYouth
-                  ? `${CONTRACT_LABELS[player.youthContractType ?? 'formacao']} · ${player.contractYears}a`
-                  : `${player.contractYears} anos`}
-              </div>
-            </div>
-            <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg p-3">
-              <div className="text-[11px] text-slate-500 font-sans">Físico / Moral</div>
-              <div className="text-base font-bold text-slate-900">
-                {player.fitness}% / {player.morale}%
-              </div>
-            </div>
-          </div>
+          )}
 
-          {/* Signed Contract Terms & Role Promise (Etapa 2) */}
-          {isUserPlayer && !isYouth && player.contract && (() => {
+          {/* Signed Contract Terms & Role Promise (Career tab) */}
+          {activeModalTab === 'career' && isUserPlayer && !isYouth && player.contract && (() => {
             const c = player.contract;
             const tracker = c.promiseTracker;
             const roleMeta = PROMISED_ROLE_META[c.promisedRole];
@@ -507,8 +606,12 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
             );
           })()}
 
-          {/* Active Loan Contract Details (Etapa 3) */}
-          {player.activeLoan && (() => {
+          {/* Active Loan Contract Details (Overview when action pending, or Career tab) */}
+          {(activeModalTab === 'career' ||
+            (activeModalTab === 'overview' &&
+              player.activeLoan?.type === 'opcao_compra' &&
+              (player.activeLoan.optionDecision ?? 'pendente') === 'pendente')) &&
+            player.activeLoan && (() => {
             const loan = player.activeLoan;
             const loanType = loan.type || 'simples';
             const isUserBorrowing = Boolean(state && loan.loanClubId === state.userClubId);
@@ -632,9 +735,10 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
             );
           })()}
 
-          {/* Formation Origin Metadata (Etapa 3) */}
-          {(player.youthOriginSource || player.originCity || player.originClubOrProject) && (
-            <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg px-4 py-3 text-xs flex flex-wrap items-center justify-between gap-2">
+          {/* Formation Origin Metadata (Career tab) */}
+          {activeModalTab === 'career' &&
+            (player.youthOriginSource || player.originCity || player.originClubOrProject) && (
+            <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-xl px-4 py-3 text-xs flex flex-wrap items-center justify-between gap-2">
               <div className="text-slate-700">
                 <span className="text-slate-500">Origem na Formação: </span>
                 <strong className="text-slate-900">
@@ -655,9 +759,10 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
             </div>
           )}
 
-          {/* Personality, Traits & Ambition */}
-          {(isUserPlayer || isYouth || userCaptureReport || externalVis?.hasAnyIntel) && (
-            <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg p-4 space-y-2 text-xs">
+          {/* Personality, Traits & Ambition (Profile tab) */}
+          {activeModalTab === 'profile' &&
+            (isUserPlayer || isYouth || userCaptureReport || externalVis?.hasAnyIntel) && (
+            <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-xl p-4 space-y-2 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-slate-500">
                   Personalidade:{' '}
@@ -684,7 +789,7 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                   </strong>
                 </span>
               </div>
-              <div className="text-slate-700">
+              <div className="text-slate-700 leading-relaxed">
                 <span className="text-slate-500">Características: </span>
                 {(isUserPlayer || isYouth
                   ? player.specialTraits
@@ -703,8 +808,8 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
             </div>
           )}
 
-          {/* Human Profile, Coach Relationship, Personal Life, Dressing Room & Memories (qualitative — no raw numeric wall) */}
-          {isUserPlayer && state && (() => {
+          {/* Human Profile, Coach Relationship, Personal Life, Dressing Room & Memories (Profile tab) */}
+          {activeModalTab === 'profile' && isUserPlayer && state && (() => {
             const qualPers = describePlayerPersonalityQualitative(player);
             const behOverview = getPlayerBehavioralOverview(state, player);
             const coachBadgeColor =
@@ -841,26 +946,27 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
             );
           })()}
 
-          {/* Attributes Grid (Scale 0-10; ranges for youth, capture prospects & scouted externals) */}
+          {/* Attributes Grid (Overview tab) */}
+          {activeModalTab === 'overview' && (
           <div>
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div className="flex flex-wrap items-center justify-between gap-1.5 mb-3">
               <h3 className="text-sm font-semibold text-slate-900">
                 {isCaptureProspect
-                  ? 'Leitura Estimada da Captação (Escala 0–10)'
+                  ? 'Leitura da Captação (0–10)'
                   : isYouth
-                    ? 'Qualidades Observadas pela Comissão da Base (Escala 0–10)'
+                    ? 'Qualidades na Base (0–10)'
                     : isUserPlayer
-                      ? 'Qualidades Técnicas & Físicas (Escala 0–10)'
-                      : 'Leitura de Qualidades (Escala 0–10)'}
+                      ? 'Qualidades Técnicas & Físicas'
+                      : 'Leitura de Qualidades (0–10)'}
               </h3>
               {isCaptureProspect && userCaptureReport && (
                 <span className="text-[11px] text-slate-500">
-                  Leitura {userCaptureReport.knowledge}% · margem ±{userCaptureReport.uncertaintyTenScale.toFixed(1).replace('.', ',')} (sujeita a erro)
+                  Leitura {userCaptureReport.knowledge}% · margem ±{userCaptureReport.uncertaintyTenScale.toFixed(1).replace('.', ',')}
                 </span>
               )}
               {isYouth && youthObs && (
                 <span className="text-[11px] text-slate-500">
-                  Leitura estimada ({youthObs.staffReliability}% confiança · sujeita a erro)
+                  Confiança {youthObs.staffReliability}% · estimativa
                 </span>
               )}
             </div>
@@ -910,12 +1016,12 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                         : 'bg-[#EDF2EF]';
 
                 return (
-                  <div key={key} className="flex items-center gap-3 text-xs">
-                    <span className="w-28 text-slate-700 shrink-0">{label}</span>
+                  <div key={key} className="flex items-center gap-2.5 sm:gap-3 text-xs">
+                    <span className="w-24 sm:w-28 text-slate-700 shrink-0 truncate">{label}</span>
                     <div className="flex-1 h-2 bg-[#F4F7F5] rounded-full overflow-hidden">
                       <div className={`h-full ${barColor}`} style={{ width: `${barPct}%` }} />
                     </div>
-                    <span className="w-16 text-right font-mono font-bold text-slate-900 tabular-nums shrink-0">
+                    <span className="w-14 sm:w-16 text-right font-mono font-bold text-slate-900 tabular-nums shrink-0">
                       {displayVal}
                     </span>
                   </div>
@@ -923,14 +1029,17 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
               })}
             </div>
           </div>
+          )}
 
-          {/* Capture & Observation History */}
-          {player.captureObservationHistory && player.captureObservationHistory.length > 0 && (
+          {/* Capture & Observation History (Profile tab) */}
+          {activeModalTab === 'profile' &&
+            player.captureObservationHistory &&
+            player.captureObservationHistory.length > 0 && (
             <div>
               <h3 className="text-sm font-semibold text-slate-900 mb-2">
                 Histórico de Captação & Observação
               </h3>
-              <div className="border border-[#E2E8E5] rounded-lg overflow-hidden divide-y divide-[#EDF2EF]">
+              <div className="border border-[#E2E8E5] rounded-xl overflow-hidden divide-y divide-[#EDF2EF]">
                 {player.captureObservationHistory
                   .slice()
                   .reverse()
@@ -952,9 +1061,11 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
             </div>
           )}
 
-          {/* Individual Development Summary (Etapa 4 — active youth & preserved homegrown graduates) */}
-          {youthDevDiag && (isYouth || youthDevDiag.dev.completedSpecialPrograms.length > 0 || youthDevDiag.dev.recentEvents.length > 0) && (
-            <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg p-4 space-y-3 text-xs">
+          {/* Individual Development Summary (Profile tab) */}
+          {activeModalTab === 'profile' &&
+            youthDevDiag &&
+            (isYouth || youthDevDiag.dev.completedSpecialPrograms.length > 0 || youthDevDiag.dev.recentEvents.length > 0) && (
+            <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-xl p-4 space-y-3 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-sm font-semibold text-slate-900">
                   {isYouth
@@ -1010,7 +1121,7 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
 
                   {/* Quick inline plan & intensity control for user's youth */}
                   {isUserPlayer && onAssignYouthTrainingPlan && (
-                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <div className="grid grid-cols-1 sm:flex sm:flex-wrap sm:items-center gap-2 pt-1">
                       <label htmlFor="modal-youth-plan" className="text-[11px] text-slate-500">
                         Ajuste rápido:
                       </label>
@@ -1027,7 +1138,7 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                             youthDevDiag.dev.targetPosition,
                           )
                         }
-                        className="bg-white border border-[#E2E8E5] rounded-md px-2.5 py-1 text-[11px] text-slate-900 cursor-pointer"
+                        className="w-full sm:w-auto min-h-[40px] bg-white border border-[#E2E8E5] rounded-lg px-2.5 py-1.5 text-xs text-slate-900 cursor-pointer"
                       >
                         {YOUTH_TRAINING_PLAN_ORDER.map((pid) => (
                           <option key={pid} value={pid}>
@@ -1047,7 +1158,7 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                             youthDevDiag.dev.targetPosition,
                           )
                         }
-                        className="bg-white border border-[#E2E8E5] rounded-md px-2.5 py-1 text-[11px] text-slate-900 cursor-pointer"
+                        className="w-full sm:w-auto min-h-[40px] bg-white border border-[#E2E8E5] rounded-lg px-2.5 py-1.5 text-xs text-slate-900 cursor-pointer"
                       >
                         {(['leve', 'padrao', 'intensa'] as YouthTrainingIntensity[]).map((ik) => (
                           <option key={ik} value={ik}>
@@ -1113,13 +1224,15 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
             </div>
           )}
 
-          {/* Youth Development History by Season */}
-          {player.youthDevelopmentHistory && player.youthDevelopmentHistory.length > 0 && (
+          {/* Youth Development History by Season (Profile tab) */}
+          {activeModalTab === 'profile' &&
+            player.youthDevelopmentHistory &&
+            player.youthDevelopmentHistory.length > 0 && (
             <div>
               <h3 className="text-sm font-semibold text-slate-900 mb-2">
                 Evolução por Temporada na Base
               </h3>
-              <div className="border border-[#E2E8E5] rounded-lg overflow-hidden divide-y divide-[#EDF2EF]">
+              <div className="border border-[#E2E8E5] rounded-xl overflow-hidden divide-y divide-[#EDF2EF]">
                 {player.youthDevelopmentHistory
                   .slice()
                   .reverse()
@@ -1162,49 +1275,70 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
             </div>
           )}
 
-          {/* Current Season Statistics (for senior players or anyone with senior matches) */}
-          {((!isYouth && !isCaptureProspect) || s.matches > 0) && (
+          {/* Current Season Statistics (Overview tab) */}
+          {activeModalTab === 'overview' && ((!isYouth && !isCaptureProspect) || s.matches > 0) && (
             <div>
-              <h3 className="text-sm font-semibold text-slate-900 mb-3">
-                Estatísticas na Temporada Atual
+              <h3 className="text-sm font-semibold text-slate-900 mb-2.5">
+                Estatísticas na Temporada
               </h3>
-              <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5 text-center font-mono tabular-nums">
-                <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg p-2.5">
-                  <div className="text-[11px] text-slate-500 font-sans">Jogos</div>
-                  <div className="text-sm font-bold text-slate-900">{s.matches}</div>
+              <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 text-center font-mono tabular-nums">
+                <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-xl p-2.5">
+                  <div className="text-[10px] sm:text-[11px] text-slate-500 font-sans">Jogos</div>
+                  <div className="text-sm font-bold text-slate-900 mt-0.5">{s.matches}</div>
                 </div>
-                <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg p-2.5">
-                  <div className="text-[11px] text-slate-500 font-sans">Gols</div>
-                  <div className="text-sm font-bold text-emerald-700">{s.goals}</div>
+                <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-xl p-2.5">
+                  <div className="text-[10px] sm:text-[11px] text-slate-500 font-sans">Gols</div>
+                  <div className="text-sm font-bold text-[#0F764A] mt-0.5">{s.goals}</div>
                 </div>
-                <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg p-2.5">
-                  <div className="text-[11px] text-slate-500 font-sans">Assistências</div>
-                  <div className="text-sm font-bold text-sky-700">{s.assists}</div>
+                <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-xl p-2.5">
+                  <div className="text-[10px] sm:text-[11px] text-slate-500 font-sans">Assist.</div>
+                  <div className="text-sm font-bold text-sky-700 mt-0.5">{s.assists}</div>
                 </div>
-                <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg p-2.5">
-                  <div className="text-[11px] text-slate-500 font-sans">xG / xA</div>
-                  <div className="text-sm font-bold text-slate-900">
-                    {s.xg.toFixed(1)} / {s.xa.toFixed(1)}
+                <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-xl p-2.5">
+                  <div className="text-[10px] sm:text-[11px] text-slate-500 font-sans">xG / xA</div>
+                  <div className="text-xs sm:text-sm font-bold text-slate-900 mt-0.5">
+                    {s.xg.toFixed(1)}/{s.xa.toFixed(1)}
                   </div>
                 </div>
-                <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg p-2.5">
-                  <div className="text-[11px] text-slate-500 font-sans">% Passe</div>
-                  <div className="text-sm font-bold text-slate-900">{passPct}</div>
+                <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-xl p-2.5">
+                  <div className="text-[10px] sm:text-[11px] text-slate-500 font-sans">Passe</div>
+                  <div className="text-sm font-bold text-slate-900 mt-0.5">{passPct}</div>
                 </div>
-                <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg p-2.5">
-                  <div className="text-[11px] text-slate-500 font-sans">Nota Média</div>
-                  <div className="text-sm font-bold text-amber-700">{avgRating}</div>
+                <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-xl p-2.5">
+                  <div className="text-[10px] sm:text-[11px] text-slate-500 font-sans">Nota</div>
+                  <div className="text-sm font-bold text-amber-700 mt-0.5">{avgRating}</div>
                 </div>
               </div>
             </div>
           )}
 
-          {/* Career History */}
-          {player.careerHistory.length > 0 && (
+          {/* Career History (Career tab — mobile cards + desktop table) */}
+          {activeModalTab === 'career' && player.careerHistory.length > 0 && (
             <div>
               <h3 className="text-sm font-semibold text-slate-900 mb-2">Histórico de Carreira</h3>
-              <div className="border border-[#E2E8E5] rounded-lg overflow-x-auto">
-                <table className="w-full text-xs text-left font-mono tabular-nums min-w-[420px]">
+              {/* Mobile stacked rows */}
+              <div className="sm:hidden border border-[#E2E8E5] rounded-xl overflow-hidden divide-y divide-[#EDF2EF]">
+                {player.careerHistory.map((h, idx) => (
+                  <div key={`${h.season}_${idx}`} className="p-3 bg-[#F8FAF9] flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-slate-900 truncate">
+                        <span className="font-mono text-slate-500 mr-1.5">T{h.season}</span>
+                        {h.clubName}
+                      </div>
+                      <div className="text-[11px] font-mono tabular-nums text-slate-500 mt-0.5">
+                        {h.matches}J · <span className="text-[#0F764A] font-semibold">{h.goals}G</span> · {h.assists}A
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0 font-mono tabular-nums">
+                      <div className="text-xs font-bold text-amber-700">{h.avgRating}</div>
+                      <div className="text-[10px] text-slate-400 font-sans">Nota</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              {/* Desktop table */}
+              <div className="hidden sm:block border border-[#E2E8E5] rounded-xl overflow-hidden">
+                <table className="w-full text-xs text-left font-mono tabular-nums">
                   <thead className="bg-[#F4F7F5] text-slate-500 font-sans">
                     <tr>
                       <th className="py-2 px-3">Temp</th>
@@ -1232,12 +1366,13 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
             </div>
           )}
 
-          {/* Etapa 5: Trajectory, Origin & Formative Clubs */}
-          {(player.formationRecord ||
-            (player.transferHistory && player.transferHistory.length > 0) ||
-            (player.careerMilestones && player.careerMilestones.length > 0) ||
-            player.activeLoan ||
-            player.careerStatus === 'retired') && (
+          {/* Etapa 5: Trajectory, Origin & Formative Clubs (Career tab) */}
+          {activeModalTab === 'career' &&
+            (player.formationRecord ||
+              (player.transferHistory && player.transferHistory.length > 0) ||
+              (player.careerMilestones && player.careerMilestones.length > 0) ||
+              player.activeLoan ||
+              player.careerStatus === 'retired') && (
             <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-xl p-4 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-sm font-semibold text-slate-900">
@@ -1457,13 +1592,13 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
 
         {/* Footer Actions */}
         {activeModalTab === 'conversation' && canConverseDirectly ? (
-          <div className="px-5 sm:px-6 py-2.5 border-t border-[#E2E8E5] bg-[#F8FAF9] flex items-center justify-between gap-2">
+          <div className="px-4 sm:px-6 py-2.5 border-t border-[#E2E8E5] bg-[#F8FAF9] flex items-center justify-between gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => setActiveModalTab('dossier')}
-              className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-white hover:bg-[#EDF2EF] border border-[#E2E8E5] text-slate-700 cursor-pointer"
+              onClick={() => setActiveModalTab('overview')}
+              className="min-h-[42px] px-3.5 py-2 text-xs font-semibold rounded-xl bg-white hover:bg-[#EDF2EF] border border-[#E2E8E5] text-slate-700 cursor-pointer whitespace-nowrap"
             >
-              Voltar ao Dossiê
+              Voltar ao Resumo
             </button>
             {onTalkToPlayer && (
               <button
@@ -1472,7 +1607,7 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                   onClose();
                   onTalkToPlayer(player);
                 }}
-                className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-[#EDF2EF] hover:bg-[#E2E8E5] border border-[#E2E8E5] text-[#0F764A] flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[42px] px-3.5 py-2 text-xs font-semibold rounded-xl bg-[#EDF2EF] hover:bg-[#E2E8E5] border border-[#E2E8E5] text-[#0F764A] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
                 <MessageSquare className="w-3.5 h-3.5" />
                 Abrir no Gabinete
@@ -1480,9 +1615,9 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
             )}
           </div>
         ) : (
-        <div className="px-5 sm:px-6 py-4 border-t border-[#E2E8E5] bg-[#F8FAF9] flex flex-wrap items-center justify-end gap-2.5">
+        <div className="px-4 sm:px-6 py-3 sm:py-4 border-t border-[#E2E8E5] bg-[#F8FAF9] shrink-0">
           {isUserPlayer && isYouth ? (
-            <>
+            <div className="grid grid-cols-2 sm:flex sm:flex-wrap sm:items-center sm:justify-end gap-2">
               {onTalkToPlayer && (
                 <button
                   type="button"
@@ -1490,9 +1625,9 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                     onClose();
                     onTalkToPlayer(player);
                   }}
-                  className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] text-white flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[44px] px-3.5 py-2 text-xs font-semibold rounded-xl bg-[#0F764A] hover:bg-[#0B5E3A] text-white flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
                 >
-                  <MessageSquare className="w-3.5 h-3.5" />
+                  <MessageSquare className="w-3.5 h-3.5 shrink-0" />
                   Conversar
                 </button>
               )}
@@ -1504,12 +1639,12 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                     const target = e.target.value as YouthCategoryId;
                     if (target) onMoveYouthCategory(player.id, target);
                   }}
-                  className="px-3 py-2 text-xs font-semibold rounded-lg bg-[#EDF2EF] border border-[#E2E8E5] text-slate-800 cursor-pointer"
+                  className="min-h-[44px] px-3 py-2 text-xs font-semibold rounded-xl bg-[#EDF2EF] border border-[#E2E8E5] text-slate-800 cursor-pointer"
                 >
-                  <option value="">Mudar Categoria...</option>
+                  <option value="">Categoria...</option>
                   {activeCompatibleCategories.map((cid) => (
                     <option key={cid} value={cid}>
-                      Mover para {YOUTH_CATEGORY_SPECS[cid].label}
+                      Mover p/ {YOUTH_CATEGORY_SPECS[cid].label}
                     </option>
                   ))}
                 </select>
@@ -1526,14 +1661,16 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                         player.age >= 16 ? 4 : 3,
                       )
                     }
-                    className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-[#EDF2EF] hover:bg-[#E2E8E5] border border-[#E2E8E5] text-sky-700 flex items-center gap-1.5 cursor-pointer"
+                    className="min-h-[44px] px-3 py-2 text-xs font-semibold rounded-xl bg-[#EDF2EF] hover:bg-[#E2E8E5] border border-[#E2E8E5] text-sky-700 flex items-center justify-center gap-1.5 cursor-pointer truncate"
                   >
-                    <FileSignature className="w-3.5 h-3.5" />
-                    {player.youthContractType === 'profissional'
-                      ? 'Renovar Contrato (+4a)'
-                      : player.age >= 16
-                        ? 'Assinar Contrato Profissional'
-                        : 'Renovar Vínculo de Formação'}
+                    <FileSignature className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">
+                      {player.youthContractType === 'profissional'
+                        ? 'Renovar (+4a)'
+                        : player.age >= 16
+                          ? 'Contrato Pro'
+                          : 'Renovar Base'}
+                    </span>
                   </button>
                 )}
 
@@ -1545,17 +1682,17 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                       onReleaseYouth(player.id);
                       onClose();
                     }}
-                    className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-rose-600 hover:bg-rose-500 text-white cursor-pointer"
+                    className="col-span-2 sm:col-span-1 min-h-[44px] px-3.5 py-2 text-xs font-semibold rounded-xl bg-rose-600 hover:bg-rose-500 text-white cursor-pointer"
                   >
-                    Confirmar Dispensa ({player.age >= 17 ? 'Vai ao mercado livre' : 'Deixa a base'})
+                    Confirmar Dispensa ({player.age >= 17 ? 'Mercado livre' : 'Deixa a base'})
                   </button>
                 ) : (
                   <button
                     type="button"
                     onClick={() => setConfirmRelease(true)}
-                    className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-[#EDF2EF] hover:bg-rose-50 border border-[#E2E8E5] text-slate-700 hover:text-rose-700 flex items-center gap-1.5 cursor-pointer"
+                    className="min-h-[44px] px-3.5 py-2 text-xs font-semibold rounded-xl bg-[#EDF2EF] hover:bg-rose-50 border border-[#E2E8E5] text-slate-700 hover:text-rose-700 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
                   >
-                    <UserMinus className="w-3.5 h-3.5" />
+                    <UserMinus className="w-3.5 h-3.5 shrink-0" />
                     Dispensar
                   </button>
                 ))}
@@ -1567,15 +1704,15 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                     onPromoteYouth(player.id);
                     onClose();
                   }}
-                  className="px-4 py-2 text-xs font-semibold rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] text-white flex items-center gap-1.5 cursor-pointer"
+                  className="col-span-2 sm:col-span-1 min-h-[44px] px-4 py-2 text-xs font-semibold rounded-xl bg-[#0F764A] hover:bg-[#0B5E3A] text-white flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
                 >
-                  <ArrowUpRight className="w-3.5 h-3.5" />
+                  <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
                   Promover ao Profissional
                 </button>
               )}
-            </>
+            </div>
           ) : isUserPlayer ? (
-            <>
+            <div className="grid grid-cols-2 sm:flex sm:flex-wrap sm:items-center sm:justify-end gap-2">
               {onTalkToPlayer && (
                 <button
                   type="button"
@@ -1583,15 +1720,17 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                     onClose();
                     onTalkToPlayer(player);
                   }}
-                  className="px-4 py-2 text-xs font-semibold rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] text-white flex items-center gap-1.5 cursor-pointer"
+                  className={`${
+                    player.activeLoan ? 'col-span-2 sm:col-span-1' : ''
+                  } min-h-[44px] px-3.5 py-2 text-xs font-semibold rounded-xl bg-[#0F764A] hover:bg-[#0B5E3A] text-white flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap`}
                 >
-                  <MessageSquare className="w-3.5 h-3.5" />
-                  Conversar no Gabinete
+                  <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+                  <span>Conversar</span>
                 </button>
               )}
               {player.activeLoan ? (
-                <span className="text-xs text-sky-700/90 bg-sky-50 border border-sky-200 px-3 py-2 rounded-lg">
-                  Emprestado pelo {player.activeLoan.originClubName} até o fim da T{player.activeLoan.endSeason} ({Math.round(player.activeLoan.wageSharePct * 100)}% do salário assumido).
+                <span className="col-span-2 sm:col-span-1 text-xs text-sky-800 bg-sky-50 border border-sky-200 px-3 py-2 rounded-xl leading-snug">
+                  Emprestado pelo {player.activeLoan.originClubName} até T{player.activeLoan.endSeason} ({Math.round(player.activeLoan.wageSharePct * 100)}% do salário).
                 </span>
               ) : (
                 <>
@@ -1599,12 +1738,12 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                     <button
                       type="button"
                       onClick={() => onToggleTransferList(player.id)}
-                      className="px-4 py-2 text-xs font-semibold rounded-lg bg-[#EDF2EF] hover:bg-[#E2E8E5] border border-[#E2E8E5] text-slate-800 flex items-center gap-1.5 cursor-pointer"
+                      className="min-h-[44px] px-3 py-2 text-xs font-semibold rounded-xl bg-[#EDF2EF] hover:bg-[#E2E8E5] border border-[#E2E8E5] text-slate-800 flex items-center justify-center gap-1.5 cursor-pointer truncate"
                     >
-                      <ArrowLeftRight className="w-3.5 h-3.5" />
-                      {player.isTransferListed
-                        ? 'Remover da Lista de Transferências'
-                        : 'Listar para Transferência'}
+                      <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">
+                        {player.isTransferListed ? 'Remover Lista' : 'Listar Venda'}
+                      </span>
                     </button>
                   )}
                   {onOpenLoanModal && (
@@ -1614,10 +1753,10 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                         onClose();
                         onOpenLoanModal(player, 'out');
                       }}
-                      className="px-4 py-2 text-xs font-semibold rounded-lg bg-sky-50 hover:bg-sky-600/35 border border-sky-200 text-sky-700 flex items-center gap-1.5 cursor-pointer"
+                      className="min-h-[44px] px-3 py-2 text-xs font-semibold rounded-xl bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-800 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
                     >
-                      <ArrowLeftRight className="w-3.5 h-3.5" />
-                      Emprestar Jogador
+                      <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" />
+                      Emprestar
                     </button>
                   )}
                   {onSellPlayer && (
@@ -1627,49 +1766,53 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                         onSellPlayer(player.id);
                         onClose();
                       }}
-                      className="px-4 py-2 text-xs font-semibold rounded-lg bg-amber-600 hover:bg-amber-500 text-white flex items-center gap-1.5 cursor-pointer"
+                      className="min-h-[44px] px-3 py-2 text-xs font-semibold rounded-xl bg-amber-600 hover:bg-amber-500 text-white flex items-center justify-center gap-1 cursor-pointer truncate"
                     >
-                      <DollarSign className="w-3.5 h-3.5" />
-                      Vender por {formatMoney(Math.round(player.marketValue * 0.95))}
+                      <DollarSign className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">
+                        Vender {formatMoney(Math.round(player.marketValue * 0.95))}
+                      </span>
                     </button>
                   )}
                 </>
               )}
-            </>
+            </div>
           ) : player.careerStatus === 'retired' ? (
-            <span className="text-xs text-amber-700/90">
+            <span className="block text-xs text-amber-800 leading-relaxed">
               Carreira encerrada {player.retiredSeason ? `na Temporada ${player.retiredSeason}` : ''} — registro preservado na memória histórica do futebol.
             </span>
           ) : isCaptureProspect ? (
-            <span className="text-xs text-slate-500">
+            <span className="block text-xs text-slate-500 leading-relaxed">
               Use os controles da Rede de Captação para acompanhar, avaliar no CT ou oferecer vaga na base.
             </span>
           ) : player.activeLoan ? (
-            <span className="text-xs text-sky-700/90 bg-sky-50 border border-sky-200 px-3 py-2 rounded-lg">
+            <span className="block text-xs text-sky-800 bg-sky-50 border border-sky-200 px-3 py-2 rounded-xl leading-snug">
               {player.activeLoan.originClubId === state?.userClubId
-                ? `Atleta do seu clube emprestado ao ${player.activeLoan.loanClubName} até o fim da Temporada ${player.activeLoan.endSeason} (${Math.round(player.activeLoan.wageSharePct * 100)}% do salário coberto).`
-                : `Atleta emprestado (${player.activeLoan.originClubName} → ${player.activeLoan.loanClubName}) até o fim da Temporada ${player.activeLoan.endSeason} — indisponível para novas negociações.`}
+                ? `Atleta do seu clube emprestado ao ${player.activeLoan.loanClubName} até T${player.activeLoan.endSeason} (${Math.round(player.activeLoan.wageSharePct * 100)}% do salário coberto).`
+                : `Atleta emprestado (${player.activeLoan.originClubName} → ${player.activeLoan.loanClubName}) até T${player.activeLoan.endSeason} — indisponível para novas negociações.`}
             </span>
           ) : (
-            <>
+            <div className="grid grid-cols-2 sm:flex sm:flex-wrap sm:items-center sm:justify-end gap-2">
               {onToggleObservePlayer && (
                 <button
                   type="button"
                   onClick={() => onToggleObservePlayer(player.id)}
-                  className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-[#EDF2EF] hover:bg-[#E2E8E5] border border-[#E2E8E5] text-sky-700 flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[44px] px-3 py-2 text-xs font-semibold rounded-xl bg-[#EDF2EF] hover:bg-[#E2E8E5] border border-[#E2E8E5] text-sky-700 flex items-center justify-center gap-1.5 cursor-pointer truncate"
                 >
-                  <Eye className="w-3.5 h-3.5" />
-                  {isObserved ? 'Parar Observação' : 'Designar Observador'}
+                  <Eye className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">
+                    {isObserved ? 'Parar Obs.' : 'Observar'}
+                  </span>
                 </button>
               )}
               {onRequestScoutReport && (
                 <button
                   type="button"
                   onClick={() => onRequestScoutReport(player.id)}
-                  className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-[#EDF2EF] hover:bg-[#E2E8E5] border border-[#E2E8E5] text-emerald-700 flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[44px] px-3 py-2 text-xs font-semibold rounded-xl bg-[#EDF2EF] hover:bg-[#E2E8E5] border border-[#E2E8E5] text-[#0F764A] flex items-center justify-center gap-1.5 cursor-pointer truncate"
                 >
-                  <Binoculars className="w-3.5 h-3.5" />
-                  Relatório de Olheiro (R$ 60 mil)
+                  <Binoculars className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Olheiro (60k)</span>
                 </button>
               )}
               {onOpenLoanModal && player.clubId !== null && (
@@ -1679,9 +1822,9 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                     onClose();
                     onOpenLoanModal(player, 'in');
                   }}
-                  className="px-4 py-2 text-xs font-semibold rounded-lg bg-sky-50 hover:bg-sky-600/40 border border-sky-200 text-sky-700 cursor-pointer"
+                  className="min-h-[44px] px-3.5 py-2 text-xs font-semibold rounded-xl bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-800 flex items-center justify-center cursor-pointer whitespace-nowrap"
                 >
-                  Propor Empréstimo
+                  Empréstimo
                 </button>
               )}
               {onOpenTransferModal && (
@@ -1691,12 +1834,14 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                     onClose();
                     onOpenTransferModal(player);
                   }}
-                  className="px-5 py-2 text-xs font-semibold rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] text-white cursor-pointer"
+                  className={`${
+                    onOpenLoanModal && player.clubId !== null ? '' : 'col-span-2 sm:col-span-1'
+                  } min-h-[44px] px-4 py-2 text-xs font-semibold rounded-xl bg-[#0F764A] hover:bg-[#0B5E3A] text-white flex items-center justify-center cursor-pointer whitespace-nowrap`}
                 >
-                  Apresentar Proposta de Contratação
+                  Propor Contratação
                 </button>
               )}
-            </>
+            </div>
           )}
         </div>
         )}
