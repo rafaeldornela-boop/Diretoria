@@ -412,11 +412,16 @@ test('different styles and competency levels produce plausibly distinct readings
   const lowRead = perceiveMatchSnapshot(modSnap, makeProfile('Equilibrado', 50, 90), lowPercEntropy);
   assert.ok(highRead.diagnostics.length >= lowRead.diagnostics.length);
 
-  // Verify no formation_change or role_or_position_adjustment is ever emitted
-  assert.notEqual(offensive.decision.type, 'formation_change');
-  assert.notEqual(offensive.decision.type, 'role_or_position_adjustment');
-  assert.notEqual(defensive.decision.type, 'formation_change');
-  assert.notEqual(defensive.decision.type, 'role_or_position_adjustment');
+  // Verify decision types belong to the official CoachDecision union
+  const validTypes = new Set([
+    'no_action',
+    'substitution',
+    'tactical_adjustment',
+    'formation_change',
+    'role_or_position_adjustment',
+  ]);
+  assert.ok(validTypes.has(offensive.decision.type));
+  assert.ok(validTypes.has(defensive.decision.type));
 
   // Verify deterministic entropy sampling produces identical outputs
   const rngA = createCoachRngStream(12345, 'home');
@@ -533,8 +538,6 @@ test('Phase 3D: simulateMatch executes coach decisions, populates consequences, 
       );
       assert.equal(rec.accepted, rec.validationStatus === 'accepted');
       assert.ok(rec.analysis);
-      assert.notEqual(rec.decision.type, 'formation_change');
-      assert.notEqual(rec.decision.type, 'role_or_position_adjustment');
 
       if (rec.decision.type === 'no_action') {
         assert.equal(rec.accepted, true);

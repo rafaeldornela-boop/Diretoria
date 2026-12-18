@@ -22,12 +22,14 @@ import {
   TacticsConfig,
 } from '../types/game';
 import {
+  COMPATIBLE_ROLES_BY_POSITION,
   FORMATION_SLOTS,
   FormationSlot,
   autoPickBestLineup,
   computeTacticalMetrics,
   getAdjustedSlotCoordinates,
   getPositionFitFactor,
+  isRoleCompatibleWithPosition,
 } from './tacticsEngine';
 import { isSeniorSquadPlayer } from './worldPopulationEngine';
 import type { MatchBehavioralModifiers } from './playerBehaviorEngine';
@@ -511,6 +513,8 @@ interface TeamRuntime {
   pressingIntensity: number;
   compactness: number;
   widthSpread: number;
+  /** Temporary deterministic cohesion multiplier applied after a formation change (0.952..1.0). */
+  formationCohesionFactor: number;
   hasLeader: boolean;
   lineup: SimPlayerState[]; // all players who started or came on
   bench: Player[];
@@ -793,6 +797,7 @@ function buildTeamRuntime(
     pressingIntensity: metrics.pressingIntensity,
     compactness: metrics.compactness,
     widthSpread: metrics.widthSpread,
+    formationCohesionFactor: 1.0,
     hasLeader,
     lineup,
     bench,
@@ -884,12 +889,13 @@ function computeLiveStrength(
   );
 
   const needBoost = (rt.competitiveNeed - 0.5) * 2.4;
+  const cohesion = rt.formationCohesionFactor;
 
   return {
-    atk: (rt.attackPower + urgencyAtk + needBoost) * avgEff * staminaScale * redPenalty * leaderBonus,
-    mid: (rt.midfieldControl + needBoost * 0.6) * avgEff * staminaScale * redPenalty * leaderBonus,
-    def: (rt.defenseSolidity + urgencyDef + needBoost * 0.5) * avgEff * staminaScale * redPenalty * leaderBonus,
-    press: rt.pressingIntensity * staminaScale * redPenalty,
+    atk: (rt.attackPower + urgencyAtk + needBoost) * avgEff * staminaScale * redPenalty * leaderBonus * cohesion,
+    mid: (rt.midfieldControl + needBoost * 0.6) * avgEff * staminaScale * redPenalty * leaderBonus * cohesion,
+    def: (rt.defenseSolidity + urgencyDef + needBoost * 0.5) * avgEff * staminaScale * redPenalty * leaderBonus * cohesion,
+    press: rt.pressingIntensity * staminaScale * redPenalty * cohesion,
     activeCount,
   };
 }
@@ -1593,6 +1599,10 @@ function buildCoachTeamSnapshot(
       name: p.player.name,
       naturalPosition: p.player.position,
       secondaryPositions: [...(p.player.secondaryPositions || [])],
+      positionFamiliarity: p.player.positionFamiliarity
+        ? { ...p.player.positionFamiliarity }
+        : undefined,
+      playingProfile: p.player.playingProfile,
       matchPosition: p.slotPos,
       assignedRole: p.role,
       positionalCompatibility: round2(p.fitFactor),
@@ -1640,6 +1650,8 @@ function buildCoachTeamSnapshot(
     name: b.name,
     naturalPosition: b.position,
     secondaryPositions: [...(b.secondaryPositions || [])],
+    positionFamiliarity: b.positionFamiliarity ? { ...b.positionFamiliarity } : undefined,
+    playingProfile: b.playingProfile,
     matchPosition: b.position,
     assignedRole: b.role,
     positionalCompatibility: 1.0,
@@ -1824,6 +1836,154 @@ export function computeTacticalExecutionFactor(execution: number): number {
   return round2(0.6 + 0.4 * clamp((safeExec - 45) / 54, 0, 1));
 }
 
+const VALID_FORMATIONS = new Set<FormationKey>(
+  Object.keys(FORMATION_SLOTS) as FormationKey[],
+);
+
+/**
+ * Deterministic reorganization cohesion multiplier after a `formation_change`.
+ * Reuses the same normalized execution efficiency scale as Phase 3D (`0.60..1.00`)
+ * but applies it exclusively as a temporary transitional cohesion factor in
+ * `computeLiveStrength()` — never double-applied to `tacticalBlend` or metrics.
+ *
+ * execution >= 99 -> 1.000 (0.0% transitional cost)
+ * execution <= 45 -> 0.952 (4.8% transitional cost, recovering smoothly over play)
+ */
+export function computeFormationReorganizationFactor(execution: number): number {
+  const execFactor = computeTacticalExecutionFactor(execution);
+  return 1 - (1 - execFactor) * 0.12;
+}
+
+const VALID_POSITIONS = new Set<Position>(
+  Object.keys(COMPATIBLE_ROLES_BY_POSITION) as Position[],
+);
+
+/**
+ * Deterministic cohesion multiplier after a single-player `role_or_position_adjustment`.
+ * Milder than a full formation change (`0.980..1.000`). Never double-applied to `tacticalBlend`.
+ */
+export function computeIndividualAdjustmentFactor(execution: number): number {
+  const execFactor = computeTacticalExecutionFactor(execution);
+  return 1 - (1 - execFactor) * 0.05;
+}
+
+export interface FormationSlotAssignment {
+  slotIndex: number;
+  playerId: string;
+  role: PlayerRole;
+  fitFactor: number;
+}
+
+function popcount32(x: number): number {
+  let v = x;
+  v -= (v >>> 1) & 0x55555555;
+  v = (v & 0x33333333) + ((v >>> 2) & 0x33333333);
+  return (((v + (v >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
+}
+
+/**
+ * Globally optimal, deterministic assignment of active on-pitch players (n <= 11)
+ * to distinct slots of `targetFormation` (m = 11) via exact bitmask DP.
+ * - Maximizes total positional compatibility across the entire team (not greedy).
+ * - Uses zero RNG and never drops or duplicates players.
+ * - Leaves remaining slots empty when n < 11 (e.g., after a red card).
+ * - Preserves each player's previous role when compatible with the assigned slot;
+ *   otherwise falls back to the slot's defaultRole.
+ */
+export function computeOptimalFormationAssignments(
+  activePlayers: readonly Pick<SimPlayerState, 'player' | 'slotIndex' | 'slotPos' | 'role'>[],
+  targetFormation: FormationKey,
+): FormationSlotAssignment[] {
+  const slots = FORMATION_SLOTS[targetFormation];
+  if (!slots || slots.length === 0 || activePlayers.length === 0) {
+    return [];
+  }
+
+  // Deterministic ordering: GK first, then current slotIndex, then player id
+  const ordered = [...activePlayers].sort((a, b) => {
+    const aGk = a.player.position === 'GOL' || a.slotPos === 'GOL' ? 0 : 1;
+    const bGk = b.player.position === 'GOL' || b.slotPos === 'GOL' ? 0 : 1;
+    if (aGk !== bGk) return aGk - bGk;
+    if (a.slotIndex !== b.slotIndex) return a.slotIndex - b.slotIndex;
+    return a.player.id < b.player.id ? -1 : a.player.id > b.player.id ? 1 : 0;
+  });
+
+  const m = slots.length;
+  const n = Math.min(ordered.length, m);
+  const scoreMatrix: number[][] = Array.from({ length: n }, (_, pi) => {
+    const p = ordered[pi];
+    const isGk = p.player.position === 'GOL';
+    return slots.map((slot) => {
+      const fit = getPositionFitFactor(p.player, slot.position);
+      const gkAlignment = isGk === (slot.position === 'GOL') ? 0 : -1.0;
+      const keepPosBonus = slot.position === p.slotPos ? 0.02 : 0;
+      const keepRoleBonus = isRoleCompatibleWithPosition(p.role, slot.position) ? 0.01 : 0;
+      return fit + gkAlignment + keepPosBonus + keepRoleBonus;
+    });
+  });
+
+  const totalStates = 1 << m;
+  const dp = new Float64Array(totalStates);
+  const parentSlot = new Int8Array(totalStates);
+  dp.fill(-Infinity);
+  parentSlot.fill(-1);
+  dp[0] = 0;
+
+  for (let mask = 0; mask < totalStates; mask++) {
+    const cur = dp[mask];
+    if (cur === -Infinity) continue;
+    const k = popcount32(mask);
+    if (k >= n) continue;
+
+    const row = scoreMatrix[k];
+    for (let s = 0; s < m; s++) {
+      const bit = 1 << s;
+      if ((mask & bit) !== 0) continue;
+      const nextMask = mask | bit;
+      const cand = cur + row[s];
+      if (cand > dp[nextMask] + 1e-12) {
+        dp[nextMask] = cand;
+        parentSlot[nextMask] = s;
+      }
+    }
+  }
+
+  let bestMask = -1;
+  let bestScore = -Infinity;
+  for (let mask = 0; mask < totalStates; mask++) {
+    if (popcount32(mask) === n && dp[mask] > bestScore + 1e-12) {
+      bestScore = dp[mask];
+      bestMask = mask;
+    }
+  }
+
+  const assignedSlots = new Array<number>(n);
+  let cursor = bestMask;
+  for (let k = n - 1; k >= 0; k--) {
+    const s = parentSlot[cursor];
+    assignedSlots[k] = s;
+    cursor &= ~(1 << s);
+  }
+
+  const result: FormationSlotAssignment[] = [];
+  for (let k = 0; k < n; k++) {
+    const p = ordered[k];
+    const slotIndex = assignedSlots[k];
+    const slot = slots[slotIndex];
+    const role: PlayerRole = isRoleCompatibleWithPosition(p.role, slot.position)
+      ? p.role
+      : slot.defaultRole;
+    result.push({
+      slotIndex,
+      playerId: p.player.id,
+      role,
+      fitFactor: getPositionFitFactor(p.player, slot.position),
+    });
+  }
+
+  return result.sort((a, b) => a.slotIndex - b.slotIndex);
+}
+
 function isCompatibleBenchPlayer(player: Player, targetPos: Position): boolean {
   if (player.position === targetPos) return true;
   if (Array.isArray(player.secondaryPositions) && player.secondaryPositions.includes(targetPos)) {
@@ -1964,16 +2124,194 @@ export function validateCoachDecision(
       return { accepted: true };
     }
     case 'formation_change': {
-      return {
-        accepted: false,
-        rejectionReason: 'Mudança de formação completa ainda não suportada nesta fase.',
-      };
+      if (!VALID_FORMATIONS.has(decision.newFormation)) {
+        return { accepted: false, rejectionReason: 'Formação alvo inválida.' };
+      }
+      if (decision.newFormation === rt.tactics.formation) {
+        return {
+          accepted: false,
+          rejectionReason: 'A equipe já está atuando na formação solicitada.',
+        };
+      }
+      const targetSlots = FORMATION_SLOTS[decision.newFormation];
+      const activePlayers = getActivePlayers(rt);
+      if (activePlayers.length === 0) {
+        return {
+          accepted: false,
+          rejectionReason: 'Não há jogadores ativos em campo para reorganizar a formação.',
+        };
+      }
+      if (decision.slotAssignments !== undefined) {
+        if (!Array.isArray(decision.slotAssignments)) {
+          return {
+            accepted: false,
+            rejectionReason: 'Atribuições de slots inválidas.',
+          };
+        }
+        const activeIds = new Set(activePlayers.map((p) => p.player.id));
+        const seenSlots = new Set<number>();
+        const seenPlayers = new Set<string>();
+        for (const entry of decision.slotAssignments) {
+          if (
+            !entry ||
+            !Number.isInteger(entry.slotIndex) ||
+            entry.slotIndex < 0 ||
+            entry.slotIndex >= targetSlots.length
+          ) {
+            return {
+              accepted: false,
+              rejectionReason: 'Índice de slot inválido na mudança de formação.',
+            };
+          }
+          if (seenSlots.has(entry.slotIndex)) {
+            return {
+              accepted: false,
+              rejectionReason: 'Slot duplicado na mudança de formação.',
+            };
+          }
+          if (!entry.playerId || !activeIds.has(entry.playerId)) {
+            return {
+              accepted: false,
+              rejectionReason: 'Jogador indisponível ou não ativo em campo na mudança de formação.',
+            };
+          }
+          if (seenPlayers.has(entry.playerId)) {
+            return {
+              accepted: false,
+              rejectionReason: 'Jogador duplicado na mudança de formação.',
+            };
+          }
+          if (
+            entry.role !== undefined &&
+            !isRoleCompatibleWithPosition(entry.role, targetSlots[entry.slotIndex].position)
+          ) {
+            return {
+              accepted: false,
+              rejectionReason: 'Função tática incompatível com a posição do slot informado.',
+            };
+          }
+          seenSlots.add(entry.slotIndex);
+          seenPlayers.add(entry.playerId);
+        }
+        if (seenPlayers.size !== activeIds.size) {
+          return {
+            accepted: false,
+            rejectionReason:
+              'A mudança de formação deve atribuir todos os jogadores ativos em campo sem remoções.',
+          };
+        }
+      }
+      return { accepted: true };
     }
     case 'role_or_position_adjustment': {
-      return {
-        accepted: false,
-        rejectionReason: 'Ajuste de função ou posição individual ainda não suportado nesta fase.',
-      };
+      if (!decision.playerId) {
+        return { accepted: false, rejectionReason: 'Identificador do jogador inválido.' };
+      }
+      const playerState = rt.lineup.find((p) => p.player.id === decision.playerId);
+      if (!playerState || !playerState.onPitch || playerState.sentOff) {
+        return {
+          accepted: false,
+          rejectionReason: 'Jogador indicado para ajuste não está ativo em campo.',
+        };
+      }
+      const slots = FORMATION_SLOTS[rt.tactics.formation];
+      if (
+        !Number.isInteger(decision.slotIndex) ||
+        decision.slotIndex < 0 ||
+        decision.slotIndex >= slots.length
+      ) {
+        return {
+          accepted: false,
+          rejectionReason: 'Índice de slot inválido para o ajuste individual.',
+        };
+      }
+      if (decision.newPosition === undefined && decision.newRole === undefined) {
+        return {
+          accepted: false,
+          rejectionReason: 'Nenhuma nova posição ou função informada para o ajuste individual.',
+        };
+      }
+
+      const targetSlot = slots[decision.slotIndex];
+      const isMovingSlot = decision.slotIndex !== playerState.slotIndex;
+      const occupant = isMovingSlot
+        ? getActivePlayers(rt).find((p) => p.slotIndex === decision.slotIndex)
+        : undefined;
+
+      // Forbid any goalkeeper <-> outfield conversion (direct or via slot swap)
+      const playerIsGk = playerState.player.position === 'GOL' || playerState.slotPos === 'GOL';
+      if (playerIsGk && decision.newPosition !== undefined && decision.newPosition !== 'GOL') {
+        return {
+          accepted: false,
+          rejectionReason: 'Goleiros não podem ser improvisados como jogadores de linha.',
+        };
+      }
+      if (!playerIsGk && decision.newPosition === 'GOL') {
+        return {
+          accepted: false,
+          rejectionReason: 'Jogadores de linha não podem assumir a posição de goleiro.',
+        };
+      }
+      if (isMovingSlot) {
+        const targetIsGk = targetSlot.position === 'GOL';
+        if (playerIsGk !== targetIsGk) {
+          return {
+            accepted: false,
+            rejectionReason: 'Conversão entre goleiro e jogador de linha não é permitida.',
+          };
+        }
+        if (occupant) {
+          const occIsGk = occupant.player.position === 'GOL' || occupant.slotPos === 'GOL';
+          if (occIsGk !== playerIsGk) {
+            return {
+              accepted: false,
+              rejectionReason: 'Troca de slot envolvendo goleiro não é permitida.',
+            };
+          }
+        }
+      }
+
+      if (decision.newPosition !== undefined && !VALID_POSITIONS.has(decision.newPosition)) {
+        return { accepted: false, rejectionReason: 'Posição alvo inválida.' };
+      }
+
+      const effectivePos: Position =
+        decision.newPosition ?? (isMovingSlot ? targetSlot.position : playerState.slotPos);
+      const fit = getPositionFitFactor(playerState.player, effectivePos);
+      if (fit < 0.72) {
+        return {
+          accepted: false,
+          rejectionReason: 'Improvisação inviável: incompatibilidade posicional excessiva.',
+        };
+      }
+
+      if (decision.newRole !== undefined) {
+        if (!isRoleCompatibleWithPosition(decision.newRole, effectivePos)) {
+          return {
+            accepted: false,
+            rejectionReason: 'Função tática incompatível com a posição alvo.',
+          };
+        }
+      }
+
+      // Reject pure no-op adjustments
+      const effectiveRole: PlayerRole =
+        decision.newRole ??
+        (isRoleCompatibleWithPosition(playerState.role, effectivePos)
+          ? playerState.role
+          : (COMPATIBLE_ROLES_BY_POSITION[effectivePos]?.[0] ?? targetSlot.defaultRole));
+      if (
+        !isMovingSlot &&
+        effectivePos === playerState.slotPos &&
+        effectiveRole === playerState.role
+      ) {
+        return {
+          accepted: false,
+          rejectionReason: 'O jogador já atua na posição e função solicitadas.',
+        };
+      }
+
+      return { accepted: true };
     }
   }
 }
@@ -2073,19 +2411,196 @@ function applyCoachDecision(
   }
 
   if (decision.type === 'role_or_position_adjustment') {
-    return {
-      accepted: false,
-      rejectionReason: 'Ajuste de função ou posição individual ainda não suportado nesta fase.',
-      executed: false,
+    const slots = FORMATION_SLOTS[rt.tactics.formation];
+    const playerState = rt.lineup.find((p) => p.player.id === decision.playerId)!;
+    const oldSlotIndex = playerState.slotIndex;
+    const targetSlotIndex = decision.slotIndex;
+    const targetSlot = slots[targetSlotIndex];
+    const isMovingSlot = targetSlotIndex !== oldSlotIndex;
+    const occupant = isMovingSlot
+      ? getActivePlayers(rt).find((p) => p.slotIndex === targetSlotIndex)
+      : undefined;
+
+    const effectivePos: Position =
+      decision.newPosition ?? (isMovingSlot ? targetSlot.position : playerState.slotPos);
+    const effectiveRole: PlayerRole =
+      decision.newRole ??
+      (isRoleCompatibleWithPosition(playerState.role, effectivePos)
+        ? playerState.role
+        : (COMPATIBLE_ROLES_BY_POSITION[effectivePos]?.[0] ?? targetSlot.defaultRole));
+
+    const nextStarterIds = [...rt.tactics.starterIds];
+    while (nextStarterIds.length < slots.length) {
+      nextStarterIds.push('');
+    }
+    const nextSlotRoles: Record<number, PlayerRole> = { ...rt.tactics.slotRoles };
+
+    // Use a slot descriptor adjusted to the effective position so coordinates reflect the move
+    const slotForCoord: FormationSlot =
+      effectivePos === targetSlot.position
+        ? targetSlot
+        : { ...targetSlot, position: effectivePos };
+    const coord = computeEffectiveRoleAdjustedCoord(
+      slotForCoord,
+      effectiveRole,
+      rt.tactics,
+      rt.tacticalBlend,
+      rt.side,
+    );
+
+    if (isMovingSlot) {
+      if (occupant) {
+        // Atomic swap: move occupant into oldSlotIndex without duplicating or dropping either player
+        const oldSlot = slots[oldSlotIndex];
+        const occNewRole: PlayerRole = isRoleCompatibleWithPosition(
+          occupant.role,
+          oldSlot.position,
+        )
+          ? occupant.role
+          : oldSlot.defaultRole;
+        const occCoord = computeEffectiveRoleAdjustedCoord(
+          oldSlot,
+          occNewRole,
+          rt.tactics,
+          rt.tacticalBlend,
+          rt.side,
+        );
+        occupant.slotIndex = oldSlotIndex;
+        occupant.slotPos = oldSlot.position;
+        occupant.role = occNewRole;
+        occupant.fitFactor = getPositionFitFactor(occupant.player, oldSlot.position);
+        occupant.baseX = occCoord.x;
+        occupant.baseY = occCoord.y;
+        nextStarterIds[oldSlotIndex] = occupant.player.id;
+        nextSlotRoles[oldSlotIndex] = occNewRole;
+      } else {
+        // Moving into an empty slot leaves the previous slot empty
+        nextStarterIds[oldSlotIndex] = '';
+        nextSlotRoles[oldSlotIndex] = slots[oldSlotIndex].defaultRole;
+      }
+    }
+
+    playerState.slotIndex = targetSlotIndex;
+    playerState.slotPos = effectivePos;
+    playerState.role = effectiveRole;
+    playerState.fitFactor = getPositionFitFactor(playerState.player, effectivePos);
+    playerState.baseX = coord.x;
+    playerState.baseY = coord.y;
+    nextStarterIds[targetSlotIndex] = playerState.player.id;
+    nextSlotRoles[targetSlotIndex] = effectiveRole;
+
+    rt.tactics = {
+      ...rt.tactics,
+      starterIds: nextStarterIds,
+      slotRoles: nextSlotRoles,
     };
+
+    // Preserve rt.tacticalBlend untouched; recalculate derived metrics ONCE if slots changed
+    if (isMovingSlot) {
+      const effectiveMetrics = computeEffectiveTacticalMetrics(
+        rt.tactics,
+        rt.tacticalBlend,
+        players,
+      );
+      rt.attackPower = effectiveMetrics.attackPower;
+      rt.midfieldControl = effectiveMetrics.midfieldControl;
+      rt.defenseSolidity = effectiveMetrics.defenseSolidity;
+      rt.pressingIntensity = effectiveMetrics.pressingIntensity;
+      rt.compactness = effectiveMetrics.compactness;
+      rt.widthSpread = effectiveMetrics.widthSpread;
+    }
+
+    // Mild deterministic cohesion adjustment scaled by coach execution (0.980..1.000)
+    const indFactor = computeIndividualAdjustmentFactor(
+      coachCtx.profile.competencies.execution,
+    );
+    rt.formationCohesionFactor = Math.min(rt.formationCohesionFactor, indFactor);
+
+    return { accepted: true, executed: true };
   }
 
   if (decision.type === 'formation_change') {
-    return {
-      accepted: false,
-      rejectionReason: 'Mudança de formação completa ainda não suportada nesta fase.',
-      executed: false,
+    const newFormation = decision.newFormation;
+    const targetSlots = FORMATION_SLOTS[newFormation];
+    const activePlayers = getActivePlayers(rt);
+    const activeById = new Map(activePlayers.map((p) => [p.player.id, p]));
+
+    const resolvedAssignments: FormationSlotAssignment[] = decision.slotAssignments
+      ? decision.slotAssignments.map((entry) => {
+          const ps = activeById.get(entry.playerId)!;
+          const slot = targetSlots[entry.slotIndex];
+          const role: PlayerRole =
+            entry.role && isRoleCompatibleWithPosition(entry.role, slot.position)
+              ? entry.role
+              : isRoleCompatibleWithPosition(ps.role, slot.position)
+                ? ps.role
+                : slot.defaultRole;
+          return {
+            slotIndex: entry.slotIndex,
+            playerId: entry.playerId,
+            role,
+            fitFactor: getPositionFitFactor(ps.player, slot.position),
+          };
+        })
+      : computeOptimalFormationAssignments(activePlayers, newFormation);
+
+    const nextStarterIds: string[] = new Array(targetSlots.length).fill('');
+    const nextSlotRoles: Record<number, PlayerRole> = {};
+    for (const slot of targetSlots) {
+      nextSlotRoles[slot.slotIndex] = slot.defaultRole;
+    }
+
+    const tacticsWithNewFormation: TacticsConfig = {
+      ...rt.tactics,
+      formation: newFormation,
+      starterIds: nextStarterIds,
+      slotRoles: nextSlotRoles,
     };
+
+    for (const assignment of resolvedAssignments) {
+      const ps = activeById.get(assignment.playerId);
+      if (!ps) continue;
+      const slot = targetSlots[assignment.slotIndex];
+      const coord = computeEffectiveRoleAdjustedCoord(
+        slot,
+        assignment.role,
+        tacticsWithNewFormation,
+        rt.tacticalBlend,
+        rt.side,
+      );
+      ps.slotIndex = assignment.slotIndex;
+      ps.slotPos = slot.position;
+      ps.role = assignment.role;
+      ps.fitFactor = assignment.fitFactor;
+      ps.baseX = coord.x;
+      ps.baseY = coord.y;
+      nextStarterIds[assignment.slotIndex] = ps.player.id;
+      nextSlotRoles[assignment.slotIndex] = assignment.role;
+    }
+
+    rt.tactics = tacticsWithNewFormation;
+
+    // Preserve rt.tacticalBlend untouched; recalculate derived metrics ONCE.
+    const effectiveMetrics = computeEffectiveTacticalMetrics(
+      rt.tactics,
+      rt.tacticalBlend,
+      players,
+    );
+    rt.attackPower = effectiveMetrics.attackPower;
+    rt.midfieldControl = effectiveMetrics.midfieldControl;
+    rt.defenseSolidity = effectiveMetrics.defenseSolidity;
+    rt.pressingIntensity = effectiveMetrics.pressingIntensity;
+    rt.compactness = effectiveMetrics.compactness;
+    rt.widthSpread = effectiveMetrics.widthSpread;
+
+    // Temporary deterministic reorganization cohesion cost based on coach execution.
+    // Applied in computeLiveStrength(), never double-applied to tacticalBlend or metrics.
+    const reorgFactor = computeFormationReorganizationFactor(
+      coachCtx.profile.competencies.execution,
+    );
+    rt.formationCohesionFactor = Math.min(rt.formationCohesionFactor, reorgFactor);
+
+    return { accepted: true, executed: true };
   }
 
   // Substitution (uses coachCtx.rng, never main simulation rng)
@@ -2690,6 +3205,12 @@ export function simulateMatch(
 
     // Occasional minor match injury (rare ~4% per match total, higher for injury-prone fatigued players)
     // Forced injury substitutions remain independent of coach voluntary decisions.
+    if (homeRt.formationCohesionFactor < 1.0) {
+      homeRt.formationCohesionFactor = Math.min(1.0, homeRt.formationCohesionFactor + 0.002);
+    }
+    if (awayRt.formationCohesionFactor < 1.0) {
+      awayRt.formationCohesionFactor = Math.min(1.0, awayRt.formationCohesionFactor + 0.002);
+    }
     if (minute >= 25 && minute <= 82 && seq % 19 === 11) {
       const checkRt = rng() < 0.5 ? homeRt : awayRt;
       const candidates = getActiveOutfield(checkRt);
@@ -3082,6 +3603,7 @@ export function simulateMatch(
             controversyUsed = true;
             defender.redCards++;
             defender.sentOff = true;
+            defender.onPitch = false;
             defender.exitedMinute = minute;
             defRt.stats.redCards++;
             const headline = `Expulsão polêmica de ${defender.player.name} (${minute}') inflama o duelo`;
@@ -3120,6 +3642,7 @@ export function simulateMatch(
             if (defender.yellowCards >= 2) {
               defender.redCards++;
               defender.sentOff = true;
+              defender.onPitch = false;
               defender.exitedMinute = minute;
               defRt.stats.redCards++;
               events.push({

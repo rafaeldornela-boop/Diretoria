@@ -258,8 +258,8 @@ export function createCoachRngStream(matchSeed: number, side: 'home' | 'away'): 
 export const COACH_PERCEPTION_ROLL_COUNT = 8;
 export const COACH_FALSE_POSITIVE_ROLL_COUNT = 2;
 // Upper bound of candidates in judgeMatchDecision():
-// 1 no_action + 3 substitutions + 9 tactical adjustment branches = 13
-export const COACH_JUDGMENT_ROLL_COUNT = 13;
+// 1 no_action + 3 substitutions + 9 tactical adjustment branches + 5 formation changes + 3 improvisations = 21
+export const COACH_JUDGMENT_ROLL_COUNT = 21;
 
 /**
  * Draws a fixed number of deterministic rolls from the coach's private RNG stream.

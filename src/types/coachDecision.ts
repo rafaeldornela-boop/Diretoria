@@ -7,6 +7,7 @@ import type {
   Mentality,
   PassingStyle,
   PlayerRole,
+  PlayingProfile,
   Position,
   PressingStyle,
   TacticsConfig,
@@ -71,6 +72,8 @@ export interface CoachPlayerSnapshot {
   name: string;
   naturalPosition: Position;
   secondaryPositions: Position[];
+  positionFamiliarity?: Partial<Record<Position, number>>;
+  playingProfile?: PlayingProfile;
   matchPosition: Position;
   assignedRole: PlayerRole;
   positionalCompatibility: number; // 0..1 fit factor for matchPosition

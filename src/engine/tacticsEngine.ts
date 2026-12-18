@@ -111,6 +111,24 @@ const POSITION_COMPATIBILITY: Record<Position, Position[]> = {
   ATA: ['ATA', 'PD', 'PE', 'MEI'],
 };
 
+export const COMPATIBLE_ROLES_BY_POSITION: Record<Position, readonly PlayerRole[]> = {
+  GOL: ['Goleiro Líbero'],
+  ZAG: ['Zagueiro Construtor', 'Zagueiro Rebatedor'],
+  LD: ['Lateral Ofensivo', 'Ala Invertido'],
+  LE: ['Lateral Ofensivo', 'Ala Invertido'],
+  VOL: ['Volante Primeiro', 'Box-to-Box'],
+  MC: ['Box-to-Box', 'Armador Avançado', 'Volante Primeiro'],
+  MEI: ['Armador Avançado', 'Box-to-Box', 'Falso 9'],
+  PD: ['Ponta Invertido', 'Extremo Clássico'],
+  PE: ['Ponta Invertido', 'Extremo Clássico'],
+  ATA: ['Centroavante Fixo', 'Falso 9'],
+};
+
+export function isRoleCompatibleWithPosition(role: PlayerRole, position: Position): boolean {
+  const allowed = COMPATIBLE_ROLES_BY_POSITION[position];
+  return Array.isArray(allowed) && allowed.includes(role);
+}
+
 export function getPositionFitFactor(
   playerOrPos: Position | Player,
   slotPos: Position,

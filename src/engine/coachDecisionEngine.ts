@@ -14,14 +14,17 @@ import type {
 import type {
   ClubStaffCoach,
   DefensiveLine,
+  FormationKey,
   Mentality,
   PassingStyle,
+  PlayerRole,
   Position,
   PressingStyle,
   TempoStyle,
   WidthStyle,
 } from '../types/game';
 import { createCoachDecisionId } from './coachDecisionInfrastructure';
+import { FORMATION_SLOTS, isRoleCompatibleWithPosition } from './tacticsEngine';
 
 export interface CoachEvaluationInput {
   snapshot: DeepReadonly<CoachMatchSnapshot>;
@@ -560,6 +563,23 @@ function wasRecentlyProposed(
 ): boolean {
   for (let i = previousRecords.length - 1; i >= 0; i--) {
     const rec = previousRecords[i];
+    if (decision.type === 'formation_change') {
+      if (rec.decision.type === 'formation_change') {
+        if (currentMinute - rec.minute <= 35) return true;
+        if (rec.decision.newFormation === decision.newFormation) return true;
+      }
+      continue;
+    }
+    if (decision.type === 'role_or_position_adjustment') {
+      if (
+        rec.decision.type === 'role_or_position_adjustment' &&
+        rec.decision.playerId === decision.playerId &&
+        currentMinute - rec.minute <= 30
+      ) {
+        return true;
+      }
+      continue;
+    }
     if (currentMinute - rec.minute > 25) break;
     if (rec.decision.type !== decision.type) continue;
     if (decision.type === 'tactical_adjustment' && rec.decision.type === 'tactical_adjustment') {
@@ -577,6 +597,99 @@ function wasRecentlyProposed(
     }
   }
   return false;
+}
+
+interface FormationStructureProfile {
+  key: FormationKey;
+  defenders: number;
+  midfielders: number;
+  attackers: number;
+  wingCover: number;
+  attackBias: number;
+  defenseBias: number;
+  midfieldBias: number;
+}
+
+const AVAILABLE_FORMATIONS: readonly FormationKey[] = [
+  '4-3-3',
+  '4-2-3-1',
+  '3-5-2',
+  '4-4-2',
+  '5-3-2',
+  '4-1-4-1',
+];
+
+function describeFormation(key: FormationKey): FormationStructureProfile {
+  const slots = FORMATION_SLOTS[key];
+  let defenders = 0;
+  let midfielders = 0;
+  let attackers = 0;
+  let wingCover = 0;
+  for (const s of slots) {
+    if (s.position === 'ZAG' || s.position === 'LD' || s.position === 'LE') defenders++;
+    if (s.position === 'VOL' || s.position === 'MC' || s.position === 'MEI') midfielders++;
+    if (s.position === 'ATA' || s.position === 'PE' || s.position === 'PD') attackers++;
+    if (s.position === 'LD' || s.position === 'LE' || s.position === 'PE' || s.position === 'PD') {
+      wingCover++;
+    }
+  }
+  const attackBias = attackers >= 3 ? 2 : key === '3-5-2' ? 1.5 : key === '4-2-3-1' ? 1.5 : key === '4-4-2' ? 1 : 0;
+  const defenseBias = key === '5-3-2' ? 3 : key === '4-1-4-1' ? 2 : key === '4-4-2' ? 1.2 : key === '4-2-3-1' ? 0.8 : 0;
+  const midfieldBias = midfielders >= 3 ? 1.5 + (midfielders - 3) * 0.8 : 0.4;
+  return { key, defenders, midfielders, attackers, wingCover, attackBias, defenseBias, midfieldBias };
+}
+
+function estimateFormationCompatibility(
+  activePlayers: readonly DeepReadonly<CoachPlayerSnapshot>[],
+  formation: FormationKey,
+): number {
+  const slots = FORMATION_SLOTS[formation];
+  if (activePlayers.length === 0 || !slots) return 0;
+
+  // Compute exact best match average across outfield + GK using natural/secondary positions
+  const remainingSlots = new Set<number>(slots.map((s) => s.slotIndex));
+  let totalFit = 0;
+  const sorted = [...activePlayers].sort((a, b) => {
+    const aGk = a.naturalPosition === 'GOL' ? 0 : 1;
+    const bGk = b.naturalPosition === 'GOL' ? 0 : 1;
+    return aGk - bGk;
+  });
+
+  for (const p of sorted) {
+    let bestSlot = -1;
+    let bestFit = -1;
+    for (const sIdx of remainingSlots) {
+      const slotPos = slots[sIdx].position;
+      let fit = 0.72;
+      if (p.naturalPosition === slotPos) fit = 1.0;
+      else if (p.secondaryPositions.includes(slotPos)) fit = 0.92;
+      else if ((p.naturalPosition === 'GOL') !== (slotPos === 'GOL')) fit = 0.45;
+      else if (
+        (slotPos === 'LE' && p.naturalPosition === 'LD') ||
+        (slotPos === 'LD' && p.naturalPosition === 'LE') ||
+        (slotPos === 'PE' && p.naturalPosition === 'PD') ||
+        (slotPos === 'PD' && p.naturalPosition === 'PE') ||
+        (slotPos === 'VOL' && p.naturalPosition === 'MC') ||
+        (slotPos === 'MC' && p.naturalPosition === 'VOL') ||
+        (slotPos === 'MC' && p.naturalPosition === 'MEI') ||
+        (slotPos === 'MEI' && p.naturalPosition === 'MC') ||
+        (slotPos === 'ZAG' && p.naturalPosition === 'VOL') ||
+        (slotPos === 'VOL' && p.naturalPosition === 'ZAG')
+      ) {
+        fit = 0.88;
+      }
+      if (fit > bestFit) {
+        bestFit = fit;
+        bestSlot = sIdx;
+      }
+    }
+    if (bestSlot >= 0) {
+      remainingSlots.delete(bestSlot);
+      totalFit += bestFit;
+    }
+  }
+
+  return totalFit / Math.max(1, sorted.length);
 }
 
 function findBestBenchReplacement(
@@ -611,9 +724,9 @@ function findBestBenchReplacement(
 
 /**
  * STAGE B: JUDGMENT
- * Evaluates valid candidate responses (substitution, tactical_adjustment, no_action)
- * against diagnostics, competencies.judgment, style, minute, scoreline, and history.
- * Never proposes formation_change or role_or_position_adjustment in Phase 3C.
+ * Evaluates valid candidate responses (substitution, tactical_adjustment, formation_change,
+ * role_or_position_adjustment, no_action) against diagnostics, competencies.judgment, style,
+ * minute, scoreline, and history.
  */
 export function judgeMatchDecision(
   snapshot: DeepReadonly<CoachMatchSnapshot>,
@@ -910,6 +1023,334 @@ export function judgeMatchDecision(
         'passe_direto',
         0.62,
       );
+    }
+  }
+
+  // Phase 3E.1: Structural formation_change candidates (max 5 alternative formations).
+  // Deliberately avoids churning shapes early or repeatedly without strong match evidence.
+  const hasStructuralTrigger =
+    minute >= 35 &&
+    ((scoreDiff < 0 && minute >= 50) ||
+      (scoreDiff > 0 && minute >= 65) ||
+      (defPressDiag !== undefined && defPressDiag.severity >= 52) ||
+      (lowCreationDiag !== undefined && lowCreationDiag.severity >= 52) ||
+      (midDiag !== undefined && midDiag.severity >= 50));
+
+  if (hasStructuralTrigger) {
+    const activeAll = ownTeam.players.filter((p) => p.onPitch && !p.sentOff);
+    const currentProfile = describeFormation(tactics.formation);
+    const wideExposure =
+      defPressDiag !== undefined &&
+      defPressDiag.severity >= 48 &&
+      snapshot.opponentTeam.tactics.width === 'larga';
+
+    for (const targetKey of AVAILABLE_FORMATIONS) {
+      if (targetKey === tactics.formation) continue;
+
+      const targetProfile = describeFormation(targetKey);
+      const squadFit = estimateFormationCompatibility(activeAll, targetKey);
+      // Do not propose a shape that severely mismatches available on-pitch players
+      if (squadFit < 0.78) continue;
+
+      let rawScore = 18;
+      const reasonParts: string[] = [];
+
+      // Trailing or low chance creation -> favor more attacking structure
+      if (
+        (scoreDiff < 0 && minute >= 50) ||
+        (lowCreationDiag && lowCreationDiag.severity >= 52 && scoreDiff <= 0)
+      ) {
+        const atkGain = targetProfile.attackBias - currentProfile.attackBias;
+        if (atkGain > 0) {
+          rawScore += atkGain * 14 + (scoreDiff < 0 ? 12 : 4);
+          reasonParts.push('mais presença ofensiva');
+        } else if (atkGain < 0) {
+          rawScore -= 12;
+        }
+      }
+
+      // Protecting a lead or facing heavy defensive pressure -> favor defensive solidity
+      if ((scoreDiff > 0 && minute >= 65) || (defPressDiag && defPressDiag.severity >= 52)) {
+        const defGain = targetProfile.defenseBias - currentProfile.defenseBias;
+        if (defGain > 0) {
+          rawScore += defGain * 11 + (scoreDiff > 0 ? 10 : 5);
+          reasonParts.push('maior proteção defensiva');
+        } else if (defGain < 0 && scoreDiff > 0) {
+          rawScore -= 14;
+        }
+      }
+
+      // Losing midfield control -> favor midfield density
+      if (midDiag && midDiag.severity >= 50) {
+        const midGain = targetProfile.midfieldBias - currentProfile.midfieldBias;
+        if (midGain > 0) {
+          rawScore += midGain * 14 + midDiag.severity * 0.22;
+          reasonParts.push('equilíbrio numérico no meio-campo');
+        }
+      }
+
+      // Corridor exposure -> favor flank cover
+      if (wideExposure) {
+        const wingGain = targetProfile.wingCover - currentProfile.wingCover;
+        if (wingGain > 0) {
+          rawScore += wingGain * 8;
+          reasonParts.push('melhor cobertura nos corredores');
+        }
+      }
+
+      // Squad compatibility & coach preferred formation
+      rawScore += (squadFit - 0.85) * 65;
+      if (targetKey === profile.preferredFormation) {
+        rawScore += 7;
+      }
+
+      // Style alignment (flexible preference, never a rigid rule)
+      if (profile.style === 'Ofensivo') {
+        rawScore += (targetProfile.attackBias - currentProfile.attackBias) * 4;
+      } else if (profile.style === 'Defesa Sólida') {
+        rawScore += (targetProfile.defenseBias - currentProfile.defenseBias) * 4;
+      } else if (profile.style === 'Posse & Base') {
+        rawScore += (targetProfile.midfieldBias - currentProfile.midfieldBias) * 4;
+      }
+
+      if (reasonParts.length === 0) continue;
+
+      const decision: CoachDecision = {
+        type: 'formation_change',
+        decisionId,
+        newFormation: targetKey,
+        // Omit slotAssignments so matchSimulationEngine derives the globally optimal
+        // DP assignment directly against live on-pitch players at execution time.
+        reason: `Mudança de formação para ${targetKey} buscando ${reasonParts.join(' e ')}.`,
+        confidence: round2(clamp(0.55 + (squadFit - 0.8) * 1.1, 0.4, 0.92)),
+      };
+
+      const repeatPenalty = wasRecentlyProposed(previousRecords, decision, minute) ? 45 : 0;
+      const finalCandScore = rawScore - repeatPenalty;
+      if (finalCandScore <= 15) continue;
+
+      candidates.push({
+        decision,
+        score: finalCandScore,
+        rationale: `${decision.reason} (compatibilidade estimada ${(squadFit * 100).toFixed(0)}%)`,
+        confidence: decision.confidence,
+        tag: 'formation_change',
+      });
+    }
+  }
+
+  // Phase 3E.2: Individual improvisation / role_or_position_adjustment candidates (max 3).
+  // Driven strictly by real tactical need, player profile, familiarity, and history.
+  const MAX_IMPROVISATION_CANDIDATES = 3;
+  const needAttackRole =
+    (scoreDiff < 0 && minute >= 40) ||
+    (lowCreationDiag !== undefined && lowCreationDiag.severity >= 45);
+  const needDefenseRole =
+    (scoreDiff > 0 && minute >= 58) ||
+    (defPressDiag !== undefined && defPressDiag.severity >= 45);
+  const needMidfieldRole = midDiag !== undefined && midDiag.severity >= 42;
+
+  if (needAttackRole || needDefenseRole || needMidfieldRole) {
+    const improvisationCandidates: CandidateDecision[] = [];
+
+    const getProfileRoleBonus = (
+      p: DeepReadonly<CoachPlayerSnapshot>,
+      role: PlayerRole,
+    ): number => {
+      const prof = p.playingProfile;
+      if (!prof) return 0;
+      if (role === 'Armador Avançado' && prof === 'Armador') return 8;
+      if (role === 'Box-to-Box' && prof === 'Box-to-Box') return 8;
+      if (role === 'Volante Primeiro' && (prof === 'Volante Marcador' || prof === 'Volante Construtor')) return 7;
+      if (role === 'Lateral Ofensivo' && prof === 'Lateral Ofensivo') return 8;
+      if (role === 'Ala Invertido' && prof === 'Lateral Defensivo') return 6;
+      if (role === 'Falso 9' && (prof === 'Atacante Móvel' || prof === 'Armador')) return 7;
+      if (role === 'Centroavante Fixo' && prof === 'Finalizador') return 7;
+      if (role === 'Ponta Invertido' && prof === 'Ponta Driblador') return 7;
+      if (role === 'Extremo Clássico' && prof === 'Ponta Velocista') return 7;
+      return 0;
+    };
+
+    const getFamiliarityBonus = (
+      p: DeepReadonly<CoachPlayerSnapshot>,
+      targetPos: Position,
+    ): number => {
+      if (p.naturalPosition === targetPos) return 8;
+      const explicitFam = p.positionFamiliarity?.[targetPos];
+      if (typeof explicitFam === 'number') {
+        return explicitFam >= 75 ? 6 : explicitFam >= 60 ? 3 : -4;
+      }
+      if (p.secondaryPositions.includes(targetPos)) return 5;
+      return -2;
+    };
+
+    const tryPushRoleAdjust = (
+      p: DeepReadonly<CoachPlayerSnapshot>,
+      targetPos: Position,
+      targetRole: PlayerRole,
+      baseScore: number,
+      reason: string,
+      confidence: number,
+    ) => {
+      if (p.slotIndex === null || p.naturalPosition === 'GOL' || p.matchPosition === 'GOL') {
+        return;
+      }
+      if (targetPos === 'GOL') return;
+      if (!isRoleCompatibleWithPosition(targetRole, targetPos)) return;
+      if (p.matchPosition === targetPos && p.assignedRole === targetRole) return;
+
+      const decision: CoachDecision = {
+        type: 'role_or_position_adjustment',
+        decisionId,
+        playerId: p.playerId,
+        slotIndex: p.slotIndex,
+        newPosition: targetPos !== p.matchPosition ? targetPos : undefined,
+        newRole: targetRole,
+        reason,
+        confidence: round2(clamp(confidence, 0.35, 0.92)),
+      };
+
+      const styleBonus =
+        profile.style === 'Ofensivo' &&
+        (targetRole === 'Lateral Ofensivo' ||
+          targetRole === 'Armador Avançado' ||
+          targetRole === 'Ponta Invertido')
+          ? 6
+          : profile.style === 'Defesa Sólida' &&
+              (targetRole === 'Volante Primeiro' ||
+                targetRole === 'Ala Invertido' ||
+                targetRole === 'Extremo Clássico')
+            ? 6
+            : profile.style === 'Posse & Base' &&
+                (targetRole === 'Armador Avançado' ||
+                  targetRole === 'Falso 9' ||
+                  targetRole === 'Box-to-Box')
+              ? 6
+              : 0;
+
+      const repeatPenalty = wasRecentlyProposed(previousRecords, decision, minute) ? 40 : 0;
+      const score =
+        baseScore +
+        getProfileRoleBonus(p, targetRole) +
+        getFamiliarityBonus(p, targetPos) +
+        styleBonus -
+        repeatPenalty;
+
+      if (score <= 15) return;
+      improvisationCandidates.push({
+        decision,
+        score,
+        rationale: reason,
+        confidence: decision.confidence,
+        tag: 'role_or_position_adjustment',
+      });
+    };
+
+    for (const p of activeOutfield) {
+      if (p.slotIndex === null || p.minutesPlayed < 15) continue;
+
+      if (needAttackRole) {
+        if (p.matchPosition === 'VOL' && p.assignedRole === 'Volante Primeiro') {
+          const canPushToMei =
+            p.secondaryPositions.includes('MEI') ||
+            (p.positionFamiliarity?.MEI ?? 0) >= 65;
+          if (canPushToMei) {
+            tryPushRoleAdjust(
+              p,
+              'MEI',
+              'Armador Avançado',
+              42 + (scoreDiff < 0 ? 8 : 2),
+              `Adiantar ${p.name} de VOL para MEI (Armador Avançado) para aumentar criação.`,
+              0.7,
+            );
+          } else {
+            tryPushRoleAdjust(
+              p,
+              'VOL',
+              'Box-to-Box',
+              38 + (scoreDiff < 0 ? 6 : 2),
+              `Liberar ${p.name} como Box-to-Box para apoiar o ataque sem perder presença no meio.`,
+              0.68,
+            );
+          }
+        } else if (p.matchPosition === 'MC' && p.assignedRole === 'Box-to-Box') {
+          tryPushRoleAdjust(
+            p,
+            'MC',
+            'Armador Avançado',
+            37 + (lowCreationDiag?.severity ?? 0) * 0.25,
+            `Ajustar função de ${p.name} para Armador Avançado em busca de passes decisivos.`,
+            0.69,
+          );
+        } else if (p.matchPosition === 'ATA' && p.assignedRole === 'Centroavante Fixo' && lowCreationDiag && lowCreationDiag.severity >= 50) {
+          tryPushRoleAdjust(
+            p,
+            'ATA',
+            'Falso 9',
+            35 + lowCreationDiag.severity * 0.28,
+            `Recuar ${p.name} para função de Falso 9 para conectar o meio ao ataque.`,
+            0.66,
+          );
+        } else if ((p.matchPosition === 'LD' || p.matchPosition === 'LE') && p.assignedRole === 'Ala Invertido') {
+          tryPushRoleAdjust(
+            p,
+            p.matchPosition,
+            'Lateral Ofensivo',
+            36 + (scoreDiff < 0 ? 7 : 2),
+            `Abrir ${p.name} como Lateral Ofensivo para dar profundidade pelo corredor.`,
+            0.68,
+          );
+        }
+      }
+
+      if (needDefenseRole) {
+        if ((p.matchPosition === 'LD' || p.matchPosition === 'LE') && p.assignedRole === 'Lateral Ofensivo') {
+          tryPushRoleAdjust(
+            p,
+            p.matchPosition,
+            'Ala Invertido',
+            39 + (scoreDiff > 0 ? 8 : 3),
+            `Recuar ${p.name} para Ala Invertido para reforçar a proteção defensiva e o meio.`,
+            0.71,
+          );
+        } else if ((p.matchPosition === 'VOL' || p.matchPosition === 'MC') && p.assignedRole === 'Box-to-Box' && (scoreDiff > 0 || (defPressDiag?.severity ?? 0) >= 52)) {
+          tryPushRoleAdjust(
+            p,
+            p.matchPosition,
+            'Volante Primeiro',
+            38 + (scoreDiff > 0 ? 7 : 4),
+            `Fixar ${p.name} como Volante Primeiro para proteger a entrada da área.`,
+            0.7,
+          );
+        } else if ((p.matchPosition === 'PE' || p.matchPosition === 'PD') && p.assignedRole === 'Ponta Invertido' && (defPressDiag?.severity ?? 0) >= 50) {
+          tryPushRoleAdjust(
+            p,
+            p.matchPosition,
+            'Extremo Clássico',
+            35 + (defPressDiag?.severity ?? 0) * 0.22,
+            `Ajustar ${p.name} como Extremo Clássico para recompor o corredor lateral.`,
+            0.65,
+          );
+        }
+      }
+
+      if (needMidfieldRole) {
+        if (p.matchPosition === 'MC' && p.assignedRole === 'Volante Primeiro') {
+          tryPushRoleAdjust(
+            p,
+            'MC',
+            'Box-to-Box',
+            36 + (midDiag?.severity ?? 0) * 0.25,
+            `Dar mobilidade a ${p.name} como Box-to-Box para retomar o controle do meio-campo.`,
+            0.67,
+          );
+        }
+      }
+    }
+
+    improvisationCandidates.sort((a, b) => b.score - a.score);
+    for (let i = 0; i < Math.min(MAX_IMPROVISATION_CANDIDATES, improvisationCandidates.length); i++) {
+      candidates.push(improvisationCandidates[i]);
     }
   }
 
