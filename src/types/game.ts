@@ -3381,5 +3381,6 @@ export interface GameState {
   playerAIDialogues?: Record<string, PlayerAIConversationState>;
   staffAI?: StaffAISystemState;
   pressAI?: PressAISystemState;
+  agentAI?: import('../ai/agentAI').AgentAIState;
   governance?: GovernanceState;
 }

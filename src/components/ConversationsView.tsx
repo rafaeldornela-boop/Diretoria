@@ -34,6 +34,7 @@ import { PresidentOfficePanel } from './PresidentOfficePanel';
 import { PlayerConversationPanel } from './PlayerConversationPanel';
 import { StaffConversationPanel } from './StaffConversationPanel';
 import { TechnicalMeetingPanel } from './TechnicalMeetingPanel';
+import { AgentConversationPanel } from './AgentConversationPanel';
 import type { DispatchAIOperationFn } from '../ai/aiStateTransaction';
 
 type ConversationsViewTab = ConversationCategory | 'meeting';
@@ -1047,6 +1048,25 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
                     </div>
                   )}
                 </>
+              ) : category === 'agents' && activeAgent ? (
+                <AgentConversationPanel
+                  state={state}
+                  agent={activeAgent}
+                  relatedPlayerId={activeAgentOutreach?.playerId}
+                  onDispatchAIOperation={onDispatchAIOperation}
+                  onFallbackChainedDialogue={() =>
+                    onStartChainedDialogue({
+                      targetType: 'agent',
+                      entityId: activeContactId,
+                      situationId: activeAgentOutreach?.id,
+                      situationKind:
+                        activeAgentOutreach?.kind === 'convite_social'
+                          ? 'convite_empresario'
+                          : 'abordagem_empresario',
+                      relatedPlayerId: activeAgentOutreach?.playerId,
+                    })
+                  }
+                />
               ) : (
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="space-y-1">

@@ -58,6 +58,11 @@ export type AIStateMutationOperation =
       decision: 'aceita' | 'rejeitada';
     }
   | {
+      type: 'agent_dialogue_turn';
+      guard: AIRequestStateGuard;
+      agentAI: import('./agentAI').AgentAIState;
+    }
+  | {
       type: 'technical_meeting_result';
       guard: AIRequestStateGuard;
       payload: TechnicalMeetingApplyPayload;
@@ -181,6 +186,15 @@ export function applyAIStateOperation(
       };
     }
 
+    case 'agent_dialogue_turn': {
+      return {
+        applied: true,
+        nextState: {
+          ...currentState,
+          agentAI: operation.agentAI,
+        },
+      };
+    }
     case 'staff_dialogue_turn': {
       const applied = applyStaffDialogueTurn(currentState, operation.payload);
       return {
