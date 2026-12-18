@@ -92,7 +92,7 @@ export const SquadView: React.FC<SquadViewProps> = ({
             Elenco Principal · {userClub.name}
           </h1>
           <p className="text-xs text-slate-500 mt-1 font-mono tabular-nums">
-            {squad.length} atletas · Média de idade {avgAge} anos · Formação {userClub.tactics.formation}
+            {squad.length} atletas · Média de idade {avgAge} anos
           </p>
         </div>
 
