@@ -164,10 +164,58 @@ interface SimPlayerState {
   heatmap: number[]; // 6x4 = 24
 }
 
+type TacticalAdjustableField = keyof Pick<
+  TacticsConfig,
+  'mentality' | 'pressing' | 'defensiveLine' | 'width' | 'tempo' | 'passingStyle'
+>;
+
+interface TacticalFieldBlend<K extends TacticalAdjustableField = TacticalAdjustableField> {
+  from: TacticsConfig[K];
+  to: TacticsConfig[K];
+  factor: number; // 0.60..1.00 (1.0 for pre-match baseline)
+}
+
+type TacticalBlendMap = {
+  [K in TacticalAdjustableField]: TacticalFieldBlend<K>;
+};
+
+function createInitialTacticalBlend(tactics: TacticsConfig): TacticalBlendMap {
+  return {
+    mentality: { from: tactics.mentality, to: tactics.mentality, factor: 1.0 },
+    pressing: { from: tactics.pressing, to: tactics.pressing, factor: 1.0 },
+    defensiveLine: { from: tactics.defensiveLine, to: tactics.defensiveLine, factor: 1.0 },
+    width: { from: tactics.width, to: tactics.width, factor: 1.0 },
+    tempo: { from: tactics.tempo, to: tactics.tempo, factor: 1.0 },
+    passingStyle: { from: tactics.passingStyle, to: tactics.passingStyle, factor: 1.0 },
+  };
+}
+
+function evalTacticalNumber<K extends TacticalAdjustableField>(
+  rt: TeamRuntime,
+  field: K,
+  valueFn: (value: TacticsConfig[K]) => number,
+): number {
+  const blend = rt.tacticalBlend[field];
+  const toVal = valueFn(blend.to);
+  if (blend.factor >= 1.0 || blend.from === blend.to) {
+    return toVal;
+  }
+  const fromVal = valueFn(blend.from);
+  return fromVal + (toVal - fromVal) * blend.factor;
+}
+
 interface TeamRuntime {
   side: 'home' | 'away';
   club: Club;
+  /** Valid intended categorical configuration requested by the club/coach. */
   tactics: TacticsConfig;
+  /**
+   * Execution efficiency blend for each categorical tactical field.
+   * Pre-match configuration starts at factor = 1.0.
+   * On a coach tactical adjustment, changed fields transition from their previous
+   * categorical value toward the intended value scaled by `computeTacticalExecutionFactor()`.
+   */
+  tacticalBlend: TacticalBlendMap;
   attackPower: number;
   midfieldControl: number;
   defenseSolidity: number;
@@ -449,6 +497,7 @@ function buildTeamRuntime(
     side,
     club,
     tactics: effectiveTactics,
+    tacticalBlend: createInitialTacticalBlend(effectiveTactics),
     attackPower: metrics.attackPower,
     midfieldControl: metrics.midfieldControl,
     defenseSolidity: metrics.defenseSolidity,
@@ -580,10 +629,12 @@ function pickCorridorForTeam(rt: TeamRuntime, rng: () => number): PitchCorridor 
     centerQuality = centerPlayers.reduce((s, p) => s + p.player.overall, 0) / centerPlayers.length;
   }
 
-  const wideBonus =
-    rt.tactics.width === 'larga' ? 1.35 : rt.tactics.width === 'estreita' ? 0.72 : 1.0;
-  const centerBonus =
-    rt.tactics.width === 'estreita' ? 1.38 : rt.tactics.width === 'larga' ? 0.8 : 1.05;
+  const wideBonus = evalTacticalNumber(rt, 'width', (w) =>
+    w === 'larga' ? 1.35 : w === 'estreita' ? 0.72 : 1.0,
+  );
+  const centerBonus = evalTacticalNumber(rt, 'width', (w) =>
+    w === 'estreita' ? 1.38 : w === 'larga' ? 0.8 : 1.05,
+  );
 
   const weights = [
     wideBonus * (0.7 + leftQuality / 160),
@@ -617,9 +668,7 @@ function pickBuilder(rt: TeamRuntime, rng: () => number): SimPlayerState {
             : p.slotPos === 'MC'
               ? 2.6
               : p.slotPos === 'GOL'
-                ? rt.tactics.passingStyle === 'curto'
-                  ? 1.9
-                  : 1.2
+                ? evalTacticalNumber(rt, 'passingStyle', (ps) => (ps === 'curto' ? 1.9 : 1.2))
                 : 0.7;
     if (p.role === 'Zagueiro Construtor' || p.role === 'Volante Primeiro') w *= 1.25;
     if (
@@ -789,12 +838,15 @@ function applyFitnessDrain(
   rt: TeamRuntime,
   deltaMinutes: number,
 ): void {
-  const pressDrain =
-    rt.tactics.pressing === 'gegenpress' ? 1.28 : rt.tactics.pressing === 'contencao' ? 0.82 : 1.0;
-  const tempoDrain =
-    rt.tactics.tempo === 'veloz' ? 1.15 : rt.tactics.tempo === 'lento' ? 0.88 : 1.0;
-  const mentalityDrain =
-    rt.tactics.mentality === 'pressao_total' ? 1.14 : rt.tactics.mentality === 'defensiva' ? 0.92 : 1.0;
+  const pressDrain = evalTacticalNumber(rt, 'pressing', (p) =>
+    p === 'gegenpress' ? 1.28 : p === 'contencao' ? 0.82 : 1.0,
+  );
+  const tempoDrain = evalTacticalNumber(rt, 'tempo', (t) =>
+    t === 'veloz' ? 1.15 : t === 'lento' ? 0.88 : 1.0,
+  );
+  const mentalityDrain = evalTacticalNumber(rt, 'mentality', (m) =>
+    m === 'pressao_total' ? 1.14 : m === 'defensiva' ? 0.92 : 1.0,
+  );
 
   for (const p of rt.lineup) {
     if (!p.onPitch || p.sentOff) continue;
@@ -1659,6 +1711,7 @@ function applyCoachDecision(
   }
 
   if (decision.type === 'tactical_adjustment') {
+    const prevTactics = rt.tactics;
     const prevAttack = rt.attackPower;
     const prevMid = rt.midfieldControl;
     const prevDef = rt.defenseSolidity;
@@ -1672,6 +1725,52 @@ function applyCoachDecision(
     };
     const metrics = computeTacticalMetrics(rt.tactics, players);
     const execFactor = computeTacticalExecutionFactor(coachCtx.profile.competencies.execution);
+
+    // Record per-field categorical blend ONLY for fields that actually changed.
+    // Unchanged fields keep their previous blend untouched (never double-scaled).
+    const c = decision.changes;
+    if (c.mentality !== undefined && c.mentality !== prevTactics.mentality) {
+      rt.tacticalBlend.mentality = {
+        from: prevTactics.mentality,
+        to: c.mentality,
+        factor: execFactor,
+      };
+    }
+    if (c.pressing !== undefined && c.pressing !== prevTactics.pressing) {
+      rt.tacticalBlend.pressing = {
+        from: prevTactics.pressing,
+        to: c.pressing,
+        factor: execFactor,
+      };
+    }
+    if (c.defensiveLine !== undefined && c.defensiveLine !== prevTactics.defensiveLine) {
+      rt.tacticalBlend.defensiveLine = {
+        from: prevTactics.defensiveLine,
+        to: c.defensiveLine,
+        factor: execFactor,
+      };
+    }
+    if (c.width !== undefined && c.width !== prevTactics.width) {
+      rt.tacticalBlend.width = {
+        from: prevTactics.width,
+        to: c.width,
+        factor: execFactor,
+      };
+    }
+    if (c.tempo !== undefined && c.tempo !== prevTactics.tempo) {
+      rt.tacticalBlend.tempo = {
+        from: prevTactics.tempo,
+        to: c.tempo,
+        factor: execFactor,
+      };
+    }
+    if (c.passingStyle !== undefined && c.passingStyle !== prevTactics.passingStyle) {
+      rt.tacticalBlend.passingStyle = {
+        from: prevTactics.passingStyle,
+        to: c.passingStyle,
+        factor: execFactor,
+      };
+    }
 
     rt.attackPower = round1(prevAttack + (metrics.attackPower - prevAttack) * execFactor);
     rt.midfieldControl = round1(prevMid + (metrics.midfieldControl - prevMid) * execFactor);
@@ -2475,12 +2574,20 @@ export function simulateMatch(
     const hPossWeight =
       hStr.mid +
       homeAdvantage +
-      (homeRt.tactics.passingStyle === 'curto' ? 5.5 : homeRt.tactics.passingStyle === 'direto' ? -4.0 : 1) +
-      (homeRt.tactics.pressing === 'gegenpress' ? 3.5 : homeRt.tactics.pressing === 'contencao' ? -3.0 : 0);
+      evalTacticalNumber(homeRt, 'passingStyle', (ps) =>
+        ps === 'curto' ? 5.5 : ps === 'direto' ? -4.0 : 1,
+      ) +
+      evalTacticalNumber(homeRt, 'pressing', (p) =>
+        p === 'gegenpress' ? 3.5 : p === 'contencao' ? -3.0 : 0,
+      );
     const aPossWeight =
       aStr.mid +
-      (awayRt.tactics.passingStyle === 'curto' ? 5.5 : awayRt.tactics.passingStyle === 'direto' ? -4.0 : 1) +
-      (awayRt.tactics.pressing === 'gegenpress' ? 3.5 : awayRt.tactics.pressing === 'contencao' ? -3.0 : 0);
+      evalTacticalNumber(awayRt, 'passingStyle', (ps) =>
+        ps === 'curto' ? 5.5 : ps === 'direto' ? -4.0 : 1,
+      ) +
+      evalTacticalNumber(awayRt, 'pressing', (p) =>
+        p === 'gegenpress' ? 3.5 : p === 'contencao' ? -3.0 : 0,
+      );
 
     const homePossProb = clamp(hPossWeight / Math.max(1, hPossWeight + aPossWeight), 0.28, 0.72);
     const isHomeAttacking = rng() < homePossProb;
@@ -2490,14 +2597,12 @@ export function simulateMatch(
     const defStr = isHomeAttacking ? aStr : hStr;
 
     const attHeightShift =
-      (attRt.tactics.defensiveLine === 'alta' ? 6 : attRt.tactics.defensiveLine === 'baixa' ? -6 : 0) +
-      (attRt.tactics.mentality === 'pressao_total'
-        ? 5
-        : attRt.tactics.mentality === 'ofensiva'
-          ? 2.5
-          : attRt.tactics.mentality === 'defensiva'
-            ? -5
-            : 0);
+      evalTacticalNumber(attRt, 'defensiveLine', (dl) =>
+        dl === 'alta' ? 6 : dl === 'baixa' ? -6 : 0,
+      ) +
+      evalTacticalNumber(attRt, 'mentality', (m) =>
+        m === 'pressao_total' ? 5 : m === 'ofensiva' ? 2.5 : m === 'defensiva' ? -5 : 0,
+      );
 
     const corridor = pickCorridorForTeam(attRt, rng);
     const corrKey = corridor === 'esquerdo' ? 'left' : corridor === 'direito' ? 'right' : 'center';
@@ -2511,18 +2616,26 @@ export function simulateMatch(
     addSpatialSample(builder, attRt, buildX, buildY, 1.0);
     recordZoneTime(buildX, 1.0);
 
-    const buildPasses =
-      attRt.tactics.passingStyle === 'curto'
-        ? 3 + Math.floor(rng() * 3)
-        : attRt.tactics.passingStyle === 'direto'
-          ? 1 + Math.floor(rng() * 2)
-          : 2 + Math.floor(rng() * 2);
+    const buildBasePasses = Math.round(
+      evalTacticalNumber(attRt, 'passingStyle', (ps) =>
+        ps === 'curto' ? 3 : ps === 'direto' ? 1 : 2,
+      ),
+    );
+    const buildPassSpan = Math.max(
+      1,
+      Math.round(
+        evalTacticalNumber(attRt, 'passingStyle', (ps) => (ps === 'curto' ? 3 : 2)),
+      ),
+    );
+    const buildPasses = buildBasePasses + Math.floor(rng() * buildPassSpan);
 
     const basePassAcc =
       clamp(
         0.74 +
           (builder.player.attributes.passing - 68) * 0.0045 +
-          (attRt.tactics.passingStyle === 'curto' ? 0.05 : attRt.tactics.passingStyle === 'direto' ? -0.07 : 0) -
+          evalTacticalNumber(attRt, 'passingStyle', (ps) =>
+            ps === 'curto' ? 0.05 : ps === 'direto' ? -0.07 : 0,
+          ) -
           (defStr.press - 65) * 0.0018,
         0.58,
         0.94,
@@ -2541,7 +2654,9 @@ export function simulateMatch(
 
     // High pressing turnover check during build-up
     const highPressTurnoverProb = clamp(
-      0.065 + (defStr.press - attStr.mid) * 0.0022 + (defRt.tactics.pressing === 'gegenpress' ? 0.035 : 0),
+      0.065 +
+        (defStr.press - attStr.mid) * 0.0022 +
+        evalTacticalNumber(defRt, 'pressing', (p) => (p === 'gegenpress' ? 0.035 : 0)),
       0.03,
       0.18,
     );
@@ -2589,8 +2704,14 @@ export function simulateMatch(
     addSpatialSample(progressor, attRt, progX, progY, 1.2);
     recordZoneTime(progX, 1.2);
 
-    const progPasses =
-      attRt.tactics.passingStyle === 'curto' ? 2 + Math.floor(rng() * 3) : 1 + Math.floor(rng() * 2);
+    const progBasePasses = Math.round(
+      evalTacticalNumber(attRt, 'passingStyle', (ps) => (ps === 'curto' ? 2 : 1)),
+    );
+    const progPassSpan = Math.max(
+      1,
+      Math.round(evalTacticalNumber(attRt, 'passingStyle', (ps) => (ps === 'curto' ? 3 : 2))),
+    );
+    const progPasses = progBasePasses + Math.floor(rng() * progPassSpan);
     const progAcc = clamp(
       0.72 + (progressor.player.attributes.passing - 68) * 0.0045 + (progressor.player.attributes.vision - 68) * 0.002,
       0.56,
@@ -2633,7 +2754,7 @@ export function simulateMatch(
         0.22 +
           (defender.player.specialTraits?.includes('Temperamental') ? 0.1 : 0) -
           (defender.player.specialTraits?.includes('Profissional exemplar') ? 0.05 : 0) +
-          (defRt.tactics.pressing === 'gegenpress' ? 0.04 : 0),
+          evalTacticalNumber(defRt, 'pressing', (p) => (p === 'gegenpress' ? 0.04 : 0)),
         0.1,
         0.4,
       );
@@ -2813,9 +2934,11 @@ export function simulateMatch(
       // Counter-attack check! Much stronger if attacker had high line or defender plays direct/fast
       const counterChance = clamp(
         0.085 +
-          (attRt.tactics.defensiveLine === 'alta' ? 0.055 : attRt.tactics.defensiveLine === 'baixa' ? -0.025 : 0) +
-          (defRt.tactics.passingStyle === 'direto' ? 0.045 : 0) +
-          (defRt.tactics.tempo === 'veloz' ? 0.03 : 0),
+          evalTacticalNumber(attRt, 'defensiveLine', (dl) =>
+            dl === 'alta' ? 0.055 : dl === 'baixa' ? -0.025 : 0,
+          ) +
+          evalTacticalNumber(defRt, 'passingStyle', (ps) => (ps === 'direto' ? 0.045 : 0)) +
+          evalTacticalNumber(defRt, 'tempo', (t) => (t === 'veloz' ? 0.03 : 0)),
         0.04,
         0.2,
       );
@@ -2874,13 +2997,9 @@ export function simulateMatch(
       0.21 +
         (attStr.atk - defStr.def) * 0.0055 +
         (creator.player.attributes.vision - 70) * 0.0016 +
-        (attRt.tactics.mentality === 'pressao_total'
-          ? 0.032
-          : attRt.tactics.mentality === 'ofensiva'
-            ? 0.018
-            : attRt.tactics.mentality === 'defensiva'
-              ? -0.032
-              : 0),
+        evalTacticalNumber(attRt, 'mentality', (m) =>
+          m === 'pressao_total' ? 0.032 : m === 'ofensiva' ? 0.018 : m === 'defensiva' ? -0.032 : 0,
+        ),
       0.09,
       0.38,
     );

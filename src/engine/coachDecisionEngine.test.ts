@@ -549,9 +549,16 @@ test('Phase 3D: simulateMatch executes coach decisions, populates consequences, 
   assert.ok(totalExecuted > 0, 'at least one coach decision should be executed in the match');
 });
 
-test('Phase 3D: different competencies.execution produces deterministic differences when tactical adjustments occur', () => {
+test('Phase 3D: different competencies.execution produces observable, non-retroactive, deterministic differences across match mechanics', () => {
   const state = createNewGameState('flamengo');
   const fx = state.fixtures.find((f) => f.round <= 4)!;
+
+  const validMentalities = new Set(['defensiva', 'equilibrada', 'ofensiva', 'pressao_total']);
+  const validPressing = new Set(['contencao', 'padrao', 'gegenpress']);
+  const validLines = new Set(['baixa', 'media', 'alta']);
+  const validWidths = new Set(['estreita', 'equilibrada', 'larga']);
+  const validTempos = new Set(['lento', 'padrao', 'veloz']);
+  const validPassing = new Set(['curto', 'misto', 'direto']);
 
   const lowExecCoach = buildCoachMatchProfile(
     {
@@ -570,19 +577,75 @@ test('Phase 3D: different competencies.execution produces deterministic differen
     { clubId: fx.homeClubId, side: 'home', season: state.season, isUserClub: true },
   );
 
-  const outLow = simulateMatch(fx, state.clubs, state.players, {
-    season: state.season,
-    worldSeed: 7777,
-    homeCoach: lowExecCoach,
-  });
-  const outHigh = simulateMatch(fx, state.clubs, state.players, {
-    season: state.season,
-    worldSeed: 7777,
-    homeCoach: highExecCoach,
-  });
+  let foundObservableDiff = false;
+  let foundTacticalAdjustment = false;
 
-  // Both produce valid 8-evaluation memories
-  assert.equal(outLow.coachMemory?.home.evaluationsCount, 8);
-  assert.equal(outHigh.coachMemory?.home.evaluationsCount, 8);
-  assert.ok(computeTacticalExecutionFactor(45) < computeTacticalExecutionFactor(99));
+  for (const worldSeed of [1001, 2026, 4242, 7777, 9001]) {
+    const outLow = simulateMatch(fx, state.clubs, state.players, {
+      season: state.season,
+      worldSeed,
+      homeCoach: lowExecCoach,
+      includeFullReport: true,
+    });
+    const outHigh = simulateMatch(fx, state.clubs, state.players, {
+      season: state.season,
+      worldSeed,
+      homeCoach: highExecCoach,
+      includeFullReport: true,
+    });
+    const outHighRepeat = simulateMatch(fx, state.clubs, state.players, {
+      season: state.season,
+      worldSeed,
+      homeCoach: highExecCoach,
+      includeFullReport: true,
+    });
+
+    // Strict determinism for same seed and coach execution
+    assert.deepEqual(outHigh.report?.teamStats, outHighRepeat.report?.teamStats);
+    assert.deepEqual(outHigh.report?.spatial, outHighRepeat.report?.spatial);
+    assert.deepEqual(outHigh.events, outHighRepeat.events);
+
+    // Valid categorical values preserved on final snapshot
+    const finalTactics = outLow.coachMemory!.home.lastSnapshot!.ownTeam.tactics;
+    assert.ok(validMentalities.has(finalTactics.mentality));
+    assert.ok(validPressing.has(finalTactics.pressing));
+    assert.ok(validLines.has(finalTactics.defensiveLine));
+    assert.ok(validWidths.has(finalTactics.width));
+    assert.ok(validTempos.has(finalTactics.tempo));
+    assert.ok(validPassing.has(finalTactics.passingStyle));
+
+    // Find first executed tactical adjustment by home coach
+    const firstTac = outLow.coachMemory!.home.records.find(
+      (r) => r.decision.type === 'tactical_adjustment' && r.executed,
+    );
+    if (firstTac) {
+      foundTacticalAdjustment = true;
+      // Events BEFORE the first tactical adjustment minute must be identical (no retroactive change)
+      const lowBefore = outLow.events.filter((e) => e.minute < firstTac.minute);
+      const highBefore = outHigh.events.filter((e) => e.minute < firstTac.minute);
+      assert.deepEqual(lowBefore, highBefore);
+
+      // Compare observable team/spatial stats over the full match
+      const statsDiffer =
+        JSON.stringify(outLow.report?.teamStats) !== JSON.stringify(outHigh.report?.teamStats) ||
+        JSON.stringify(outLow.report?.spatial.corridorUsage) !==
+          JSON.stringify(outHigh.report?.spatial.corridorUsage) ||
+        JSON.stringify(outLow.report?.spatial.zoneTime) !==
+          JSON.stringify(outHigh.report?.spatial.zoneTime) ||
+        JSON.stringify(outLow.playerMatchStats) !== JSON.stringify(outHigh.playerMatchStats);
+
+      if (statsDiffer) {
+        foundObservableDiff = true;
+      }
+    }
+  }
+
+  assert.ok(foundTacticalAdjustment, 'expected at least one executed tactical adjustment across seeds');
+  assert.ok(
+    foundObservableDiff,
+    'expected execution=45 vs execution=99 to produce observable differences in match mechanics',
+  );
+  // Original coach competency must remain untouched
+  assert.equal(lowExecCoach.competencies.execution, 45);
+  assert.equal(highExecCoach.competencies.execution, 99);
 });
