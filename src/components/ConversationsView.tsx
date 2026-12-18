@@ -103,6 +103,10 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
   const [forceTraditionalAgentId, setForceTraditionalAgentId] = useState<string | null>(null);
   const feedRef = useRef<HTMLDivElement | null>(null);
 
+  useEffect(() => {
+    setForceTraditionalAgentId(null);
+  }, [selectedContactId, category]);
+
   const club = state.clubs[state.userClubId];
   const { owner } = state;
   const behaviorSys = state.behaviorSystem;
