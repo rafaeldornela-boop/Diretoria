@@ -300,7 +300,7 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
         <div className="min-w-0">
           <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 flex items-center gap-2 leading-tight">
             <GraduationCap className="w-5 h-5 sm:w-6 sm:h-6 text-emerald-700 shrink-0" />
-            <span className="truncate">Categorias de Base · {club.name}</span>
+            <span className="truncate">Categorias de Base</span>
           </h1>
         </div>
       </div>
@@ -601,9 +601,6 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
                   </div>
                   <div className="text-sm font-semibold text-slate-900 truncate">
                     {currentCatState.staff.headName}
-                    <span className="text-xs font-normal text-slate-500 ml-1.5">
-                      · {YOUTH_STAFF_TIERS[currentCatState.staff.tier].label}
-                    </span>
                   </div>
                 </div>
                 <div className="text-right font-mono text-xs tabular-nums text-amber-700 shrink-0">
@@ -677,7 +674,9 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
                           : 'bg-[#F4F7F5] border-[#E2E8E5] text-slate-700 hover:border-[#CBD5D0]'
                       }`}
                     >
-                      <span className="truncate">{tSpec.label}</span>
+                      <span className="truncate">
+                        {tSpec.label.replace(/^Comissão\s+/i, '')}
+                      </span>
                       <span className={`font-mono text-[10px] sm:text-[11px] tabular-nums ${active ? 'text-emerald-100' : 'text-slate-500'}`}>
                         <span className="hidden sm:inline">(</span>
                         {formatMoney(previewCost)}/s
@@ -694,13 +693,13 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
           <div className="bg-white border border-[#E2E8E5] rounded-xl overflow-hidden">
             {/* Filters */}
             <div className="p-3 sm:px-4 sm:py-3 border-b border-[#E2E8E5] flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2.5 sm:gap-3">
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 -mx-1 px-1 sm:flex-wrap sm:overflow-visible sm:pb-0 sm:mx-0 sm:px-0">
+              <div className="grid grid-cols-3 sm:flex sm:flex-wrap items-center gap-1.5">
                 {(['ALL', 'GOL', 'DEF', 'MEI', 'ATA'] as SectorFilter[]).map((sec) => (
                   <button
                     key={sec}
                     type="button"
                     onClick={() => setSectorFilter(sec)}
-                    className={`min-h-[38px] sm:min-h-0 px-3 sm:px-2.5 py-1.5 sm:py-1 rounded-lg sm:rounded-md text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
+                    className={`min-h-[38px] sm:min-h-0 px-2 sm:px-2.5 py-1.5 sm:py-1 rounded-lg sm:rounded-md text-xs font-semibold cursor-pointer whitespace-nowrap text-center ${
                       sectorFilter === sec
                         ? 'bg-[#0F764A] text-white'
                         : 'bg-[#F4F7F5] text-slate-700 hover:text-slate-900'
@@ -712,13 +711,14 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setOnlyAlerts((v) => !v)}
-                  className={`min-h-[38px] sm:min-h-0 px-3 sm:px-2.5 py-1.5 sm:py-1 rounded-lg sm:rounded-md text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
+                  className={`min-h-[38px] sm:min-h-0 px-2 sm:px-2.5 py-1.5 sm:py-1 rounded-lg sm:rounded-md text-xs font-semibold cursor-pointer whitespace-nowrap text-center ${
                     onlyAlerts
                       ? 'bg-amber-600 text-white'
                       : 'bg-[#F4F7F5] text-slate-700 hover:text-slate-900'
                   }`}
                 >
-                  Destaques & Limite
+                  <span className="sm:hidden">Destaques</span>
+                  <span className="hidden sm:inline">Destaques & Limite</span>
                 </button>
               </div>
 

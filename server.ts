@@ -34,13 +34,14 @@ async function startServer(): Promise<void> {
   const isProd = process.env.NODE_ENV === 'production';
   const distDir = path.resolve(__dirname, 'dist');
 
+  let viteServer: Awaited<ReturnType<typeof import('vite')['createServer']>> | null = null;
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
+    viteServer = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
     });
-    app.use(vite.middlewares);
+    app.use(viteServer.middlewares);
   } else if (fs.existsSync(distDir)) {
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
@@ -48,10 +49,29 @@ async function startServer(): Promise<void> {
     });
   }
 
-  const port = Number(process.env.PORT) || 3000;
-  app.listen(port, '0.0.0.0', () => {
-    console.log(`[Diretoria Server] Listening on http://0.0.0.0:${port} (${isProd ? 'prod' : 'dev'})`);
+  const portArgIdx = process.argv.indexOf('--port');
+  const cliPort = portArgIdx >= 0 ? Number(process.argv[portArgIdx + 1]) : NaN;
+  const hostArgIdx = process.argv.indexOf('--host');
+  const cliHost = hostArgIdx >= 0 ? process.argv[hostArgIdx + 1] : undefined;
+
+  const port = Number.isFinite(cliPort) && cliPort > 0 ? cliPort : Number(process.env.PORT) || 3000;
+  const host = cliHost && !cliHost.startsWith('-') ? cliHost : '0.0.0.0';
+
+  const httpServer = app.listen(port, host, () => {
+    console.log(`[Diretoria Server] Listening on http://${host}:${port} (${isProd ? 'prod' : 'dev'})`);
   });
+
+  const shutdown = () => {
+    httpServer.close(() => {
+      if (viteServer) {
+        viteServer.close().finally(() => process.exit(0));
+      } else {
+        process.exit(0);
+      }
+    });
+  };
+  process.once('SIGTERM', shutdown);
+  process.once('SIGINT', shutdown);
 }
 
 startServer().catch((err) => {
