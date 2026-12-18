@@ -77,8 +77,10 @@ export interface CEOPendingDecisionItem {
   dedupeKey: string;
   kind: CEOPendingDecisionKind;
   priority: CabinetPriority;
+  requesterId?: string;
   requesterName: string;
   requesterRole: string;
+  requesterPortraitRole?: 'coach' | 'staff' | 'player' | 'owner';
   title: string;
   justification: string;
   financialImpact: number;
@@ -92,6 +94,8 @@ export interface CEOPendingDecisionItem {
   loanPlayerId?: string;
   targetTab: WorkspaceTab;
   actionLabel: string;
+  conversationCategory?: ConversationCategory;
+  conversationContactId?: string;
 }
 
 export interface CEOStaffReportItem {
@@ -296,13 +300,36 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
     const isUrgent =
       prop.cost > club.balance * 0.25 ||
       prop.type === 'transfer_recommendation';
+    const roleLower = prop.senderRole.toLowerCase();
+    const isCoachProp =
+      roleLower.includes('treinador') ||
+      roleLower.includes('técnic') ||
+      prop.senderName === prepared.owner.coach.name;
+    const isDirectorProp =
+      roleLower.includes('diretor de futebol') || prop.npcId === 'npc_director';
+    const isYouthProp = roleLower.includes('base');
+    const isCfoProp = roleLower.includes('financeir') || roleLower.includes('cfo');
+
+    const requesterId = isCoachProp
+      ? COACH_CONTACT_ID
+      : isDirectorProp
+        ? 'staff_director'
+        : isYouthProp
+          ? 'staff_youth_director'
+          : isCfoProp
+            ? 'staff_cfo'
+            : prop.npcId || prop.id;
+    const requesterPortraitRole: 'coach' | 'staff' = isCoachProp ? 'coach' : 'staff';
+
     pushDecision({
       id: `prop_${prop.id}`,
       dedupeKey: `proposal:${prop.id}`,
       kind: 'executive_proposal',
       priority: isUrgent ? 'urgente' : 'importante',
+      requesterId,
       requesterName: prop.senderName,
       requesterRole: prop.senderRole,
+      requesterPortraitRole,
       title: prop.title,
       justification: prop.description,
       financialImpact: prop.cost,
@@ -322,13 +349,32 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
   // B2. Strategic projects awaiting CEO approval
   for (const proj of awaitingApprovalProjects) {
     const isViable = proj.cfoViabilityStatus === 'viavel';
+    const roleLower = proj.proposerRole.toLowerCase();
+    const isCoachProj =
+      roleLower.includes('treinador') ||
+      roleLower.includes('técnic') ||
+      proj.proposerName === prepared.owner.coach.name;
+    const isDirectorProj = roleLower.includes('futebol');
+    const isYouthProj = roleLower.includes('base') || proj.area === 'base';
+
+    const requesterId = isCoachProj
+      ? COACH_CONTACT_ID
+      : isDirectorProj
+        ? 'staff_director'
+        : isYouthProj
+          ? 'staff_youth_director'
+          : 'staff_cfo';
+    const requesterPortraitRole: 'coach' | 'staff' = isCoachProj ? 'coach' : 'staff';
+
     pushDecision({
       id: `proj_${proj.id}`,
       dedupeKey: `project:${proj.id}`,
       kind: 'strategic_project',
       priority: proj.cfoViabilityStatus === 'inviavel' ? 'importante' : 'urgente',
+      requesterId,
       requesterName: proj.proposerName,
       requesterRole: proj.proposerRole,
+      requesterPortraitRole,
       title: proj.name,
       justification: proj.description,
       financialImpact: proj.estimatedCost,
@@ -350,8 +396,10 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
       dedupeKey: `cfo_alert:${alert.id}`,
       kind: 'financial_policy_exception',
       priority: 'urgente',
+      requesterId: 'staff_cfo',
       requesterName: getCFOMemberName(prepared),
       requesterRole: 'Diretor Financeiro (CFO)',
+      requesterPortraitRole: 'staff',
       title: alert.title,
       justification: alert.detail,
       financialImpact: 0,
@@ -386,8 +434,10 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
       dedupeKey: `market_player:${offer.playerId}:offer_${offer.id}`,
       kind: 'market_action',
       priority: 'urgente',
+      requesterId: 'staff_director',
       requesterName: directorName,
       requesterRole: 'Diretor de Futebol',
+      requesterPortraitRole: 'staff',
       title:
         offer.status === 'contraproposta'
           ? `Contraproposta de saída: ${offer.playerName} (${formatMoney(offerFee)})`
@@ -448,8 +498,10 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
       dedupeKey: `negotiation_player:${session.playerId}`,
       kind: 'market_action',
       priority: hasCounter || session.stage === 'pessoal' ? 'urgente' : 'importante',
+      requesterId: 'staff_director',
       requesterName: directorName,
       requesterRole: 'Diretor de Futebol',
+      requesterPortraitRole: 'staff',
       title: `Negociação em curso: ${targetPlayer.name} (${formatMoney(estFee)})`,
       justification:
         session.stage === 'pessoal'
@@ -498,8 +550,10 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
       dedupeKey: `loan_option:${loanedPlayer.id}`,
       kind: 'market_action',
       priority: isNear ? 'urgente' : 'importante',
+      requesterId: 'staff_director',
       requesterName: directorName,
       requesterRole: 'Diretor de Futebol',
+      requesterPortraitRole: 'staff',
       title: `Opção de compra: ${loanedPlayer.name} (${formatMoney(fee)})`,
       justification: `Empréstimo com cláusula de compra definitiva ativa (${loan.optionDeadlineRound ? `prazo S${loan.optionDeadlineRound}` : `fim T${loan.endSeason}`}).`,
       financialImpact: fee,
@@ -536,10 +590,12 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
       dedupeKey: `negotiation_player:${pitch.playerId}`,
       kind: 'market_action',
       priority: 'importante',
-      requesterName: pitch.agentName,
-      requesterRole: pitch.agencyName,
+      requesterId: 'staff_director',
+      requesterName: directorName,
+      requesterRole: 'Diretor de Futebol',
+      requesterPortraitRole: 'staff',
       title: pitch.headline,
-      justification: 'Oferecimento de mercado acima da alçada delegada ao Diretor de Futebol.',
+      justification: `Indicação de ${pitch.agentName} (${pitch.agencyName}) acima da alçada delegada ao Diretor de Futebol.`,
       financialImpact: estVal,
       expectedConsequences: 'Pode iniciar negociação formal no setor de contratações.',
       recommendation: `${directorName} aguarda sinalização executiva para abrir tratativa.`,
@@ -561,8 +617,10 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
       dedupeKey: `situation:${topSit.id}`,
       kind: 'dressing_room_escalation',
       priority: 'importante',
+      requesterId: topSit.entityId,
       requesterName: topSit.entityName,
       requesterRole: topSit.entitySubtitle,
+      requesterPortraitRole: 'player',
       title: topSit.headline,
       justification: 'Situação de vestiário com impacto direto no clima do elenco.',
       financialImpact: 0,
@@ -572,6 +630,8 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
       supportsAdjustments: false,
       targetTab: 'conversations',
       actionLabel: 'Abrir Diálogo',
+      conversationCategory: 'players',
+      conversationContactId: topSit.entityId,
     });
   }
 

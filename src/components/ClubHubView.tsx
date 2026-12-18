@@ -1,18 +1,14 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo } from 'react';
 import {
   ArrowRight,
   Calendar as CalendarIcon,
-  CheckCircle2,
   ChevronRight,
   FastForward,
   Home,
-  MessageSquare,
   Plane,
   Play,
-  ShieldCheck,
   SkipForward,
   Trophy,
-  UserCheck,
 } from 'lucide-react';
 import {
   Club,
@@ -23,11 +19,13 @@ import {
   WorkspaceTab,
 } from '../types/game';
 import { ClubCrest } from './ClubCrest';
+import { CharacterPortrait } from './CharacterPortrait';
 import {
   buildCEOCabinetData,
   type CabinetPriority,
   type CEOPendingDecisionItem,
 } from '../engine/ceoCabinetEngine';
+import { getCanonicalSportingDirector } from '../engine/governanceEngine';
 import { formatMoney } from '../utils/format';
 
 interface ClubHubViewProps {
@@ -70,10 +68,27 @@ const PRIORITY_BADGE: Record<CabinetPriority, { label: string; className: string
   informativo: { label: 'Informativo', className: 'bg-slate-100 text-slate-700 border-slate-200' },
 };
 
-const STANCE_BADGE: Record<'alinhado' | 'ressalva' | 'divergente', { label: string; className: string }> = {
-  alinhado: { label: 'Alinhado', className: 'bg-emerald-100 text-emerald-800' },
-  ressalva: { label: 'Ressalva', className: 'bg-amber-100 text-amber-800' },
-  divergente: { label: 'Divergente', className: 'bg-rose-100 text-rose-800' },
+const PRIORITY_TEXT: Record<CabinetPriority, { label: string; className: string }> = {
+  urgente: { label: 'Urgente', className: 'text-rose-700' },
+  importante: { label: 'Importante', className: 'text-amber-700' },
+  informativo: { label: 'Informativo', className: 'text-slate-600' },
+};
+
+const WORKSPACE_TAB_LABELS: Record<WorkspaceTab, string> = {
+  overview: 'Hub do Clube',
+  calendar: 'Calendário',
+  squad: 'Elenco',
+  tactics: 'Táticas',
+  youth: 'Base',
+  stats: 'Ligas',
+  transfers: 'Contratações',
+  scouting: 'Olheiros',
+  finances: 'Finanças',
+  hometown: 'Mesa do CEO',
+  conversations: 'Conversas',
+  news: 'Imprensa',
+  match_report: 'Relatório',
+  match3d: 'Partida',
 };
 
 export const ClubHubView: React.FC<ClubHubViewProps> = ({
@@ -115,9 +130,65 @@ export const ClubHubView: React.FC<ClubHubViewProps> = ({
   const ownerName = state.owner.name;
 
   const cabinet = useMemo(() => buildCEOCabinetData(state), [state]);
-  const [selectedStaffId, setSelectedStaffId] = useState<string>('rep_coach');
-  const activeStaffReport =
-    cabinet.staffReports.find((r) => r.id === selectedStaffId) || cabinet.staffReports[0];
+
+  const sportingDirector = useMemo(() => getCanonicalSportingDirector(state), [state]);
+  const hasActiveDirector = useMemo(
+    () =>
+      state.owner.staff.some(
+        (s) => s.id === 'staff_director' || s.role === 'Diretor de Futebol',
+      ),
+    [state.owner.staff],
+  );
+
+  const groupedStaffDecisions = useMemo(() => {
+    const groups = new Map<
+      string,
+      {
+        key: string;
+        requesterId: string;
+        requesterName: string;
+        requesterRole: string;
+        portraitRole: 'coach' | 'staff' | 'player' | 'owner';
+        priority: CabinetPriority;
+        topItem: CEOPendingDecisionItem;
+        items: CEOPendingDecisionItem[];
+      }
+    >();
+
+    for (const item of cabinet.pendingDecisions) {
+      const key = item.requesterId || item.requesterName;
+      const existing = groups.get(key);
+      if (existing) {
+        existing.items.push(item);
+      } else {
+        groups.set(key, {
+          key,
+          requesterId: item.requesterId || item.id,
+          requesterName: item.requesterName,
+          requesterRole: item.requesterRole,
+          portraitRole: item.requesterPortraitRole || 'staff',
+          priority: item.priority,
+          topItem: item,
+          items: [item],
+        });
+      }
+    }
+
+    return Array.from(groups.values());
+  }, [cabinet.pendingDecisions]);
+
+  const handleOpenDecisionStaffTab = (item: CEOPendingDecisionItem) => {
+    if (
+      item.targetTab === 'conversations' &&
+      item.conversationCategory &&
+      item.conversationContactId &&
+      onOpenConversation
+    ) {
+      onOpenConversation(item.conversationCategory, item.conversationContactId);
+      return;
+    }
+    onNavigate(item.targetTab);
+  };
 
   return (
     <div className="space-y-6">
@@ -327,17 +398,17 @@ export const ClubHubView: React.FC<ClubHubViewProps> = ({
         </div>
       </section>
 
-      {/* AREA B (Decisões Pendentes) & AREA C (Relatórios do Staff) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* AREA B: Decisões Pendentes */}
-        <section className="lg:col-span-7 bg-white border border-[#E2E8E5] rounded-2xl p-5 shadow-[var(--shadow-card)] space-y-4">
+      {/* AREA A: Decisões Pendentes */}
+      <section className="bg-white border border-[#E2E8E5] rounded-2xl p-5 shadow-[var(--shadow-card)] space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="font-display text-base font-bold text-slate-900">
                 A. Decisões Pendentes do CEO
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Apenas exceções, aprovações estratégicas e propostas que exigem sua autoridade executiva.
+                {groupedStaffDecisions.length > 0
+                  ? 'Clique no profissional que precisa de sua decisão para abrir a aba correspondente.'
+                  : 'Nenhuma decisão pendente na mesa executiva.'}
               </p>
             </div>
             <span className="text-xs font-mono font-semibold text-slate-600 tabular-nums">
@@ -346,335 +417,111 @@ export const ClubHubView: React.FC<ClubHubViewProps> = ({
             </span>
           </div>
 
-          {cabinet.pendingDecisions.length === 0 ? (
-            <div className="rounded-xl bg-[#F8FAF9] border border-[#EDF2EF] p-5 flex items-start gap-3">
-              <CheckCircle2 className="w-5 h-5 text-[#0F764A] shrink-0 mt-0.5" />
-              <div className="space-y-1">
-                <div className="text-sm font-semibold text-slate-900">
-                  Nenhuma decisão bloqueante para o CEO
+          {groupedStaffDecisions.length === 0 ? (
+            <div className="rounded-xl bg-[#F8FAF9] border border-[#E2E8E5] p-5 flex items-center gap-4">
+              <CharacterPortrait
+                id="staff_director"
+                name={sportingDirector.name}
+                role="staff"
+                primaryColor={userClub.primaryColor}
+                secondaryColor={userClub.secondaryColor}
+                size={64}
+              />
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <span className="text-sm font-bold text-slate-900 truncate">
+                    {sportingDirector.name}
+                  </span>
+                  <span className="text-xs text-slate-500">
+                    {hasActiveDirector ? 'Diretor de Futebol' : 'Diretoria de Futebol'}
+                  </span>
                 </div>
-                <p className="text-xs text-slate-600 leading-relaxed">
-                  O staff está operando dentro da autonomia delegada e das políticas vigentes.
+                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                  “{ownerName}, não há nada pendente para sua decisão no momento. Assim que algum
+                  setor precisar do seu aval, aviso por aqui.”
                 </p>
               </div>
             </div>
           ) : (
-            <div className="space-y-3">
-              {cabinet.pendingDecisions.map((item) => {
-                const badge = PRIORITY_BADGE[item.priority];
+            <div
+              className={`grid grid-cols-1 ${
+                groupedStaffDecisions.length >= 3
+                  ? 'sm:grid-cols-2 lg:grid-cols-3'
+                  : groupedStaffDecisions.length === 2
+                    ? 'sm:grid-cols-2'
+                    : ''
+              } gap-3`}
+            >
+              {groupedStaffDecisions.map((group) => {
+                const prio = PRIORITY_TEXT[group.priority];
+                const tabLabel = WORKSPACE_TAB_LABELS[group.topItem.targetTab] || 'Setor';
+                const extraCount = group.items.length - 1;
                 return (
-                  <div
-                    key={item.id}
-                    className="rounded-xl border border-[#E2E8E5] bg-[#F8FAF9] p-4 space-y-2.5"
+                  <button
+                    key={group.key}
+                    type="button"
+                    onClick={() => handleOpenDecisionStaffTab(group.topItem)}
+                    className="group w-full text-left rounded-xl border border-[#E2E8E5] hover:border-[#0F764A] bg-[#F8FAF9] hover:bg-[#E9F7F0]/55 p-4 flex flex-col justify-between gap-3 transition-colors duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0F764A]"
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span
-                          className={`px-2 py-0.5 rounded-full border text-[11px] font-semibold ${badge.className}`}
-                        >
-                          {badge.label}
-                        </span>
-                        <span className="text-xs font-semibold text-slate-700">
-                          {item.requesterName} · {item.requesterRole}
-                        </span>
-                      </div>
-                      {item.financialImpact !== 0 && (
-                        <span
-                          className={`font-mono text-xs font-bold tabular-nums ${
-                            item.financialImpact > 0 ? 'text-rose-700' : 'text-emerald-700'
-                          }`}
-                        >
-                          {item.financialImpact > 0
-                            ? `Custo: ${formatMoney(item.financialImpact)}`
-                            : `Receita: +${formatMoney(Math.abs(item.financialImpact))}`}
-                        </span>
-                      )}
-                    </div>
-
-                    <div>
-                      <h3 className="text-sm font-bold text-slate-900">{item.title}</h3>
-                      <p className="text-xs text-slate-600 mt-0.5">{item.justification}</p>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] bg-white border border-[#EDF2EF] rounded-lg p-2.5">
-                      <div>
-                        <span className="font-semibold text-slate-700">Consequência: </span>
-                        <span className="text-slate-600">{item.expectedConsequences}</span>
-                      </div>
-                      <div>
-                        <span className="font-semibold text-slate-700">Parecer: </span>
-                        <span className="text-slate-600">{item.recommendation}</span>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                      {item.financialImpact > 0 &&
-                        userClub.balance < item.financialImpact &&
-                        (item.kind === 'executive_proposal' || item.kind === 'strategic_project') && (
-                          <span className="w-full text-[11px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1">
-                            Saldo insuficiente no caixa ({formatMoney(userClub.balance)}) para cobrir este custo ({formatMoney(item.financialImpact)}).
+                    <div className="flex items-start gap-3.5 min-w-0">
+                      <CharacterPortrait
+                        id={group.requesterId}
+                        name={group.requesterName}
+                        role={group.portraitRole}
+                        primaryColor={userClub.primaryColor}
+                        secondaryColor={userClub.secondaryColor}
+                        size={56}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="text-sm font-bold text-slate-900 truncate">
+                          {group.requesterName}
+                        </div>
+                        <div className="text-xs text-slate-500 truncate">
+                          {group.requesterRole}
+                        </div>
+                        <div className="mt-1 flex items-center gap-1.5 text-[11px] font-mono tabular-nums text-slate-600">
+                          <span className={`font-sans font-semibold ${prio.className}`}>
+                            {prio.label}
                           </span>
-                        )}
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            {group.items.length}{' '}
+                            {group.items.length === 1 ? 'decisão' : 'decisões'}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
 
-                      {item.kind === 'executive_proposal' && item.proposalId && onResolveProposal && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => onResolveProposal(item.proposalId!, true)}
-                            className="px-3 py-1.5 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] text-white text-xs font-semibold cursor-pointer"
-                          >
-                            Aprovar
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onResolveProposal(item.proposalId!, false)}
-                            className="px-3 py-1.5 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 text-xs font-semibold cursor-pointer"
-                          >
-                            Rejeitar
-                          </button>
-                        </>
-                      )}
-
-                      {item.kind === 'strategic_project' && item.projectId && (
-                        <>
-                          {onApproveProject && item.supportsDirectResolve && (
-                            <button
-                              type="button"
-                              disabled={userClub.balance < item.financialImpact}
-                              onClick={() => onApproveProject(item.projectId!)}
-                              className="px-3 py-1.5 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] disabled:bg-[#E2E8E5] disabled:text-slate-500 text-white text-xs font-semibold cursor-pointer"
-                            >
-                              Aprovar & Executar
-                            </button>
-                          )}
-                          {onCancelProject && (
-                            <button
-                              type="button"
-                              onClick={() => onCancelProject(item.projectId!)}
-                              className="px-3 py-1.5 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 text-xs font-semibold cursor-pointer"
-                            >
-                              Rejeitar
-                            </button>
-                          )}
-                        </>
-                      )}
-
-                      {item.kind === 'market_action' &&
-                        item.incomingOfferId &&
-                        onRespondIncomingOffer && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => onRespondIncomingOffer(item.incomingOfferId!, 'accept')}
-                              className="px-3 py-1.5 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] text-white text-xs font-semibold cursor-pointer"
-                            >
-                              Aceitar Oferta
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onRespondIncomingOffer(item.incomingOfferId!, 'reject')}
-                              className="px-3 py-1.5 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 text-xs font-semibold cursor-pointer"
-                            >
-                              Recusar Oferta
-                            </button>
-                          </>
-                        )}
-
-                      {item.kind === 'market_action' &&
-                        item.loanPlayerId &&
-                        onExerciseLoanOption &&
-                        onDeclineLoanOption && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => onExerciseLoanOption(item.loanPlayerId!)}
-                              className="px-3 py-1.5 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] text-white text-xs font-semibold cursor-pointer"
-                            >
-                              Exercer Compra
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onDeclineLoanOption(item.loanPlayerId!)}
-                              className="px-3 py-1.5 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 text-xs font-semibold cursor-pointer"
-                            >
-                              Declinar Opção
-                            </button>
-                          </>
-                        )}
-
-                      {item.supportsAdjustments && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onRequestAdjustment
-                              ? onRequestAdjustment(item)
-                              : onNavigate(item.targetTab)
-                          }
-                          className="px-3 py-1.5 rounded-lg border border-[#CBD5D0] bg-white hover:bg-[#EDF2EF] text-slate-700 text-xs font-semibold cursor-pointer"
-                        >
-                          Solicitar Ajustes
-                        </button>
-                      )}
-
-                      {!item.supportsDirectResolve && (
-                        <button
-                          type="button"
-                          onClick={() => onNavigate(item.targetTab)}
-                          className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          {item.actionLabel} <ChevronRight className="w-3.5 h-3.5" />
-                        </button>
+                    <div className="space-y-1 min-w-0">
+                      <p className="text-xs text-slate-700 leading-relaxed line-clamp-2">
+                        “{group.topItem.title}”
+                      </p>
+                      {extraCount > 0 && (
+                        <div className="text-[11px] text-slate-500">
+                          +{extraCount}{' '}
+                          {extraCount === 1
+                            ? 'outro assunto aguardando decisão'
+                            : 'outros assuntos aguardando decisão'}
+                        </div>
                       )}
                     </div>
-                  </div>
+
+                    <div className="pt-2.5 border-t border-[#E2E8E5]/80 flex items-center justify-between gap-2 text-xs font-semibold text-[#0F764A]">
+                      <span className="truncate">Ir para {tabLabel}</span>
+                      <ChevronRight className="w-4 h-4 shrink-0 transition-transform duration-150 group-hover:translate-x-0.5" />
+                    </div>
+                  </button>
                 );
               })}
             </div>
           )}
+      </section>
 
-          {/* Staff Delegated Autonomy Reminder */}
-          <div className="pt-3 border-t border-[#EDF2EF]">
-            <div className="text-[11px] font-semibold text-slate-700 flex items-center gap-1.5 mb-1.5">
-              <ShieldCheck className="w-3.5 h-3.5 text-[#0F764A]" />
-              Autonomia Delegada em Operação
-            </div>
-            <ul className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px] text-slate-500">
-              {cabinet.delegatedAutonomySummary.map((line, i) => (
-                <li key={i} className="truncate" title={line}>
-                  • {line}
-                </li>
-              ))}
-            </ul>
-          </div>
-        </section>
-
-        {/* AREA C: Relatórios do Staff (Compact interactive executive switcher) */}
-        <section className="lg:col-span-5 bg-white border border-[#E2E8E5] rounded-2xl p-5 shadow-[var(--shadow-card)] space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="font-display text-base font-bold text-slate-900">
-                B. Relatórios do Staff
-              </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Diagnósticos por área ou gerencie dispensas e novas contratações.
-              </p>
-            </div>
-            {onOpenStaffManagement && (
-              <button
-                type="button"
-                onClick={onOpenStaffManagement}
-                className="px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-[#E9F7F0] hover:bg-emerald-100 text-[#0F764A] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
-              >
-                <UserCheck className="w-3.5 h-3.5" />
-                Gerir Staff
-              </button>
-            )}
-          </div>
-
-          <div className="flex flex-wrap gap-1.5">
-            {cabinet.staffReports.map((rep) => {
-              const active = rep.id === activeStaffReport?.id;
-              return (
-                <button
-                  key={rep.id}
-                  type="button"
-                  onClick={() => setSelectedStaffId(rep.id)}
-                  className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-[#0F764A] text-white'
-                      : 'bg-[#F4F7F5] text-slate-700 hover:bg-[#EDF2EF]'
-                  }`}
-                >
-                  {rep.specialty === 'esportivo'
-                    ? 'Treinador'
-                    : rep.specialty === 'mercado'
-                      ? 'Dir. Futebol'
-                      : rep.specialty === 'financeiro'
-                        ? 'CFO'
-                        : rep.specialty === 'base'
-                          ? 'Dir. Base'
-                          : 'Conselheiro'}
-                </button>
-              );
-            })}
-          </div>
-
-          {activeStaffReport && (
-            <div className="rounded-xl border border-[#E2E8E5] bg-[#F8FAF9] p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <div className="text-sm font-bold text-slate-900">{activeStaffReport.name}</div>
-                  <div className="text-[11px] text-slate-500">{activeStaffReport.roleLabel}</div>
-                </div>
-                <span
-                  className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
-                    STANCE_BADGE[activeStaffReport.stance].className
-                  }`}
-                >
-                  {STANCE_BADGE[activeStaffReport.stance].label}
-                </span>
-              </div>
-
-              <div className="text-xs font-semibold text-slate-800">
-                {activeStaffReport.headline}
-              </div>
-              <p className="text-xs text-slate-600 leading-relaxed">
-                {activeStaffReport.reportSummary}
-              </p>
-
-              <div className="rounded-lg bg-white border border-[#EDF2EF] p-2.5 text-xs space-y-1">
-                <div className="font-semibold text-slate-800">Recomendação:</div>
-                <div className="text-slate-600">{activeStaffReport.recommendation}</div>
-                <div className="text-[11px] text-slate-400 pt-0.5">
-                  {activeStaffReport.autonomyNote}
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                {activeStaffReport.conversationCategory &&
-                  activeStaffReport.conversationContactId &&
-                  onOpenConversation && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onOpenConversation(
-                          activeStaffReport.conversationCategory!,
-                          activeStaffReport.conversationContactId!,
-                        )
-                      }
-                      className="px-3 py-1.5 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <MessageSquare className="w-3.5 h-3.5" />
-                      Conversar
-                    </button>
-                  )}
-                {activeStaffReport.targetTab && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (activeStaffReport.targetTab === 'hometown' && onOpenStaffManagement) {
-                        onOpenStaffManagement();
-                      } else {
-                        onNavigate(activeStaffReport.targetTab!);
-                      }
-                    }}
-                    className="px-3 py-1.5 rounded-lg border border-[#CBD5D0] bg-white hover:bg-[#EDF2EF] text-slate-700 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    {activeStaffReport.targetTab === 'hometown' ? 'Ir ao Mercado de Staff' : 'Abrir Setor'}{' '}
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
-        </section>
-      </div>
-
-      {/* AREA D: Agenda Executiva e Acontecimentos */}
+      {/* AREA B: Agenda Executiva e Acontecimentos */}
       <section className="bg-white border border-[#E2E8E5] rounded-2xl p-5 shadow-[var(--shadow-card)] space-y-4">
         <div className="flex items-center justify-between gap-2">
           <h2 className="font-display text-base font-bold text-slate-900">
-            C. Agenda Executiva & Acontecimentos
+            B. Agenda Executiva & Acontecimentos
           </h2>
           <button
             type="button"
