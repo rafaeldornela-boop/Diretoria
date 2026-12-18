@@ -62,12 +62,6 @@ interface ClubHubViewProps {
   onSimulateToSeasonEnd: () => void;
 }
 
-const PRIORITY_BADGE: Record<CabinetPriority, { label: string; className: string }> = {
-  urgente: { label: 'Urgente', className: 'bg-rose-100 text-rose-800 border-rose-200' },
-  importante: { label: 'Importante', className: 'bg-amber-100 text-amber-800 border-amber-200' },
-  informativo: { label: 'Informativo', className: 'bg-slate-100 text-slate-700 border-slate-200' },
-};
-
 const PRIORITY_TEXT: Record<CabinetPriority, { label: string; className: string }> = {
   urgente: { label: 'Urgente', className: 'text-rose-700' },
   importante: { label: 'Importante', className: 'text-amber-700' },
@@ -517,51 +511,122 @@ export const ClubHubView: React.FC<ClubHubViewProps> = ({
       </section>
 
       {/* AREA B: Agenda Executiva e Acontecimentos */}
-      <section className="bg-white border border-[#E2E8E5] rounded-2xl p-5 shadow-[var(--shadow-card)] space-y-4">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="font-display text-base font-bold text-slate-900">
-            B. Agenda Executiva & Acontecimentos
-          </h2>
-          <button
-            type="button"
-            onClick={() => onNavigate('news')}
-            className="text-xs font-semibold text-[#0F764A] hover:underline inline-flex items-center gap-1 cursor-pointer"
-          >
-            Imprensa <ArrowRight className="w-3.5 h-3.5" />
-          </button>
+      <section className="bg-white border border-[#E2E8E5] rounded-2xl shadow-[var(--shadow-card)] overflow-hidden">
+        {/* Section Editorial Header */}
+        <div className="px-5 sm:px-6 py-4 border-b border-[#EDF2EF] flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="font-display text-base sm:text-lg font-bold text-slate-900 tracking-tight">
+              B. Agenda Executiva & Acontecimentos
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Compromissos das próximas semanas e os destaques da imprensa esportiva.
+            </p>
+          </div>
+          <div className="flex items-center gap-3 text-xs font-semibold shrink-0">
+            <button
+              type="button"
+              onClick={() => onNavigate('calendar')}
+              className="text-slate-600 hover:text-[#0F764A] transition-colors cursor-pointer whitespace-nowrap"
+            >
+              Calendário
+            </button>
+            <span className="text-slate-300" aria-hidden="true">
+              /
+            </span>
+            <button
+              type="button"
+              onClick={() => onNavigate('news')}
+              className="text-[#0F764A] hover:underline inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            >
+              Imprensa
+              {unreadNewsCount > 0 && (
+                <span className="font-mono tabular-nums text-[11px] text-[#0B5E3A]">
+                  ({unreadNewsCount})
+                </span>
+              )}
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-          <div className="lg:col-span-6">
+        {/* Dual-Column Architectural Split: Timeline + Sports Broadsheet */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 lg:divide-x divide-[#EDF2EF]">
+          {/* Left Column: Executive Timeline */}
+          <div className="lg:col-span-6 p-5 sm:p-6 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-600">Agenda da Diretoria</span>
+              <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                {cabinet.agendaItems.length}{' '}
+                {cabinet.agendaItems.length === 1 ? 'evento' : 'eventos'}
+              </span>
+            </div>
+
             {cabinet.agendaItems.length === 0 ? (
-              <p className="text-xs text-slate-500 py-3">
-                Nenhum evento crítico pendente nesta semana.
-              </p>
+              <div className="py-8 text-center rounded-xl bg-[#F8FAF9] border border-[#EDF2EF] px-4">
+                <p className="text-xs text-slate-500">
+                  Nenhum evento crítico pendente nesta semana.
+                </p>
+              </div>
             ) : (
-              <div className="divide-y divide-[#EDF2EF]">
-                {cabinet.agendaItems.map((ev) => {
-                  const badge = PRIORITY_BADGE[ev.priority];
+              <div className="space-y-1">
+                {cabinet.agendaItems.map((ev, idx) => {
+                  const isLast = idx === cabinet.agendaItems.length - 1;
+                  const tagColor =
+                    ev.priority === 'urgente'
+                      ? 'text-rose-700'
+                      : ev.priority === 'importante'
+                        ? 'text-[#0F764A]'
+                        : 'text-slate-500';
+                  const markerColor =
+                    ev.priority === 'urgente'
+                      ? 'bg-rose-600'
+                      : ev.priority === 'importante'
+                        ? 'bg-[#0F764A]'
+                        : 'bg-slate-300';
                   return (
                     <button
                       key={ev.id}
                       type="button"
                       onClick={() => onNavigate(ev.targetTab)}
-                      className="w-full py-2.5 first:pt-0 last:pb-0 text-left flex items-start justify-between gap-3 hover:bg-[#F8FAF9] -mx-2 px-2 rounded-lg transition-colors cursor-pointer"
+                      className="group w-full text-left flex items-stretch gap-3.5 rounded-xl px-2.5 py-2.5 -mx-2.5 hover:bg-[#F8FAF9] transition-colors duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0F764A]"
                     >
-                      <div className="min-w-0 space-y-0.5">
-                        <div className="flex items-center gap-1.5">
-                          <span
-                            className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold shrink-0 ${badge.className}`}
-                          >
-                            {ev.tag}
-                          </span>
-                          <span className="text-xs font-bold text-slate-900 truncate">
-                            {ev.title}
-                          </span>
+                      {/* Date / Tag Rail */}
+                      <div className="w-[74px] sm:w-[84px] shrink-0 text-right pt-0.5">
+                        <div className={`font-mono text-[11px] font-bold tabular-nums leading-tight ${tagColor}`}>
+                          {ev.tag}
                         </div>
-                        <div className="text-[11px] text-slate-500 truncate">{ev.detail}</div>
+                        {ev.priority === 'urgente' && (
+                          <div className="text-[10px] font-semibold text-rose-600 mt-0.5">
+                            Prioritário
+                          </div>
+                        )}
                       </div>
-                      <ChevronRight className="w-4 h-4 text-slate-400 shrink-0 mt-1" />
+
+                      {/* Vertical Timeline Spine */}
+                      <div className="relative flex flex-col items-center shrink-0 pt-1.5">
+                        <span
+                          aria-hidden="true"
+                          className={`w-2 h-2 rotate-45 shrink-0 ${markerColor}`}
+                        />
+                        {!isLast && (
+                          <span
+                            aria-hidden="true"
+                            className="w-px flex-1 bg-[#E2E8E5] mt-1.5 -mb-4"
+                          />
+                        )}
+                      </div>
+
+                      {/* Event Content */}
+                      <div className="min-w-0 flex-1 pb-0.5">
+                        <div className="text-xs sm:text-[13px] font-bold text-slate-900 group-hover:text-[#0F764A] transition-colors leading-snug line-clamp-2 break-words">
+                          {ev.title}
+                        </div>
+                        <div className="text-[11px] sm:text-xs text-slate-500 mt-0.5 leading-relaxed line-clamp-2 break-words">
+                          {ev.detail}
+                        </div>
+                      </div>
+
+                      <ChevronRight className="w-4 h-4 text-slate-300 group-hover:text-[#0F764A] group-hover:translate-x-0.5 transition-all duration-150 shrink-0 self-center" />
                     </button>
                   );
                 })}
@@ -569,28 +634,74 @@ export const ClubHubView: React.FC<ClubHubViewProps> = ({
             )}
           </div>
 
-          <div className="lg:col-span-6 space-y-2.5">
-            {cabinet.leadNews && (
+          {/* Right Column: Sports Broadsheet & Backstage */}
+          <div className="lg:col-span-6 p-5 sm:p-6 bg-[#FAFCFB] border-t lg:border-t-0 border-[#EDF2EF] space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-600">Caderno de Imprensa</span>
+              <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                T{state.season} · Sem. {Math.min(state.currentRound, state.totalRounds)}
+              </span>
+            </div>
+
+            {cabinet.leadNews ? (
               <button
                 type="button"
                 onClick={() => {
                   onMarkNewsRead(cabinet.leadNews!.id);
                   onNavigate('news');
                 }}
-                className="w-full text-left p-3 rounded-xl bg-[#F8FAF9] hover:bg-[#EDF2EF] border border-[#E2E8E5] transition-colors cursor-pointer"
+                className="group relative w-full text-left rounded-xl bg-[#0D1E17] hover:bg-[#11271E] text-white p-5 transition-colors duration-150 overflow-hidden cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0F764A]"
               >
-                <div className="text-[11px] font-semibold text-[#0F764A]">
-                  Manchete · {cabinet.leadNews.outlet}
-                </div>
-                <div className="text-xs font-bold text-slate-900 mt-0.5 line-clamp-2">
-                  {cabinet.leadNews.headline}
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 bg-gradient-to-br from-[#0F764A]/35 via-transparent to-transparent"
+                />
+                <div className="relative space-y-2">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
+                    <span className="font-semibold text-[#6EE7B7]">Manchete</span>
+                    <span className="text-white/30" aria-hidden="true">
+                      ·
+                    </span>
+                    <span className="text-emerald-100/85 font-medium">
+                      {cabinet.leadNews.outlet}
+                    </span>
+                    {cabinet.leadNews.dayLabel && (
+                      <>
+                        <span className="text-white/30" aria-hidden="true">
+                          ·
+                        </span>
+                        <span className="font-mono tabular-nums text-emerald-100/60">
+                          {cabinet.leadNews.dayLabel}
+                        </span>
+                      </>
+                    )}
+                  </div>
+
+                  <h3 className="font-display text-base sm:text-lg font-bold text-white leading-snug tracking-tight text-balance">
+                    {cabinet.leadNews.headline}
+                  </h3>
+
+                  {cabinet.leadNews.summary && (
+                    <p className="text-xs text-slate-300 leading-relaxed line-clamp-2">
+                      {cabinet.leadNews.summary}
+                    </p>
+                  )}
+
+                  <div className="pt-2.5 mt-1 border-t border-white/10 flex items-center justify-between text-xs font-semibold text-[#6EE7B7]">
+                    <span>Ler cobertura completa</span>
+                    <ArrowRight className="w-3.5 h-3.5 transition-transform duration-150 group-hover:translate-x-0.5" />
+                  </div>
                 </div>
               </button>
+            ) : (
+              <div className="rounded-xl bg-white border border-[#E2E8E5] p-4 text-xs text-slate-500">
+                Nenhuma manchete publicada nesta rodada ainda.
+              </div>
             )}
 
             {cabinet.secondaryNews.length > 0 && (
-              <div className="space-y-1.5">
-                {cabinet.secondaryNews.map((art) => (
+              <div className="divide-y divide-[#E2E8E5]">
+                {cabinet.secondaryNews.map((art, idx) => (
                   <button
                     key={art.id}
                     type="button"
@@ -598,17 +709,26 @@ export const ClubHubView: React.FC<ClubHubViewProps> = ({
                       onMarkNewsRead(art.id);
                       onNavigate('news');
                     }}
-                    className="w-full text-left px-3 py-2 rounded-lg bg-white hover:bg-[#F8FAF9] border border-[#EDF2EF] transition-colors cursor-pointer flex items-center justify-between gap-2 overflow-hidden"
+                    className="group w-full text-left py-3 first:pt-1 last:pb-1 flex items-start justify-between gap-3 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0F764A]"
                   >
-                    <div className="min-w-0 flex-1 overflow-hidden leading-snug line-clamp-2">
-                      <span className="text-[10px] font-semibold text-slate-500">
-                        {art.outlet} ·{' '}
-                      </span>
-                      <span className="text-xs font-medium text-slate-800 break-words">
+                    <span className="font-mono text-xs font-bold text-slate-400 tabular-nums pt-0.5 shrink-0">
+                      0{idx + 2}
+                    </span>
+                    <div className="min-w-0 flex-1 overflow-hidden">
+                      <div className="flex flex-wrap items-center gap-x-1.5 text-[11px] text-slate-500">
+                        <span className="font-semibold text-slate-600">{art.outlet}</span>
+                        {art.dayLabel && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono tabular-nums">{art.dayLabel}</span>
+                          </>
+                        )}
+                      </div>
+                      <div className="text-xs sm:text-[13px] font-semibold text-slate-900 group-hover:text-[#0F764A] transition-colors leading-snug mt-0.5 line-clamp-2 break-words">
                         {art.headline}
-                      </span>
+                      </div>
                     </div>
-                    <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <ChevronRight className="w-4 h-4 text-slate-300 group-hover:text-[#0F764A] group-hover:translate-x-0.5 transition-all duration-150 shrink-0 mt-1" />
                   </button>
                 ))}
               </div>
@@ -618,14 +738,17 @@ export const ClubHubView: React.FC<ClubHubViewProps> = ({
               <button
                 type="button"
                 onClick={() => onNavigate('news')}
-                className="w-full text-left px-3 py-2 rounded-xl bg-amber-50/60 hover:bg-amber-50 border border-amber-200/80 transition-colors cursor-pointer"
+                className="group w-full text-left rounded-xl bg-[#FDF8EE] hover:bg-[#FAF1DF] border border-[#EED9B3] px-4 py-3 transition-colors duration-150 cursor-pointer flex items-start justify-between gap-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-700"
               >
-                <div className="text-[10px] font-bold uppercase tracking-wide text-amber-800">
-                  Bastidores · {cabinet.backstageAlert.label}
+                <div className="min-w-0 flex-1">
+                  <div className="text-[11px] font-semibold text-amber-900">
+                    Bastidores · {cabinet.backstageAlert.label}
+                  </div>
+                  <p className="text-xs text-slate-700 mt-0.5 leading-relaxed line-clamp-2 break-words">
+                    {cabinet.backstageAlert.summary}
+                  </p>
                 </div>
-                <div className="text-xs text-slate-700 mt-0.5 line-clamp-2">
-                  {cabinet.backstageAlert.summary}
-                </div>
+                <ChevronRight className="w-4 h-4 text-amber-700/70 group-hover:translate-x-0.5 transition-transform duration-150 shrink-0 mt-1" />
               </button>
             )}
           </div>
