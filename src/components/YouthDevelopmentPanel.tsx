@@ -414,7 +414,7 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
               ))}
             </div>
 
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 -mx-1 px-1 sm:flex-wrap sm:overflow-visible sm:pb-0 sm:mx-0 sm:px-0" role="group" aria-label="Filtrar por estado de desenvolvimento">
+            <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5" role="group" aria-label="Filtrar por estado de desenvolvimento">
               {(
                 [
                   { id: 'all', label: 'Todos' },
@@ -427,7 +427,7 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                   key={f.id}
                   type="button"
                   onClick={() => setStatusFilter(f.id)}
-                  className={`min-h-[34px] sm:min-h-0 px-2.5 sm:px-2 py-1 rounded-lg sm:rounded-md text-[11px] font-medium cursor-pointer whitespace-nowrap shrink-0 ${
+                  className={`min-h-[38px] sm:min-h-0 px-2.5 sm:px-2 py-1.5 sm:py-1 rounded-lg sm:rounded-md text-xs sm:text-[11px] font-medium cursor-pointer whitespace-nowrap text-center ${
                     statusFilter === f.id
                       ? 'bg-sky-600 text-white'
                       : 'bg-[#F4F7F5] text-slate-600 hover:text-slate-800'
