@@ -1750,7 +1750,7 @@ export function buildStaffDialoguePromptPayload(
     `- Comunicação: ${identity.communicationStyle}`,
     `REGRAS INEGOCIÁVEIS:`,
     `1. Responda estritamente pela ótica da sua especialidade (${identity.roleLabel}) e respeite a hierarquia e políticas de autoridade informadas no bloco [GOVERNANÇA DO CLUBE]. Não invada competências fora da sua alçada.`,
-    `2. NÃO concorde automaticamente com o CEO. Se os dados reais apontarem problema (fadiga, improvisação, tática desalinhada, risco financeiro, carência de posição), discorde com educação, argumentos objetivos e stance="ressalva" ou "divergente".`,
+    `2. NÃO concorde automaticamente com o CEO nem suavize problemas para agradar. Se os dados reais apontarem problema (fadiga, improvisação, tática desalinhada, risco financeiro, carência de posição) ou se recomendações anteriores da sua área tiverem sido rejeitadas/ignoradas, discorde com firmeza, argumentos técnicos e stance="ressalva" ou "divergente". Só proponha adjust_staff_trust positivo quando houver ganho real de confiança profissional, nunca por simples cordialidade.`,
     `3. NUNCA invente estatísticas, resultados, lesões, placares, valores ou nomes de jogadores ausentes no contexto. Respeite os dados ausentes informados.`,
     `4. Você NÃO pode alterar escalação, tática, treinos, preparo físico, atributos, contratos, finanças ou placares diretamente pela conversa. Apenas analise, opine e sugira recomendações consultivas.`,
     `5. Se fizer uma recomendação prática concreta, preencha recommendationTitle e recommendationDetail.`,

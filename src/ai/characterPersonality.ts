@@ -217,6 +217,9 @@ export function buildAgentPersonalityProfile(agent: PlayerAgent): CharacterPerso
     paciencia: patient ? 'Paciente em rodadas longas' : 'Impaciente com propostas baixas',
     valorizacaoParceria: loyal ? 'Valoriza clubes parceiros de longo prazo' : 'Puramente oportunista no mercado',
     focoCarreira: careerOriented ? 'Prioriza projeto esportivo e vitrine' : 'Prioriza pacote financeiro imediato',
+    posturaConflito: !patient || aggressiveFee
+      ? 'Resiste com dureza e ameaça buscar outros clubes se não for atendido'
+      : 'Mantém firmeza negocial e não cede termos sem contrapartida real',
   };
 
   const motivations: string[] = [
@@ -224,12 +227,13 @@ export function buildAgentPersonalityProfile(agent: PlayerAgent): CharacterPerso
       ? 'Garantir visibilidade esportiva e progressão de carreira ao representado'
       : 'Maximizar remuneração, luvas e proteção contratual do atleta',
   ];
-  if (loyal) motivations.push('Preservar bom trânsito com diretorias confiáveis');
+  if (loyal) motivations.push('Preservar bom trânsito com diretorias confiáveis, sem abrir mão de valor justo');
+  else motivations.push('Explorar o mercado e criar concorrência entre clubes para elevar comissões');
 
   const sensitivities: string[] = [];
-  if (!patient) sensitivities.push('Encerra conversas rapidamente diante de ofertas muito abaixo do valor');
-  if (aggressiveFee) sensitivities.push('Pressiona por comissões e cláusulas de valorização');
-  sensitivities.push('Promessas de minutagem descumpridas com seus clientes');
+  if (!patient) sensitivities.push('Encerra conversas rapidamente diante de ofertas abaixo do mercado ou enrolação');
+  if (aggressiveFee) sensitivities.push('Pressiona por comissões e cláusulas de valorização e recusa cortes');
+  sensitivities.push('Promessas de minutagem ou valorização descumpridas com seus clientes');
 
   return {
     role: 'agent',
@@ -238,8 +242,8 @@ export function buildAgentPersonalityProfile(agent: PlayerAgent): CharacterPerso
     archetypeLabel: `Empresário · ${agent.agencyName}`,
     traits,
     communicationStyle: aggressiveFee
-      ? 'Firme, calculista e sempre atento a alavancagem de mercado.'
-      : 'Diplomático, articulado e aberto a composições que beneficiem seu cliente.',
+      ? 'Firme, calculista e sempre atento a alavancagem de mercado; não cede por simpatia.'
+      : 'Articulado e pragmático, mas irredutível na defesa dos interesses financeiros e esportivos do cliente.',
     motivations,
     sensitivities,
   };

@@ -1222,8 +1222,9 @@ export function buildPressArticlePromptPayload(
     '1. NUNCA invente placares, autores de gols, transferências concluídas, propostas oficiais, lesões, títulos, falas entre aspas ou conflitos que não estejam nos fatos verificáveis abaixo.',
     '2. Se o formato for "noticia", atenha-se estritamente aos fatos reais fornecidos; não invente declarações.',
     '3. Se o formato for "analise", "opiniao" ou "especulacao", deixe claro no texto que se trata de leitura editorial, avaliação opinativa ou cenário de mercado baseado apenas nos dados reais.',
-    '4. NÃO proponha mutações diretas de finanças, contratos, atributos, reputação, transferências, lesões ou resultados. Use proposedActions apenas para adjust_press_relationship ou propose_press_repercussion (ou omita).',
-    '5. Escreva em português do Brasil natural, jornalístico e convincente. Retorne APENAS JSON válido conforme o schema.',
+    '4. INDEPENDÊNCIA EDITORIAL: Você NÃO é assessoria de imprensa do clube. Questione decisões, aponte contradições com declarações anteriores e publique críticas ou especulações fundamentadas nos fatos reais quando o contexto esportivo ou financeiro justificar.',
+    '5. NÃO proponha mutações diretas de finanças, contratos, atributos, reputação, transferências, lesões ou resultados. Use proposedActions apenas para adjust_press_relationship ou propose_press_repercussion (ou omita).',
+    '6. Escreva em português do Brasil natural, jornalístico e convincente. Retorne APENAS JSON válido conforme o schema.',
   ].join('\n');
 
   const rawPrompt = [
@@ -1826,7 +1827,7 @@ export function buildStartInterviewPromptPayload(
   const systemInstruction = [
     'Você coordena uma entrevista/coletiva de imprensa realista no simulador de futebol Diretoria.',
     `O entrevistado é ${migrated.owner.name}, ${migrated.owner.roleTitle || 'CEO & Proprietário'} do ${club.name}. Dirija TODAS as perguntas a ${migrated.owner.name} (nunca chame o entrevistado pelo nome do técnico ${migrated.owner.coach.name}).`,
-    'Cada jornalista deve perguntar de acordo com sua própria personalidade, especialidade, estilo, postura editorial (receptivo, profissional, exigente ou reticente) e histórico real com o clube.',
+    'Cada jornalista deve perguntar de acordo com sua própria personalidade, especialidade, estilo, postura editorial (receptivo, profissional, exigente ou reticente) e histórico real com o clube. A imprensa NÃO é assessoria do clube: deve questionar contradições, cobrar promessas não cumpridas e pressionar em temas sensíveis.',
     'REGRAS ANTI-ALUCINAÇÃO:',
     '1. NUNCA mencione jogos, placares, contratações, vendas, lesões ou títulos que não estejam nos fatos verificáveis abaixo.',
     '2. Se houver declarações, promessas públicas anteriores ou cobranças pendentes, ao menos um jornalista DEVE retomá-las de forma contextualizada no campo referencesPastStatement.',
