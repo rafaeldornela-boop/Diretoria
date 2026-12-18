@@ -35,8 +35,11 @@ import { CharacterPortrait } from './CharacterPortrait';
 import {
   Activity,
   AlertTriangle,
+  ArrowLeft,
   Award,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Dumbbell,
   ExternalLink,
@@ -116,10 +119,14 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [search, setSearch] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(initialSelectedPlayerId);
+  const [mobileView, setMobileView] = useState<'list' | 'detail'>(
+    initialSelectedPlayerId ? 'detail' : 'list',
+  );
 
   useEffect(() => {
     if (initialSelectedPlayerId) {
       setSelectedId(initialSelectedPlayerId);
+      setMobileView('detail');
     }
   }, [initialSelectedPlayerId]);
 
@@ -294,77 +301,96 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
     );
   };
 
+  const navPool = filteredYouth.length > 0 ? filteredYouth : allYouth;
+  const selectedIndex = selectedPlayer
+    ? navPool.findIndex((p) => p.id === selectedPlayer.id)
+    : -1;
+
+  const handleStepPlayer = (delta: number) => {
+    if (navPool.length <= 1 || selectedIndex < 0) return;
+    const nextIdx = (selectedIndex + delta + navPool.length) % navPool.length;
+    setSelectedId(navPool[nextIdx].id);
+  };
+
   return (
-    <div className="space-y-5">
-      {/* 4 KPI Summary Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 font-mono tabular-nums">
-        <div className="bg-white border border-[#E2E8E5] rounded-xl p-4">
-          <div className="text-[11px] font-sans text-slate-500">Programas Especiais Ativos</div>
-          <div className="text-lg sm:text-xl font-bold text-slate-900 mt-0.5">
+    <div className="space-y-4 sm:space-y-5">
+      {/* 4 KPI Summary Strip (hidden on mobile when inspecting an individual athlete) */}
+      <div
+        className={`${
+          mobileView === 'detail' ? 'hidden lg:grid' : 'grid'
+        } grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3 font-mono tabular-nums`}
+      >
+        <div className="bg-white border border-[#E2E8E5] rounded-xl p-3 sm:p-4">
+          <div className="text-[11px] font-sans text-slate-500 truncate">Programas Ativos</div>
+          <div className="text-base sm:text-xl font-bold text-slate-900 mt-0.5">
             {usedSlots}
             <span className="text-xs text-slate-500 font-normal"> / {maxSlots} vagas</span>
           </div>
-          <div className="text-[11px] font-sans text-slate-500 mt-0.5">
-            Base Nível {club.facilities.youth}/5 · Saldo {formatMoney(club.balance)}
+          <div className="text-[11px] font-sans text-slate-500 mt-0.5 truncate">
+            Base Nível {club.facilities.youth}/5 · {formatMoney(club.balance)}
           </div>
         </div>
 
-        <div className="bg-white border border-[#E2E8E5] rounded-xl p-4">
-          <div className="text-[11px] font-sans text-slate-500">Saúde & Carga Física</div>
-          <div className="text-lg sm:text-xl font-bold text-slate-900 mt-0.5">
+        <div className="bg-white border border-[#E2E8E5] rounded-xl p-3 sm:p-4">
+          <div className="text-[11px] font-sans text-slate-500 truncate">Saúde & Carga</div>
+          <div className="text-base sm:text-xl font-bold text-slate-900 mt-0.5">
             <span className={kpis.overloaded > 0 ? 'text-amber-700' : 'text-slate-900'}>
               {kpis.overloaded}
             </span>
-            <span className="text-xs font-sans text-slate-500 font-normal"> sobrecarga · </span>
+            <span className="text-[11px] sm:text-xs font-sans text-slate-500 font-normal"> carga · </span>
             <span className={kpis.injured > 0 ? 'text-rose-700' : 'text-slate-900'}>
               {kpis.injured}
             </span>
-            <span className="text-xs font-sans text-slate-500 font-normal"> lesão</span>
+            <span className="text-[11px] sm:text-xs font-sans text-slate-500 font-normal"> lesão</span>
           </div>
-          <div className="text-[11px] font-sans text-slate-500 mt-0.5">
-            {allYouth.length} jovens sob monitoramento semanal
+          <div className="text-[11px] font-sans text-slate-500 mt-0.5 truncate">
+            {allYouth.length} jovens monitorados
           </div>
         </div>
 
-        <div className="bg-white border border-[#E2E8E5] rounded-xl p-4">
-          <div className="text-[11px] font-sans text-slate-500">Estagnação & Aderência</div>
-          <div className="text-lg sm:text-xl font-bold text-slate-900 mt-0.5">
+        <div className="bg-white border border-[#E2E8E5] rounded-xl p-3 sm:p-4">
+          <div className="text-[11px] font-sans text-slate-500 truncate">Estagnação</div>
+          <div className="text-base sm:text-xl font-bold text-slate-900 mt-0.5">
             <span className={kpis.stagnated > 0 ? 'text-amber-700' : 'text-slate-900'}>
               {kpis.stagnated}
             </span>
-            <span className="text-xs font-sans text-slate-500 font-normal"> estagnados · </span>
+            <span className="text-[11px] sm:text-xs font-sans text-slate-500 font-normal"> estag. · </span>
             <span className={kpis.lowCompat > 0 ? 'text-rose-700' : 'text-slate-900'}>
               {kpis.lowCompat}
             </span>
-            <span className="text-xs font-sans text-slate-500 font-normal"> alerta</span>
+            <span className="text-[11px] sm:text-xs font-sans text-slate-500 font-normal"> alerta</span>
           </div>
-          <div className="text-[11px] font-sans text-slate-500 mt-0.5">
-            Planos desalinhados ou sem minutos
+          <div className="text-[11px] font-sans text-slate-500 mt-0.5 truncate">
+            Desalinhados ou sem minutos
           </div>
         </div>
 
-        <div className="bg-white border border-[#E2E8E5] rounded-xl p-4">
-          <div className="text-[11px] font-sans text-slate-500">Em Ascensão na Base</div>
-          <div className="text-lg sm:text-xl font-bold text-emerald-700 mt-0.5">
+        <div className="bg-white border border-[#E2E8E5] rounded-xl p-3 sm:p-4">
+          <div className="text-[11px] font-sans text-slate-500 truncate">Em Ascensão</div>
+          <div className="text-base sm:text-xl font-bold text-emerald-700 mt-0.5">
             {kpis.rising}
             <span className="text-xs font-sans text-slate-500 font-normal"> destaques</span>
           </div>
-          <div className="text-[11px] font-sans text-slate-500 mt-0.5">
-            Investido na base: {formatMoney(kpis.totalInvestedClub)}
+          <div className="text-[11px] font-sans text-slate-500 mt-0.5 truncate">
+            Investido: {formatMoney(kpis.totalInvestedClub)}
           </div>
         </div>
       </div>
 
       {/* Main Master-Detail Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 items-start">
         {/* Left: Youth Selector List */}
-        <div className="lg:col-span-5 bg-white border border-[#E2E8E5] rounded-xl overflow-hidden flex flex-col">
-          <div className="p-3.5 border-b border-[#E2E8E5] space-y-2.5 bg-[#F8FAF9]">
-            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filtrar por categoria">
+        <div
+          className={`${
+            mobileView === 'detail' ? 'hidden lg:flex' : 'flex'
+          } lg:col-span-5 bg-white border border-[#E2E8E5] rounded-xl overflow-hidden flex-col`}
+        >
+          <div className="p-3 sm:p-3.5 border-b border-[#E2E8E5] space-y-2.5 bg-[#F8FAF9]">
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 -mx-1 px-1 sm:flex-wrap sm:overflow-visible sm:pb-0 sm:mx-0 sm:px-0" role="group" aria-label="Filtrar por categoria">
               <button
                 type="button"
                 onClick={() => setCategoryFilter('all')}
-                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
+                className={`min-h-[36px] sm:min-h-0 px-3 sm:px-2.5 py-1.5 sm:py-1 rounded-lg sm:rounded-md text-xs sm:text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
                   categoryFilter === 'all'
                     ? 'bg-[#0F764A] text-white'
                     : 'bg-[#F4F7F5] text-slate-700 hover:text-slate-900'
@@ -377,7 +403,7 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                   key={cid}
                   type="button"
                   onClick={() => setCategoryFilter(cid)}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
+                  className={`min-h-[36px] sm:min-h-0 px-3 sm:px-2.5 py-1.5 sm:py-1 rounded-lg sm:rounded-md text-xs sm:text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
                     categoryFilter === cid
                       ? 'bg-[#0F764A] text-white'
                       : 'bg-[#F4F7F5] text-slate-700 hover:text-slate-900'
@@ -388,7 +414,7 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
               ))}
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filtrar por estado de desenvolvimento">
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 -mx-1 px-1 sm:flex-wrap sm:overflow-visible sm:pb-0 sm:mx-0 sm:px-0" role="group" aria-label="Filtrar por estado de desenvolvimento">
               {(
                 [
                   { id: 'all', label: 'Todos' },
@@ -401,10 +427,10 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                   key={f.id}
                   type="button"
                   onClick={() => setStatusFilter(f.id)}
-                  className={`px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                  className={`min-h-[34px] sm:min-h-0 px-2.5 sm:px-2 py-1 rounded-lg sm:rounded-md text-[11px] font-medium cursor-pointer whitespace-nowrap shrink-0 ${
                     statusFilter === f.id
                       ? 'bg-sky-600 text-white'
-                      : 'bg-[#F4F7F5] text-slate-500 hover:text-slate-800'
+                      : 'bg-[#F4F7F5] text-slate-600 hover:text-slate-800'
                   }`}
                 >
                   {f.label}
@@ -420,12 +446,12 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Buscar jovem, posição ou plano..."
                 aria-label="Buscar jovem no painel de desenvolvimento"
-                className="w-full bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-500"
+                className="w-full min-h-[42px] sm:min-h-0 bg-white sm:bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg pl-8 pr-3 py-2 sm:py-1.5 text-sm sm:text-xs text-slate-900 placeholder:text-slate-500"
               />
             </div>
           </div>
 
-          <div className="divide-y divide-[#EDF2EF] max-h-[680px] overflow-y-auto">
+          <div className="divide-y divide-[#EDF2EF] lg:max-h-[680px] lg:overflow-y-auto">
             {filteredYouth.length === 0 ? (
               <div className="p-6 text-center text-xs text-slate-500">
                 Nenhum atleta corresponde aos filtros atuais.
@@ -438,11 +464,14 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                   <button
                     key={p.id}
                     type="button"
-                    onClick={() => setSelectedId(p.id)}
-                    className={`w-full text-left px-3.5 py-3 flex items-start gap-2.5 transition-colors cursor-pointer ${
+                    onClick={() => {
+                      setSelectedId(p.id);
+                      setMobileView('detail');
+                    }}
+                    className={`w-full text-left px-3.5 py-3 flex items-center gap-2.5 transition-colors cursor-pointer ${
                       isSelected
-                        ? 'bg-[#E9F7F0] border border-[#B8E6CF]'
-                        : 'hover:bg-white/[0.025]'
+                        ? 'bg-[#E9F7F0] lg:border lg:border-[#B8E6CF]'
+                        : 'hover:bg-[#F8FAF9]'
                     }`}
                   >
                     <CharacterPortrait
@@ -451,12 +480,12 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                       role="player"
                       primaryColor={club.primaryColor}
                       secondaryColor={club.secondaryColor}
-                      size={36}
+                      size={40}
                       age={p.age}
                     />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold text-xs text-slate-900 truncate">{p.name}</span>
+                        <span className="font-semibold text-sm sm:text-xs text-slate-900 truncate">{p.name}</span>
                         <span
                           className={`text-[11px] font-semibold shrink-0 ${CONDITION_TONE_CLASS[diag.conditionTone]}`}
                         >
@@ -464,7 +493,7 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                         </span>
                       </div>
                       <div className="text-[11px] text-slate-500 mt-0.5 truncate">
-                        <span className="font-mono text-slate-700">{p.position}</span> · {p.age}a ·{' '}
+                        <span className="font-mono text-slate-700 font-semibold">{p.position}</span> · {p.age}a ·{' '}
                         {p.youthCategory ? YOUTH_CATEGORY_SPECS[p.youthCategory].label : 'Base'} ·{' '}
                         {p.playingProfile}
                       </div>
@@ -481,6 +510,7 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                         </span>
                       </div>
                     </div>
+                    <ChevronRight className="w-4 h-4 text-slate-400 shrink-0 lg:hidden" />
                   </button>
                 );
               })
@@ -490,18 +520,58 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
 
         {/* Right: Selected Youth Individual Development Dossier */}
         {selectedPlayer && selectedDiag && selectedObs && (
-          <div className="lg:col-span-7 space-y-4">
+          <div
+            className={`${
+              mobileView === 'list' ? 'hidden lg:block' : 'block'
+            } lg:col-span-7 space-y-4`}
+          >
+            {/* Mobile Back + Athlete Stepper Bar */}
+            <div className="lg:hidden flex items-center justify-between gap-2 bg-white border border-[#E2E8E5] rounded-xl px-2.5 py-2">
+              <button
+                type="button"
+                onClick={() => setMobileView('list')}
+                className="min-h-[40px] px-2.5 rounded-lg text-xs font-semibold text-slate-800 hover:bg-[#F4F7F5] inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4 text-emerald-700" />
+                Lista de jovens
+              </button>
+
+              {navPool.length > 1 && selectedIndex >= 0 && (
+                <div className="flex items-center gap-1">
+                  <span className="text-[11px] font-mono tabular-nums text-slate-500 px-1.5">
+                    {selectedIndex + 1}/{navPool.length}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleStepPlayer(-1)}
+                    aria-label="Jovem anterior"
+                    className="min-w-[40px] min-h-[40px] rounded-lg bg-[#F4F7F5] border border-[#E2E8E5] text-slate-700 flex items-center justify-center cursor-pointer"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleStepPlayer(1)}
+                    aria-label="Próximo jovem"
+                    className="min-w-[40px] min-h-[40px] rounded-lg bg-[#F4F7F5] border border-[#E2E8E5] text-slate-700 flex items-center justify-center cursor-pointer"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+            </div>
+
             {/* Athlete Executive Header */}
-            <div className="bg-white border border-[#E2E8E5] rounded-xl p-4 sm:p-5 space-y-4">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="flex items-center gap-3.5 min-w-0">
+            <div className="bg-white border border-[#E2E8E5] rounded-xl p-3.5 sm:p-5 space-y-3.5 sm:space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
                   <CharacterPortrait
                     id={selectedPlayer.id}
                     name={selectedPlayer.name}
                     role="player"
                     primaryColor={club.primaryColor}
                     secondaryColor={club.secondaryColor}
-                    size={52}
+                    size={48}
                     age={selectedPlayer.age}
                   />
                   <div className="min-w-0">
@@ -520,14 +590,14 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                     <h2 className="font-display text-lg sm:text-xl font-bold text-slate-900 truncate">
                       {selectedPlayer.name}
                     </h2>
-                    <div className="text-xs text-slate-700 mt-0.5">
+                    <div className="text-xs text-slate-700 mt-0.5 truncate">
                       {selectedPlayer.playingProfile} · {selectedPlayer.personality.archetype}
                     </div>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-3 shrink-0">
-                  <div className="text-right">
+                <div className="flex items-center justify-between sm:justify-end gap-3 pt-2.5 border-t border-[#EDF2EF] sm:border-0 sm:pt-0 shrink-0">
+                  <div className="text-left sm:text-right">
                     <div className="text-[10px] uppercase tracking-wider text-slate-500">
                       Projeção Estimada
                     </div>
@@ -541,7 +611,7 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                   <button
                     type="button"
                     onClick={() => onInspectPlayer(selectedPlayer)}
-                    className="px-3 py-2 rounded-lg bg-[#EDF2EF] hover:bg-[#E2E8E5] border border-[#E2E8E5] text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5 cursor-pointer"
+                    className="min-h-[40px] sm:min-h-0 px-3.5 sm:px-3 py-2 rounded-lg bg-[#EDF2EF] hover:bg-[#E2E8E5] border border-[#E2E8E5] text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5 cursor-pointer shrink-0"
                   >
                     <ExternalLink className="w-3.5 h-3.5" />
                     Dossiê
@@ -550,7 +620,7 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
               </div>
 
               {/* 3-Metric Condition / Evolution / Minutes Strip */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3 text-xs">
                 <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg p-3 space-y-1.5">
                   <div className="flex items-center justify-between text-[11px] text-slate-500">
                     <span className="inline-flex items-center gap-1">
@@ -613,7 +683,7 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                   </div>
                 </div>
 
-                <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg p-3 space-y-1">
+                <div className="col-span-2 sm:col-span-1 bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg p-3 space-y-1">
                   <div className="flex items-center justify-between text-[11px] text-slate-500">
                     <span className="inline-flex items-center gap-1">
                       <Activity className="w-3.5 h-3.5" />
@@ -628,7 +698,7 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
             </div>
 
             {/* Individual Training Plan Editor */}
-            <div className="bg-white border border-[#E2E8E5] rounded-xl p-4 sm:p-5 space-y-4">
+            <div className="bg-white border border-[#E2E8E5] rounded-xl p-3.5 sm:p-5 space-y-3.5 sm:space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
                 <div className="min-w-0">
                   <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
@@ -643,7 +713,7 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                   type="button"
                   disabled={!isPlanDirty}
                   onClick={handleApplyPlan}
-                  className="px-3.5 py-2 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] disabled:bg-[#EDF2EF] disabled:text-slate-500 text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 self-start"
+                  className="w-full sm:w-auto min-h-[44px] sm:min-h-0 px-3.5 py-2 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] disabled:bg-[#EDF2EF] disabled:text-slate-500 text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 sm:self-start"
                 >
                   {isPlanDirty ? 'Aplicar Plano Individual' : 'Plano Ativo'}
                 </button>
@@ -701,7 +771,7 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                       id="youth-target-profile"
                       value={draftTargetProfile ?? availableProfiles[0] ?? ''}
                       onChange={(e) => setDraftTargetProfile(e.target.value as PlayingProfile)}
-                      className="w-full bg-white border border-[#E2E8E5] rounded-md px-2.5 py-1.5 text-xs text-slate-900 cursor-pointer"
+                      className="w-full min-h-[42px] sm:min-h-0 bg-white border border-[#E2E8E5] rounded-lg sm:rounded-md px-2.5 py-2 sm:py-1.5 text-sm sm:text-xs text-slate-900 cursor-pointer"
                     >
                       {availableProfiles.map((prof) => (
                         <option key={prof} value={prof}>
@@ -723,7 +793,7 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                         id="youth-target-position"
                         value={draftTargetPosition}
                         onChange={(e) => setDraftTargetPosition(e.target.value as Position | '')}
-                        className="w-full bg-white border border-[#E2E8E5] rounded-md px-2.5 py-1.5 text-xs text-slate-900 cursor-pointer"
+                        className="w-full min-h-[42px] sm:min-h-0 bg-white border border-[#E2E8E5] rounded-lg sm:rounded-md px-2.5 py-2 sm:py-1.5 text-sm sm:text-xs text-slate-900 cursor-pointer"
                       >
                         <option value="">Manter {selectedPlayer.position}</option>
                         {OUTFIELD_ADAPTATION_POSITIONS.filter(
@@ -947,7 +1017,7 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                           disabled={disabled}
                           onClick={() => onStartSpecialProgram(selectedPlayer.id, progType)}
                           aria-label={`Contratar ${spec.label} para ${selectedPlayer.name}`}
-                          className="px-3 py-1.5 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] disabled:bg-[#EDF2EF] disabled:text-slate-500 text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+                          className="w-full sm:w-auto min-h-[42px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] disabled:bg-[#EDF2EF] disabled:text-slate-500 text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
                         >
                           {disabledReason || 'Contratar'}
                         </button>
