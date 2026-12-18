@@ -1461,7 +1461,65 @@ const VALID_WIDTHS = new Set(['estreita', 'equilibrada', 'larga']);
 const VALID_TEMPOS = new Set(['lento', 'padrao', 'veloz']);
 const VALID_PASSING = new Set(['curto', 'misto', 'direto']);
 
-function validateCoachDecision(
+/**
+ * Computes a deterministic, bounded tactical implementation multiplier from
+ * `competencies.execution` (1..100).
+ *
+ * Formula:
+ *   factor = 0.60 + 0.40 * clamp((execution - 45) / 54, 0, 1)
+ *
+ * - execution <= 45 -> 0.60 (60% of the tactical delta takes effect)
+ * - execution = 72  -> 0.80 (80% of the tactical delta takes effect)
+ * - execution >= 99 -> 1.00 (100% of the tactical delta takes effect)
+ *
+ * Applied strictly to the delta between baseline pre-adjustment team tactical
+ * metrics and post-adjustment metrics. Never alters player attributes or
+ * randomly rejects valid decisions.
+ */
+export function computeTacticalExecutionFactor(execution: number): number {
+  const safeExec = Number.isFinite(execution) ? execution : 70;
+  return round2(0.6 + 0.4 * clamp((safeExec - 45) / 54, 0, 1));
+}
+
+function isCompatibleBenchPlayer(player: Player, targetPos: Position): boolean {
+  if (player.position === targetPos) return true;
+  if (Array.isArray(player.secondaryPositions) && player.secondaryPositions.includes(targetPos)) {
+    return true;
+  }
+  return false;
+}
+
+function updatePendingCoachConsequences(
+  memory: CoachMatchMemory,
+  observedAt: {
+    minute: number;
+    scoreDiff: number;
+    xgFor: number;
+    xgAgainst: number;
+    possessionPct: number;
+  },
+): CoachMatchMemory {
+  let changed = false;
+  const nextRecords = memory.records.map((rec) => {
+    if (!rec.executed || rec.consequences !== null) return rec;
+    changed = true;
+    return {
+      ...rec,
+      consequences: {
+        observedAtMinute: observedAt.minute,
+        minutesAfterDecision: Math.max(0, observedAt.minute - rec.minute),
+        scoreDiffChange: observedAt.scoreDiff - rec.observation.scoreDiff,
+        xgForDelta: round2(observedAt.xgFor - rec.observation.xgFor),
+        xgAgainstDelta: round2(observedAt.xgAgainst - rec.observation.xgAgainst),
+        possessionPctDelta: observedAt.possessionPct - rec.observation.possessionPct,
+        summary: `Mudanças observadas entre ${rec.minute}' e ${observedAt.minute}' após a decisão.`,
+      },
+    };
+  });
+  return changed ? { ...memory, records: nextRecords } : memory;
+}
+
+export function validateCoachDecision(
   decision: CoachDecision,
   rt: TeamRuntime,
   coachCtx: CoachExecutionContext,
@@ -1509,10 +1567,24 @@ function validateCoachDecision(
       if (
         decision.targetSlotIndex !== undefined &&
         (!Number.isInteger(decision.targetSlotIndex) ||
-          decision.targetSlotIndex < 0 ||
-          decision.targetSlotIndex > 10)
+          decision.targetSlotIndex !== outPlayer.slotIndex)
       ) {
-        return { accepted: false, rejectionReason: 'Índice de slot alvo inválido.' };
+        return {
+          accepted: false,
+          rejectionReason: 'Slot de destino não corresponde ao slot do jogador substituído.',
+        };
+      }
+      if (decision.targetPosition !== undefined && decision.targetPosition !== outPlayer.slotPos) {
+        return {
+          accepted: false,
+          rejectionReason: 'Posição de destino não corresponde à posição do jogador substituído.',
+        };
+      }
+      if (!isCompatibleBenchPlayer(inPlayer, outPlayer.slotPos)) {
+        return {
+          accepted: false,
+          rejectionReason: 'Reserva incompatível com a posição do jogador substituído.',
+        };
       }
       return { accepted: true };
     }
@@ -1555,25 +1627,10 @@ function validateCoachDecision(
       };
     }
     case 'role_or_position_adjustment': {
-      if (!Number.isInteger(decision.slotIndex) || decision.slotIndex < 0 || decision.slotIndex > 10) {
-        return { accepted: false, rejectionReason: 'Índice de slot tático inválido.' };
-      }
-      const target = rt.lineup.find(
-        (p) => p.player.id === decision.playerId && p.onPitch && !p.sentOff,
-      );
-      if (!target || target.slotIndex !== decision.slotIndex) {
-        return {
-          accepted: false,
-          rejectionReason: 'Jogador alvo do ajuste não está ativo no slot informado.',
-        };
-      }
-      if (!decision.newPosition && !decision.newRole) {
-        return {
-          accepted: false,
-          rejectionReason: 'Nenhuma nova posição ou função informada.',
-        };
-      }
-      return { accepted: true };
+      return {
+        accepted: false,
+        rejectionReason: 'Ajuste de função ou posição individual ainda não suportado nesta fase.',
+      };
     }
   }
 }
@@ -1602,38 +1659,35 @@ function applyCoachDecision(
   }
 
   if (decision.type === 'tactical_adjustment') {
+    const prevAttack = rt.attackPower;
+    const prevMid = rt.midfieldControl;
+    const prevDef = rt.defenseSolidity;
+    const prevPress = rt.pressingIntensity;
+    const prevComp = rt.compactness;
+    const prevWidth = rt.widthSpread;
+
     rt.tactics = {
       ...rt.tactics,
       ...decision.changes,
     };
     const metrics = computeTacticalMetrics(rt.tactics, players);
-    rt.attackPower = metrics.attackPower;
-    rt.midfieldControl = metrics.midfieldControl;
-    rt.defenseSolidity = metrics.defenseSolidity;
-    rt.pressingIntensity = metrics.pressingIntensity;
-    rt.compactness = metrics.compactness;
-    rt.widthSpread = metrics.widthSpread;
+    const execFactor = computeTacticalExecutionFactor(coachCtx.profile.competencies.execution);
+
+    rt.attackPower = round1(prevAttack + (metrics.attackPower - prevAttack) * execFactor);
+    rt.midfieldControl = round1(prevMid + (metrics.midfieldControl - prevMid) * execFactor);
+    rt.defenseSolidity = round1(prevDef + (metrics.defenseSolidity - prevDef) * execFactor);
+    rt.pressingIntensity = round1(prevPress + (metrics.pressingIntensity - prevPress) * execFactor);
+    rt.compactness = round1(prevComp + (metrics.compactness - prevComp) * execFactor);
+    rt.widthSpread = round1(prevWidth + (metrics.widthSpread - prevWidth) * execFactor);
     return { accepted: true, executed: true };
   }
 
   if (decision.type === 'role_or_position_adjustment') {
-    const target = rt.lineup.find(
-      (p) => p.player.id === decision.playerId && p.onPitch && !p.sentOff,
-    )!;
-    if (decision.newPosition) {
-      target.slotPos = decision.newPosition;
-      target.fitFactor = getPositionFitFactor(target.player, decision.newPosition);
-    }
-    if (decision.newRole) {
-      target.role = decision.newRole;
-      rt.tactics.slotRoles[target.slotIndex] = decision.newRole;
-    }
-    const slots = FORMATION_SLOTS[rt.tactics.formation];
-    const slot = slots[target.slotIndex] || slots[slots.length - 1];
-    const coord = computeRoleAdjustedCoord(slot, target.role, rt.tactics, rt.side);
-    target.baseX = coord.x;
-    target.baseY = coord.y;
-    return { accepted: true, executed: true };
+    return {
+      accepted: false,
+      rejectionReason: 'Ajuste de função ou posição individual ainda não suportado nesta fase.',
+      executed: false,
+    };
   }
 
   if (decision.type === 'formation_change') {
@@ -1647,11 +1701,11 @@ function applyCoachDecision(
   // Substitution (uses coachCtx.rng, never main simulation rng)
   const outPlayer = rt.lineup.find((p) => p.player.id === decision.outPlayerId)!;
   const inPlayer = rt.bench.find((b) => b.id === decision.inPlayerId)!;
-  const slotIndex = decision.targetSlotIndex ?? outPlayer.slotIndex;
+  const slotIndex = outPlayer.slotIndex;
   const slots = FORMATION_SLOTS[rt.tactics.formation];
   const slot = slots[slotIndex] || slots[slots.length - 1];
-  const targetPos = decision.targetPosition ?? outPlayer.slotPos;
-  const targetRole = decision.targetRole ?? outPlayer.role;
+  const targetPos = outPlayer.slotPos;
+  const targetRole = outPlayer.role;
 
   rt.bench = rt.bench.filter((b) => b.id !== inPlayer.id);
   outPlayer.onPitch = false;
@@ -2238,13 +2292,8 @@ export function simulateMatch(
       prevMinute = minute;
     }
 
-    // Tactical substitutions window (58' - 86')
-    if (minute >= 58 && minute <= 86 && seq % 7 === 0) {
-      if (rng() < 0.42) maybeMakeSubstitution(homeRt, minute, events, rng);
-      if (rng() < 0.42) maybeMakeSubstitution(awayRt, minute, events, rng);
-    }
-
     // Occasional minor match injury (rare ~4% per match total, higher for injury-prone fatigued players)
+    // Forced injury substitutions remain independent of coach voluntary decisions.
     if (minute >= 25 && minute <= 82 && seq % 19 === 11) {
       const checkRt = rng() < 0.5 ? homeRt : awayRt;
       const candidates = getActiveOutfield(checkRt);
@@ -2272,7 +2321,7 @@ export function simulateMatch(
     }
 
     // 8-checkpoint coach evaluation schedule (15', 25', 35', 45', 55', 65', 75', 85')
-    // Phase 3C: Perception & Judgment ONLY — proposals are recorded as not_validated and NEVER executed.
+    // Phase 3D: Compute BOTH snapshots & decisions before executing either via applyCoachDecision().
     while (
       nextEvaluationIdx < COACH_EVALUATION_MINUTES.length &&
       minute >= COACH_EVALUATION_MINUTES[nextEvaluationIdx]
@@ -2305,12 +2354,29 @@ export function simulateMatch(
         previousSnapshot: awayCoachCtx.memory.lastSnapshot,
       });
 
+      // Observe consequences of prior executed decisions before recording the new ones
+      homeCoachCtx.memory = updatePendingCoachConsequences(homeCoachCtx.memory, {
+        minute: homeSnap.minute,
+        scoreDiff: homeSnap.scoreDiff,
+        xgFor: homeSnap.ownTeam.momentaryStats.xg,
+        xgAgainst: homeSnap.opponentTeam.momentaryStats.xg,
+        possessionPct: homeSnap.ownTeam.momentaryStats.possessionPct,
+      });
+      awayCoachCtx.memory = updatePendingCoachConsequences(awayCoachCtx.memory, {
+        minute: awaySnap.minute,
+        scoreDiff: awaySnap.scoreDiff,
+        xgFor: awaySnap.ownTeam.momentaryStats.xg,
+        xgAgainst: awaySnap.opponentTeam.momentaryStats.xg,
+        possessionPct: awaySnap.ownTeam.momentaryStats.possessionPct,
+      });
+
       homeCoachCtx.memory = recordCoachEvaluation(homeCoachCtx.memory, homeSnap);
       awayCoachCtx.memory = recordCoachEvaluation(awayCoachCtx.memory, awaySnap);
 
       const homeEntropy = sampleCoachDecisionEntropy(homeCoachCtx.rng);
       const awayEntropy = sampleCoachDecisionEntropy(awayCoachCtx.rng);
 
+      // Evaluate both coaches against the same match state BEFORE executing either decision
       const homeEval = evaluateCoachDecision({
         snapshot: homeSnap,
         profile: homeCoachCtx.profile,
@@ -2323,6 +2389,23 @@ export function simulateMatch(
         previousRecords: awayCoachCtx.memory.records,
         entropy: awayEntropy,
       });
+
+      const homeExec = applyCoachDecision(
+        homeEval.decision,
+        homeRt,
+        homeCoachCtx,
+        players,
+        minute,
+        events,
+      );
+      const awayExec = applyCoachDecision(
+        awayEval.decision,
+        awayRt,
+        awayCoachCtx,
+        players,
+        minute,
+        events,
+      );
 
       homeCoachCtx.memory = appendCoachDecisionRecord(homeCoachCtx.memory, {
         recordId: createCoachRecordId(fixture.id, 'home', minute, evalIndex),
@@ -2340,9 +2423,10 @@ export function simulateMatch(
         decision: homeEval.decision,
         rationale: homeEval.rationale,
         confidence: homeEval.confidence,
-        validationStatus: 'not_validated',
-        accepted: false,
-        executed: false,
+        validationStatus: homeExec.accepted ? 'accepted' : 'rejected',
+        accepted: homeExec.accepted,
+        rejectionReason: homeExec.rejectionReason,
+        executed: homeExec.executed,
         consequences: null,
       });
 
@@ -2362,9 +2446,10 @@ export function simulateMatch(
         decision: awayEval.decision,
         rationale: awayEval.rationale,
         confidence: awayEval.confidence,
-        validationStatus: 'not_validated',
-        accepted: false,
-        executed: false,
+        validationStatus: awayExec.accepted ? 'accepted' : 'rejected',
+        accepted: awayExec.accepted,
+        rejectionReason: awayExec.rejectionReason,
+        executed: awayExec.executed,
         consequences: null,
       });
 
@@ -2994,6 +3079,23 @@ export function simulateMatch(
     awayRt.stats.passesAttempted > 0
       ? Math.round((awayRt.stats.passesCompleted / awayRt.stats.passesAttempted) * 100)
       : 0;
+
+  // Observe consequences for any executed decision still pending (e.g., minute 85') using final 90' stats.
+  // Does NOT increment evaluationsCount or create a new checkpoint.
+  homeCoachCtx.memory = updatePendingCoachConsequences(homeCoachCtx.memory, {
+    minute: 90,
+    scoreDiff: homeGoals - awayGoals,
+    xgFor: round2(homeRt.stats.xg),
+    xgAgainst: round2(awayRt.stats.xg),
+    possessionPct: homeRt.stats.possessionPct,
+  });
+  awayCoachCtx.memory = updatePendingCoachConsequences(awayCoachCtx.memory, {
+    minute: 90,
+    scoreDiff: awayGoals - homeGoals,
+    xgFor: round2(awayRt.stats.xg),
+    xgAgainst: round2(homeRt.stats.xg),
+    possessionPct: awayRt.stats.possessionPct,
+  });
 
   // Resolve knockout penalty shootout if tied
   let winnerClubId: string | undefined;

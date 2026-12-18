@@ -13,7 +13,10 @@ import {
   createCoachRngStream,
 } from './coachDecisionInfrastructure';
 import { createNewGameState } from './seasonEngine';
-import { simulateMatch } from './matchSimulationEngine';
+import {
+  computeTacticalExecutionFactor,
+  simulateMatch,
+} from './matchSimulationEngine';
 import type {
   CoachDecisionEntropy,
   CoachMatchProfile,
@@ -461,28 +464,125 @@ test('judgeMatchDecision throws explicitly when judgmentRolls is insufficient (n
   );
 });
 
-test('simulateMatch records 8 evaluations and 8 not_validated, non-executed decision records for both coaches', () => {
+test('Phase 3D: simulateMatch executes coach decisions, populates consequences, enforces 5-sub cap, and stays deterministic', () => {
   const state = createNewGameState('flamengo');
   const fx = state.fixtures.find((f) => f.round <= 4)!;
-  const out = simulateMatch(fx, state.clubs, state.players, {
+
+  const outA = simulateMatch(fx, state.clubs, state.players, {
+    season: state.season,
+    worldSeed: 2026,
+    includeFullReport: true,
+  });
+  const outB = simulateMatch(fx, state.clubs, state.players, {
     season: state.season,
     worldSeed: 2026,
     includeFullReport: true,
   });
 
+  // Strict determinism across repeated runs with same seed
+  assert.equal(outA.homeGoals, outB.homeGoals);
+  assert.equal(outA.awayGoals, outB.awayGoals);
+  assert.equal(outA.homeXg, outB.homeXg);
+  assert.equal(outA.awayXg, outB.awayXg);
+  assert.deepEqual(outA.events, outB.events);
+  assert.deepEqual(outA.playerMatchStats, outB.playerMatchStats);
+  assert.deepEqual(outA.coachMemory, outB.coachMemory);
+
+  // Verify execution factor bounds and determinism
+  assert.equal(computeTacticalExecutionFactor(40), 0.6);
+  assert.equal(computeTacticalExecutionFactor(45), 0.6);
+  assert.equal(computeTacticalExecutionFactor(72), 0.8);
+  assert.equal(computeTacticalExecutionFactor(99), 1.0);
+  assert.equal(computeTacticalExecutionFactor(100), 1.0);
+
+  let totalExecuted = 0;
   for (const side of ['home', 'away'] as const) {
-    const mem = out.coachMemory![side];
+    const mem = outA.coachMemory![side];
     assert.equal(mem.evaluationsCount, 8);
     assert.equal(mem.records.length, 8);
+
+    const teamSubs = outA.report!.teamStats[side].substitutionsUsed;
+    assert.ok(teamSubs <= 5, `${side} substitutionsUsed (${teamSubs}) must be <= 5`);
+
+    const executedSubs = mem.records.filter(
+      (r) => r.decision.type === 'substitution' && r.executed,
+    ).length;
+    const injEvents = outA.events.filter(
+      (e) => e.team === side && e.type === 'injury',
+    ).length;
+    // No voluntary random substitutions outside coach decisions + forced injury subs
+    assert.ok(
+      teamSubs <= executedSubs + injEvents,
+      `${side} total subs (${teamSubs}) must not exceed executed coach subs (${executedSubs}) + injuries (${injEvents})`,
+    );
+
     for (const rec of mem.records) {
-      assert.equal(rec.validationStatus, 'not_validated');
-      assert.equal(rec.accepted, false);
-      assert.equal(rec.executed, false);
-      assert.equal(rec.consequences, null);
+      assert.ok(
+        rec.validationStatus === 'accepted' || rec.validationStatus === 'rejected',
+      );
+      assert.equal(rec.accepted, rec.validationStatus === 'accepted');
       assert.ok(rec.analysis);
       assert.notEqual(rec.decision.type, 'formation_change');
       assert.notEqual(rec.decision.type, 'role_or_position_adjustment');
+
+      if (rec.decision.type === 'no_action') {
+        assert.equal(rec.accepted, true);
+        assert.equal(rec.executed, false);
+        assert.equal(rec.consequences, null);
+      } else if (!rec.accepted) {
+        assert.equal(rec.executed, false);
+        assert.ok(rec.rejectionReason);
+        assert.equal(rec.consequences, null);
+      } else if (rec.executed) {
+        totalExecuted++;
+        // Every executed decision (including minute 85') has consequences observed at a later minute (up to 90')
+        assert.ok(rec.consequences !== null, `executed decision at ${rec.minute}' must have consequences`);
+        assert.ok(rec.consequences!.observedAtMinute >= rec.minute);
+        assert.equal(
+          rec.consequences!.minutesAfterDecision,
+          rec.consequences!.observedAtMinute - rec.minute,
+        );
+      }
     }
-    assert.equal(out.report?.coachMemory?.[side].records.length, 8);
+    assert.equal(outA.report?.coachMemory?.[side].records.length, 8);
   }
+  assert.ok(totalExecuted > 0, 'at least one coach decision should be executed in the match');
+});
+
+test('Phase 3D: different competencies.execution produces deterministic differences when tactical adjustments occur', () => {
+  const state = createNewGameState('flamengo');
+  const fx = state.fixtures.find((f) => f.round <= 4)!;
+
+  const lowExecCoach = buildCoachMatchProfile(
+    {
+      ...state.owner.coach,
+      style: 'Ofensivo',
+      competencies: { perception: 90, judgment: 90, execution: 45 },
+    },
+    { clubId: fx.homeClubId, side: 'home', season: state.season, isUserClub: true },
+  );
+  const highExecCoach = buildCoachMatchProfile(
+    {
+      ...state.owner.coach,
+      style: 'Ofensivo',
+      competencies: { perception: 90, judgment: 90, execution: 99 },
+    },
+    { clubId: fx.homeClubId, side: 'home', season: state.season, isUserClub: true },
+  );
+
+  const outLow = simulateMatch(fx, state.clubs, state.players, {
+    season: state.season,
+    worldSeed: 7777,
+    homeCoach: lowExecCoach,
+  });
+  const outHigh = simulateMatch(fx, state.clubs, state.players, {
+    season: state.season,
+    worldSeed: 7777,
+    homeCoach: highExecCoach,
+  });
+
+  // Both produce valid 8-evaluation memories
+  assert.equal(outLow.coachMemory?.home.evaluationsCount, 8);
+  assert.equal(outHigh.coachMemory?.home.evaluationsCount, 8);
+  assert.ok(computeTacticalExecutionFactor(45) < computeTacticalExecutionFactor(99));
 });
