@@ -100,6 +100,7 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
     initialTarget?.contactId || squad[0]?.id || COACH_CONTACT_ID,
   );
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [forceTraditionalAgentId, setForceTraditionalAgentId] = useState<string | null>(null);
   const feedRef = useRef<HTMLDivElement | null>(null);
 
   const club = state.clubs[state.userClubId];
@@ -952,7 +953,29 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
             (category === 'players' && playerChatMode === 'situational')) &&
             activeContactId && (
             <div className="p-5 bg-[#F8FAF9] border-b border-[#E2E8E5] space-y-4">
-              {activeChainedDialogue ? (
+              {category === 'agents' && activeAgent && forceTraditionalAgentId !== activeAgent.id ? (
+                <AgentConversationPanel
+                  state={state}
+                  agent={activeAgent}
+                  relatedPlayerId={activeAgentOutreach?.playerId}
+                  onDispatchAIOperation={onDispatchAIOperation}
+                  onFallbackChainedDialogue={() => {
+                    setForceTraditionalAgentId(activeAgent.id);
+                    if (!activeChainedDialogue) {
+                      onStartChainedDialogue({
+                        targetType: 'agent',
+                        entityId: activeContactId,
+                        situationId: activeAgentOutreach?.id,
+                        situationKind:
+                          activeAgentOutreach?.kind === 'convite_social'
+                            ? 'convite_empresario'
+                            : 'abordagem_empresario',
+                        relatedPlayerId: activeAgentOutreach?.playerId,
+                      });
+                    }
+                  }}
+                />
+              ) : activeChainedDialogue ? (
                 <>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
@@ -1048,25 +1071,6 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
                     </div>
                   )}
                 </>
-              ) : category === 'agents' && activeAgent ? (
-                <AgentConversationPanel
-                  state={state}
-                  agent={activeAgent}
-                  relatedPlayerId={activeAgentOutreach?.playerId}
-                  onDispatchAIOperation={onDispatchAIOperation}
-                  onFallbackChainedDialogue={() =>
-                    onStartChainedDialogue({
-                      targetType: 'agent',
-                      entityId: activeContactId,
-                      situationId: activeAgentOutreach?.id,
-                      situationKind:
-                        activeAgentOutreach?.kind === 'convite_social'
-                          ? 'convite_empresario'
-                          : 'abordagem_empresario',
-                      relatedPlayerId: activeAgentOutreach?.playerId,
-                    })
-                  }
-                />
               ) : (
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="space-y-1">
