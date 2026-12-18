@@ -2,26 +2,18 @@ import React, { useMemo, useState } from 'react';
 import {
   Club,
   ClubStaffCoach,
-  DefensiveLine,
-  FormationKey,
-  Mentality,
-  PassingStyle,
   Player,
   PlayerRole,
-  PressingStyle,
   TacticsConfig,
-  TempoStyle,
-  WidthStyle,
 } from '../types/game';
 import {
-  autoPickBestLineup,
   computeTacticalMetrics,
   FORMATION_SLOTS,
   getAdjustedSlotCoordinates,
   getPositionFitFactor,
 } from '../engine/tacticsEngine';
 import { formatTenScale, getTopAttributeHighlights } from '../engine/playerIdentityEngine';
-import { Sparkles, Play, Activity, MessageSquare } from 'lucide-react';
+import { Activity, MessageSquare, X } from 'lucide-react';
 
 interface TacticsViewProps {
   club: Club;
@@ -55,11 +47,8 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
   squad,
   playersMap,
   coach,
-  delegateCoach,
-  onToggleDelegateCoach,
   onTalkToCoach,
   onUpdateTactics,
-  onPlayMatch,
 }) => {
   const tactics = club.tactics;
   const [selectedSlotIdx, setSelectedSlotIdx] = useState<number | null>(null);
@@ -77,47 +66,9 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
     [slots, tactics],
   );
 
-  const handleFormationChange = (formation: FormationKey) => {
-    const newRoles: Record<number, PlayerRole> = {};
-    FORMATION_SLOTS[formation].forEach((s, idx) => {
-      newRoles[idx] = s.defaultRole;
-    });
-    const best = autoPickBestLineup(squad, formation);
-    onUpdateTactics({
-      ...tactics,
-      formation,
-      starterIds: best.starterIds,
-      benchIds: best.benchIds,
-      slotRoles: newRoles,
-    });
-    setSelectedSlotIdx(null);
-  };
-
-  const handleAutoPick = () => {
-    const best = autoPickBestLineup(squad, tactics.formation);
-    onUpdateTactics({
-      ...tactics,
-      starterIds: best.starterIds,
-      benchIds: best.benchIds,
-    });
-    setSelectedSlotIdx(null);
-  };
-
-  const handleSlotClick = (slotIdx: number) => {
-    if (selectedSlotIdx === null) {
-      setSelectedSlotIdx(slotIdx);
-      return;
-    }
-    if (selectedSlotIdx === slotIdx) {
-      setSelectedSlotIdx(null);
-      return;
-    }
-    const nextStarters = [...tactics.starterIds];
-    const tmp = nextStarters[selectedSlotIdx];
-    nextStarters[selectedSlotIdx] = nextStarters[slotIdx];
-    nextStarters[slotIdx] = tmp;
-    onUpdateTactics({ ...tactics, starterIds: nextStarters });
-    setSelectedSlotIdx(null);
+  const handleSlotClick = (slotIdx: number, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setSelectedSlotIdx((prev) => (prev === slotIdx ? null : slotIdx));
   };
 
   const handleBenchSwap = (benchPlayerId: string) => {
@@ -141,9 +92,6 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
           <h1 className="font-display text-2xl font-bold text-slate-900">
             Diretrizes Táticas · CEO & Comissão Técnica
           </h1>
-          <p className="text-xs text-slate-500 mt-0.5">
-            O técnico {coach.name} ({coach.style}) comanda a equipe em campo. Como CEO, você acompanha a autonomia esportiva do treinador ou revisa a configuração atual.
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
@@ -155,69 +103,20 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
             <MessageSquare className="w-3.5 h-3.5 text-emerald-700" />
             Conversar com {coach.name}
           </button>
-          <button
-            type="button"
-            onClick={handleAutoPick}
-            className="px-3.5 py-2 rounded-lg bg-[#EDF2EF] hover:bg-[#E2E8E5] border border-[#E2E8E5] text-xs font-semibold text-slate-800 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-          >
-            <Sparkles className="w-3.5 h-3.5 text-emerald-700" />
-            Escalação Ideal
-          </button>
-          <button
-            type="button"
-            onClick={onPlayMatch}
-            className="px-4 py-2 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-          >
-            <Play className="w-3.5 h-3.5 fill-current" />
-            Jogar Partida
-          </button>
         </div>
       </div>
 
-      {/* Coach Autonomy Governance Strip */}
-      <div className="bg-white border border-[#E2E8E5] rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-        <div className="text-slate-700">
-          Status da Comissão Técnica:{' '}
-          <strong className={delegateCoach ? 'text-emerald-700' : 'text-amber-700'}>
-            {delegateCoach
-              ? `Autonomia Ativa — ${coach.name} define automaticamente os 11 titulares no ${coach.preferredFormation}`
-              : 'Intervenção Presidencial — Sua escalação manual abaixo será usada na próxima partida'}
-          </strong>
-        </div>
-        <button
-          type="button"
-          onClick={onToggleDelegateCoach}
-          className="px-3 py-1.5 rounded-lg bg-[#EDF2EF] hover:bg-[#E2E8E5] border border-[#E2E8E5] text-xs font-semibold text-slate-800 cursor-pointer whitespace-nowrap"
-        >
-          {delegateCoach ? 'Intervir Manualmente' : 'Devolver Autonomia ao Técnico'}
-        </button>
-      </div>
-
-      {/* Main 3-Column Tactical Workbench */}
+      {/* Main Tactical Workbench */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         {/* Left: Interactive 2D Pitch + Passing Network + Zone Projection */}
         <div className="xl:col-span-5 bg-white border border-[#E2E8E5] rounded-xl p-4">
-          <div className="flex items-center justify-between mb-3">
-            <div className="flex items-center gap-2">
-              {(Object.keys(FORMATION_SLOTS) as FormationKey[]).map((f) => (
-                <button
-                  key={f}
-                  type="button"
-                  onClick={() => handleFormationChange(f)}
-                  className={`px-2.5 py-1 text-xs font-mono font-semibold rounded-md cursor-pointer transition-colors ${
-                    tactics.formation === f
-                      ? 'bg-[#0F764A] text-white'
-                      : 'bg-[#F4F7F5] text-slate-700 hover:bg-[#EDF2EF]'
-                  }`}
-                >
-                  {f}
-                </button>
-              ))}
-            </div>
-          </div>
 
           {/* Interactive SVG Pitch (Vertical orientation: own goal bottom, attacking top) */}
-          <div className="relative rounded-xl overflow-hidden border border-[#CBD5D0] bg-[#144724]">
+          <div
+            onClick={() => setSelectedSlotIdx(null)}
+            className="relative rounded-xl border border-[#CBD5D0] bg-[#144724]"
+          >
+            <div className="rounded-xl overflow-hidden">
             <svg viewBox="0 0 360 500" className="w-full h-auto block">
               {/* Turf Stripes */}
               {Array.from({ length: 10 }).map((_, idx) => (
@@ -300,6 +199,7 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
                   );
                 })}
             </svg>
+            </div>
 
             {/* Interactive DOM Player Nodes over Pitch */}
             {slots.map((slot, idx) => {
@@ -316,13 +216,16 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
                 <button
                   key={slot.slotIndex}
                   type="button"
-                  onClick={() => handleSlotClick(idx)}
+                  onClick={(e) => handleSlotClick(idx, e)}
+                  aria-expanded={isSelected}
                   style={{
                     left: `${leftPct}%`,
                     top: `${topPct}%`,
                     transform: 'translate(-50%, -50%)',
                   }}
-                  className={`absolute flex flex-col items-center group cursor-pointer focus:outline-none`}
+                  className={`absolute flex flex-col items-center group cursor-pointer focus:outline-none ${
+                    isSelected ? 'z-20' : 'z-10'
+                  }`}
                   title={
                     player
                       ? `${player.name} (${player.position} · ${player.playingProfile}${topSkill ? ` · ${topSkill.label} ${formatTenScale(topSkill.value)}` : ''})`
@@ -349,6 +252,106 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
                 </button>
               );
             })}
+
+            {/* Touch-Friendly Starter Tooltip */}
+            {selectedSlotIdx !== null && (() => {
+              const slot = slots[selectedSlotIdx];
+              const pid = tactics.starterIds[selectedSlotIdx];
+              const player = playersMap[pid];
+              const coords = slotCoords[selectedSlotIdx];
+              if (!slot || !player || !coords) return null;
+
+              const leftPct = coords.y;
+              const topPct = 100 - coords.x;
+              const showBelow = topPct < 34;
+              const topSkills = getTopAttributeHighlights(player, 2);
+              const avgRating =
+                player.seasonStats.ratingCount > 0
+                  ? (player.seasonStats.ratingSum / player.seasonStats.ratingCount)
+                      .toFixed(1)
+                      .replace('.', ',')
+                  : null;
+              const characteristic =
+                player.specialTraits?.[0] || player.trait || null;
+
+              const horizontalStyle: React.CSSProperties =
+                leftPct < 30
+                  ? { left: '8px' }
+                  : leftPct > 70
+                    ? { right: '8px' }
+                    : { left: `${leftPct}%`, transform: 'translateX(-50%)' };
+
+              const verticalStyle: React.CSSProperties = showBelow
+                ? { top: `calc(${topPct}% + 32px)` }
+                : { bottom: `calc(${100 - topPct}% + 28px)` };
+
+              return (
+                <div
+                  role="dialog"
+                  aria-label={`Detalhes de ${player.name}`}
+                  onClick={(e) => e.stopPropagation()}
+                  style={{ ...horizontalStyle, ...verticalStyle }}
+                  className="absolute z-30 w-[232px] max-w-[calc(100%-16px)] rounded-xl bg-slate-950/95 border border-emerald-400/40 text-white shadow-xl backdrop-blur-sm p-3 space-y-2"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono text-[10px] font-bold shrink-0">
+                          {player.position}
+                        </span>
+                        <span className="text-xs font-bold text-white truncate">
+                          {player.name}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-emerald-300 font-medium mt-0.5 leading-snug">
+                        {player.playingProfile}
+                      </div>
+                      {characteristic && (
+                        <div className="text-[10px] text-slate-300 leading-snug mt-0.5">
+                          Característica: <span className="text-amber-300 font-medium">{characteristic}</span>
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedSlotIdx(null)}
+                      aria-label="Fechar detalhes do jogador"
+                      className="p-1 -mr-1 -mt-1 rounded-md text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="pt-2 border-t border-white/10 grid grid-cols-2 gap-1.5">
+                    {topSkills.map((skill) => (
+                      <div
+                        key={skill.key}
+                        className="rounded-lg bg-white/[0.06] px-2 py-1.5 flex items-center justify-between gap-1"
+                      >
+                        <span className="text-[10px] text-slate-300 truncate">
+                          {skill.label}
+                        </span>
+                        <span className="font-mono text-xs font-bold text-emerald-300 tabular-nums shrink-0">
+                          {formatTenScale(skill.value)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center justify-between text-[10px] text-slate-300 font-mono tabular-nums">
+                    <span>
+                      Nota:{' '}
+                      <strong className="text-amber-300">
+                        {avgRating ?? '—'}
+                      </strong>
+                    </span>
+                    <span>
+                      Físico: <strong className="text-white">{player.fitness}%</strong>
+                    </span>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
 
           <div className="flex items-center justify-between gap-2 mt-3 text-xs">
@@ -377,205 +380,43 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
           </div>
         </div>
 
-        {/* Middle: Tactical Instructions & Selected Slot Role */}
-        <div className="xl:col-span-4 space-y-4">
-          <div className="bg-white border border-[#E2E8E5] rounded-xl p-5 space-y-4">
-            <h2 className="font-display text-base font-bold text-slate-900">
-              Instruções Coletivas
-            </h2>
-
-            <div>
-              <div className="text-xs text-slate-500 mb-1.5">Mentalidade da Equipe</div>
-              <div className="grid grid-cols-2 gap-1.5">
-                {(
-                  [
-                    { id: 'defensiva', label: 'Defensiva' },
-                    { id: 'equilibrada', label: 'Equilibrada' },
-                    { id: 'ofensiva', label: 'Ofensiva' },
-                    { id: 'pressao_total', label: 'Pressão Total' },
-                  ] as Array<{ id: Mentality; label: string }>
-                ).map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => onUpdateTactics({ ...tactics, mentality: m.id })}
-                    className={`px-3 py-2 text-xs font-semibold rounded-lg border cursor-pointer ${
-                      tactics.mentality === m.id
-                        ? 'bg-[#0F764A] border-emerald-500 text-white'
-                        : 'bg-[#F4F7F5] border-[#E2E8E5] text-slate-700 hover:bg-[#EDF2EF]'
-                    }`}
-                  >
-                    {m.label}
-                  </button>
-                ))}
-              </div>
+        {/* Right: Bench & Reserves above Real-Time Tactical Performance */}
+        <div className="xl:col-span-7 space-y-4">
+          {/* Bench & Reserves */}
+          <div className="bg-white border border-[#E2E8E5] rounded-xl p-4">
+            <div className="text-xs font-semibold text-slate-900 mb-2.5">
+              Banco & Reservas {selectedSlotIdx !== null ? '(Clique para entrar)' : ''}
             </div>
-
-            <div>
-              <div className="text-xs text-slate-500 mb-1.5">Altura da Linha Defensiva</div>
-              <div className="grid grid-cols-3 gap-1.5">
-                {(
-                  [
-                    { id: 'baixa', label: 'Baixa' },
-                    { id: 'media', label: 'Média' },
-                    { id: 'alta', label: 'Alta' },
-                  ] as Array<{ id: DefensiveLine; label: string }>
-                ).map((d) => (
-                  <button
-                    key={d.id}
-                    type="button"
-                    onClick={() => onUpdateTactics({ ...tactics, defensiveLine: d.id })}
-                    className={`px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${
-                      tactics.defensiveLine === d.id
-                        ? 'bg-[#0F764A] border-emerald-500 text-white'
-                        : 'bg-[#F4F7F5] border-[#E2E8E5] text-slate-700 hover:bg-[#EDF2EF]'
-                    }`}
-                  >
-                    {d.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <div className="text-xs text-slate-500 mb-1.5">Intensidade de Marcação</div>
-              <div className="grid grid-cols-3 gap-1.5">
-                {(
-                  [
-                    { id: 'contencao', label: 'Contenção' },
-                    { id: 'padrao', label: 'Padrão' },
-                    { id: 'gegenpress', label: 'Gegenpress' },
-                  ] as Array<{ id: PressingStyle; label: string }>
-                ).map((p) => (
+            <div className="space-y-1.5 max-h-[240px] overflow-y-auto pr-1">
+              {reservePool.map((p) => {
+                const topSkill = getTopAttributeHighlights(p, 1)[0];
+                return (
                   <button
                     key={p.id}
                     type="button"
-                    onClick={() => onUpdateTactics({ ...tactics, pressing: p.id })}
-                    className={`px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${
-                      tactics.pressing === p.id
-                        ? 'bg-[#0F764A] border-emerald-500 text-white'
-                        : 'bg-[#F4F7F5] border-[#E2E8E5] text-slate-700 hover:bg-[#EDF2EF]'
-                    }`}
+                    disabled={selectedSlotIdx === null}
+                    onClick={() => handleBenchSwap(p.id)}
+                    className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#F4F7F5] border border-[#E2E8E5] hover:border-emerald-500/60 disabled:opacity-75 text-xs cursor-pointer transition-colors"
                   >
-                    {p.label}
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-mono text-[11px] text-slate-500 w-7 text-left shrink-0">
+                        {p.position}
+                      </span>
+                      <div className="min-w-0 text-left">
+                        <div className="text-slate-900 font-medium truncate">{p.name}</div>
+                        <div className="text-[10px] text-slate-500 truncate">{p.playingProfile}</div>
+                      </div>
+                    </div>
+                    <span className="font-mono text-[11px] font-semibold text-emerald-700 tabular-nums shrink-0">
+                      {topSkill ? formatTenScale(topSkill.value) : '—'}
+                    </span>
                   </button>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <div className="text-xs text-slate-500 mb-1.5">Estilo de Passe & Largura</div>
-              <div className="grid grid-cols-3 gap-1.5 mb-2">
-                {(
-                  [
-                    { id: 'curto', label: 'Curto' },
-                    { id: 'misto', label: 'Misto' },
-                    { id: 'direto', label: 'Direto' },
-                  ] as Array<{ id: PassingStyle; label: string }>
-                ).map((ps) => (
-                  <button
-                    key={ps.id}
-                    type="button"
-                    onClick={() => onUpdateTactics({ ...tactics, passingStyle: ps.id })}
-                    className={`px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${
-                      tactics.passingStyle === ps.id
-                        ? 'bg-[#0F764A] border-emerald-500 text-white'
-                        : 'bg-[#F4F7F5] border-[#E2E8E5] text-slate-700 hover:bg-[#EDF2EF]'
-                    }`}
-                  >
-                    {ps.label}
-                  </button>
-                ))}
-              </div>
-              <div className="grid grid-cols-3 gap-1.5">
-                {(
-                  [
-                    { id: 'estreita', label: 'Estreita' },
-                    { id: 'equilibrada', label: 'Equilibrada' },
-                    { id: 'larga', label: 'Larga' },
-                  ] as Array<{ id: WidthStyle; label: string }>
-                ).map((w) => (
-                  <button
-                    key={w.id}
-                    type="button"
-                    onClick={() => onUpdateTactics({ ...tactics, width: w.id })}
-                    className={`px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${
-                      tactics.width === w.id
-                        ? 'bg-sky-600 border-sky-500 text-white'
-                        : 'bg-[#F4F7F5] border-[#E2E8E5] text-slate-700 hover:bg-[#EDF2EF]'
-                    }`}
-                  >
-                    {w.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <div className="text-xs text-slate-500 mb-1.5">Ritmo de Transição</div>
-              <div className="grid grid-cols-3 gap-1.5">
-                {(
-                  [
-                    { id: 'lento', label: 'Cadenciado' },
-                    { id: 'padrao', label: 'Equilibrado' },
-                    { id: 'veloz', label: 'Veloz' },
-                  ] as Array<{ id: TempoStyle; label: string }>
-                ).map((t) => (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => onUpdateTactics({ ...tactics, tempo: t.id })}
-                    className={`px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${
-                      tactics.tempo === t.id
-                        ? 'bg-[#0F764A] border-emerald-500 text-white'
-                        : 'bg-[#F4F7F5] border-[#E2E8E5] text-slate-700 hover:bg-[#EDF2EF]'
-                    }`}
-                  >
-                    {t.label}
-                  </button>
-                ))}
-              </div>
+                );
+              })}
             </div>
           </div>
 
-          {/* Selected Player Role Config */}
-          {selectedSlotIdx !== null && (
-            <div className="bg-white border border-amber-200 rounded-xl p-4">
-              <div className="text-xs text-amber-700 font-semibold mb-1">
-                Função Individual · {slots[selectedSlotIdx].label}
-              </div>
-              <div className="text-sm font-bold text-slate-900 mb-0.5">
-                {playersMap[tactics.starterIds[selectedSlotIdx]]?.name}
-              </div>
-              <div className="text-[11px] text-slate-500 mb-2">
-                Perfil natural: <span className="text-emerald-700 font-medium">{playersMap[tactics.starterIds[selectedSlotIdx]]?.playingProfile}</span>
-              </div>
-              <select
-                value={tactics.slotRoles[selectedSlotIdx] || slots[selectedSlotIdx].defaultRole}
-                onChange={(e) =>
-                  onUpdateTactics({
-                    ...tactics,
-                    slotRoles: {
-                      ...tactics.slotRoles,
-                      [selectedSlotIdx]: e.target.value as PlayerRole,
-                    },
-                  })
-                }
-                aria-label="Selecionar função do jogador"
-                className="w-full bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg px-3 py-2 text-xs text-slate-900"
-              >
-                {ALL_ROLES.map((r) => (
-                  <option key={r} value={r}>
-                    {r}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-        </div>
-
-        {/* Right: Real-Time Tactical Performance Visualizer & Bench */}
-        <div className="xl:col-span-3 space-y-4">
+          {/* Tactical Performance */}
           <div className="bg-white border border-[#E2E8E5] rounded-xl p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="font-display text-base font-bold text-slate-900 flex items-center gap-2">
@@ -629,39 +470,40 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
             </div>
           </div>
 
-          {/* Bench & Reserves */}
-          <div className="bg-white border border-[#E2E8E5] rounded-xl p-4">
-            <div className="text-xs font-semibold text-slate-900 mb-2.5">
-              Banco & Reservas {selectedSlotIdx !== null ? '(Clique para entrar)' : ''}
+          {/* Selected Player Role Config */}
+          {selectedSlotIdx !== null && (
+            <div className="bg-white border border-amber-200 rounded-xl p-4">
+              <div className="text-xs text-amber-700 font-semibold mb-1">
+                Função Individual · {slots[selectedSlotIdx].label}
+              </div>
+              <div className="text-sm font-bold text-slate-900 mb-0.5">
+                {playersMap[tactics.starterIds[selectedSlotIdx]]?.name}
+              </div>
+              <div className="text-[11px] text-slate-500 mb-2">
+                Perfil natural: <span className="text-emerald-700 font-medium">{playersMap[tactics.starterIds[selectedSlotIdx]]?.playingProfile}</span>
+              </div>
+              <select
+                value={tactics.slotRoles[selectedSlotIdx] || slots[selectedSlotIdx].defaultRole}
+                onChange={(e) =>
+                  onUpdateTactics({
+                    ...tactics,
+                    slotRoles: {
+                      ...tactics.slotRoles,
+                      [selectedSlotIdx]: e.target.value as PlayerRole,
+                    },
+                  })
+                }
+                aria-label="Selecionar função do jogador"
+                className="w-full bg-[#F4F7F5] border border-[#E2E8E5] rounded-lg px-3 py-2 text-xs text-slate-900"
+              >
+                {ALL_ROLES.map((r) => (
+                  <option key={r} value={r}>
+                    {r}
+                  </option>
+                ))}
+              </select>
             </div>
-            <div className="space-y-1.5 max-h-[240px] overflow-y-auto pr-1">
-              {reservePool.map((p) => {
-                const topSkill = getTopAttributeHighlights(p, 1)[0];
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    disabled={selectedSlotIdx === null}
-                    onClick={() => handleBenchSwap(p.id)}
-                    className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#F4F7F5] border border-[#E2E8E5] hover:border-emerald-500/60 disabled:opacity-75 text-xs cursor-pointer transition-colors"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="font-mono text-[11px] text-slate-500 w-7 text-left shrink-0">
-                        {p.position}
-                      </span>
-                      <div className="min-w-0 text-left">
-                        <div className="text-slate-900 font-medium truncate">{p.name}</div>
-                        <div className="text-[10px] text-slate-500 truncate">{p.playingProfile}</div>
-                      </div>
-                    </div>
-                    <span className="font-mono text-[11px] font-semibold text-emerald-700 tabular-nums shrink-0">
-                      {topSkill ? formatTenScale(topSkill.value) : '—'}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+          )}
         </div>
       </div>
     </div>

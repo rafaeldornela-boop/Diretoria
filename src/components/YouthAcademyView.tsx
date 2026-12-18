@@ -33,8 +33,6 @@ import { CharacterPortrait } from './CharacterPortrait';
 import {
   AlertTriangle,
   ArrowUpRight,
-  Binoculars,
-  Building2,
   FileSignature,
   GraduationCap,
   Lock,
@@ -43,7 +41,6 @@ import {
   Target,
   TrendingUp,
   UserMinus,
-  Users,
 } from 'lucide-react';
 import { RegionalCapturePanel } from './RegionalCapturePanel';
 import { YouthDevelopmentPanel } from './YouthDevelopmentPanel';
@@ -118,7 +115,6 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
   onReleasePlayer,
   onOfferContract,
   onUpgradeInfrastructure,
-  onProposeYouthExpansion,
   onUpdateStaffTier,
   onAssignTrainingPlan,
   onStartSpecialProgram,
@@ -305,37 +301,10 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
             <GraduationCap className="w-6 h-6 text-emerald-700" />
             Categorias de Base · {club.name}
           </h1>
-          <p className="text-xs text-slate-500 mt-1 max-w-2xl">
-            Gerencie a formação de atletas entre Sub-15 e Sub-20, ajuste comissões técnicas e decida promoções ou renovações. As projeções refletem a leitura estimada da comissão técnica — nenhum desenvolvimento é garantido.
-          </p>
         </div>
-
-        {nextInfraSpec && (
-          <div className="flex flex-wrap items-center gap-2">
-            {onProposeYouthExpansion && (
-              <button
-                type="button"
-                onClick={onProposeYouthExpansion}
-                className="px-3.5 py-2 rounded-lg border border-emerald-700/30 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-              >
-                <Building2 className="w-3.5 h-3.5" />
-                Propor Expansão ao CEO/CFO
-              </button>
-            )}
-            <button
-              type="button"
-              disabled={club.balance < nextUpgradeCost}
-              onClick={onUpgradeInfrastructure}
-              className="px-4 py-2 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] disabled:bg-[#EDF2EF] disabled:text-slate-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-            >
-              <Building2 className="w-3.5 h-3.5" />
-              Expandir Base para Nível {infraLevel + 1}/5 ({formatMoney(nextUpgradeCost)})
-            </button>
-          </div>
-        )}
       </div>
 
-      {/* Primary Section Switcher: Elencos & Estrutura vs Desenvolvimento Individual vs Rede de Captação */}
+      {/* Primary Section Switcher: Elencos & Estrutura vs Desenvolvimento Individual */}
       <div className="flex flex-wrap items-center gap-2 border-b border-[#E2E8E5] pb-3">
         <button
           type="button"
@@ -363,23 +332,6 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
           {devAlertCount > 0 && (
             <span className="font-mono tabular-nums text-[11px] text-amber-700">
               ({devAlertCount})
-            </span>
-          )}
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveSection('capture')}
-          className={`px-4 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-2 transition cursor-pointer ${
-            activeSection === 'capture'
-              ? 'bg-[#0F764A] text-white'
-              : 'bg-white text-slate-700 hover:bg-[#EDF2EF] border border-[#E2E8E5]'
-          }`}
-        >
-          <Binoculars className="w-4 h-4" />
-          Rede de Captação Regional
-          {club.captureNetwork && (
-            <span className="font-mono tabular-nums text-[11px] opacity-85">
-              ({club.captureNetwork.reports.filter((r) => state.players[r.prospectId]?.clubId === null).length})
             </span>
           )}
         </button>
@@ -1133,10 +1085,8 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
         </div>
       )}
 
-      {/* Bottom 2-Column Executive Section: Alerts/Highlights + Infrastructure Progression */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left: Alerts & Standouts */}
-        <div className="lg:col-span-5 bg-white border border-[#E2E8E5] rounded-xl overflow-hidden">
+      {/* Bottom Executive Section: Alerts & Highlights */}
+      <div className="bg-white border border-[#E2E8E5] rounded-xl overflow-hidden">
           <div className="px-5 py-3.5 border-b border-[#E2E8E5] flex items-center justify-between">
             <h2 className="font-display text-base font-bold text-slate-900 flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-emerald-700" />
@@ -1205,82 +1155,6 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
               })
             )}
           </div>
-        </div>
-
-        {/* Right: Progressive Youth Infrastructure (Levels 1-5) */}
-        <div className="lg:col-span-7 bg-white border border-[#E2E8E5] rounded-xl overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-[#E2E8E5] flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="font-display text-base font-bold text-slate-900 flex items-center gap-2">
-                <Building2 className="w-4 h-4 text-emerald-700" />
-                Infraestrutura da Academia de Base
-              </h2>
-              <p className="text-[11px] text-slate-500 mt-0.5">
-                Eleva capacidade, desbloqueia categorias e melhora treino, recuperação e retenção de talentos — com custo semanal recorrente.
-              </p>
-            </div>
-            <span className="font-mono text-xs font-bold text-emerald-700 tabular-nums">
-              Nível {infraLevel}/5
-            </span>
-          </div>
-
-          <div className="divide-y divide-[#EDF2EF]">
-            {[1, 2, 3, 4, 5].map((lvl) => {
-              const tier = YOUTH_INFRASTRUCTURE_TIERS[lvl];
-              const unlocked = lvl <= infraLevel;
-              const isNext = lvl === infraLevel + 1;
-              return (
-                <div
-                  key={lvl}
-                  className={`px-5 py-3 flex flex-wrap items-center justify-between gap-3 ${
-                    lvl === infraLevel ? 'bg-[#E9F7F0]' : ''
-                  }`}
-                >
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold text-slate-900 flex items-center gap-2">
-                      <span className="font-mono text-emerald-700">N{lvl}</span>
-                      <span>{tier.name}</span>
-                      {lvl === infraLevel && (
-                        <span className="text-[10px] font-semibold text-emerald-700 uppercase tracking-wider">
-                          · Atual
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">
-                      {tier.unlockedCategories.map((c) => YOUTH_CATEGORY_SPECS[c].label).join(', ')} ·{' '}
-                      {tier.capacityPerCategory} vagas/cat. · Retenção +{tier.retentionBonus}% ·{' '}
-                      {lvl === infraLevel
-                        ? `Manutenção atual ${formatMoney(costBreakdown.infrastructureMaintenance)}/sem`
-                        : `Manutenção ref. ${formatMoney(tier.weeklyMaintenance)}/sem`}
-                    </div>
-                  </div>
-
-                  <div className="shrink-0">
-                    {unlocked ? (
-                      <span className="text-[11px] font-semibold text-emerald-700 inline-flex items-center gap-1">
-                        <Users className="w-3.5 h-3.5" />
-                        Ativa
-                      </span>
-                    ) : isNext ? (
-                      <button
-                        type="button"
-                        disabled={club.balance < nextUpgradeCost}
-                        onClick={onUpgradeInfrastructure}
-                        className="px-3 py-1.5 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] disabled:bg-[#EDF2EF] disabled:text-slate-500 text-white text-[11px] font-semibold font-mono tabular-nums cursor-pointer whitespace-nowrap"
-                      >
-                        Expandir ({formatMoney(nextUpgradeCost)})
-                      </button>
-                    ) : (
-                      <span className="text-[11px] font-mono text-slate-500">
-                        {formatMoney(tier.baseUpgradeCost)}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
       </div>
         </>
       )}
