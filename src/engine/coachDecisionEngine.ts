@@ -21,7 +21,6 @@ import type {
   TempoStyle,
   WidthStyle,
 } from '../types/game';
-import { getPositionFitFactor } from './tacticsEngine';
 import { createCoachDecisionId } from './coachDecisionInfrastructure';
 
 export interface CoachEvaluationInput {
@@ -52,19 +51,28 @@ function round2(val: number): number {
   return Math.round(val * 100) / 100;
 }
 
-function safeRoll(rolls: readonly number[], idx: number): number {
-  if (rolls.length === 0) return 0.5;
-  const raw = rolls[idx % rolls.length];
-  return typeof raw === 'number' && Number.isFinite(raw) ? clamp(raw, 0, 0.999999) : 0.5;
+function safeRoll(rolls: readonly number[], idx: number, streamName = 'entropy'): number {
+  if (idx < 0 || idx >= rolls.length) {
+    throw new Error(
+      `Insufficient deterministic rolls in ${streamName}: requested index ${idx}, available ${rolls.length}.`,
+    );
+  }
+  const raw = rolls[idx];
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    throw new Error(
+      `Invalid deterministic roll in ${streamName} at index ${idx}.`,
+    );
+  }
+  return clamp(raw, 0, 0.999999);
 }
 
-function getPlayerFitForPosition(
+export function getPlayerFitForPosition(
   candidate: DeepReadonly<CoachPlayerSnapshot>,
   targetPos: Position,
 ): number {
   if (candidate.naturalPosition === targetPos) return 1.0;
   if (candidate.secondaryPositions.includes(targetPos)) return 0.92;
-  return getPositionFitFactor(candidate.naturalPosition, targetPos);
+  return 0;
 }
 
 function countPlayerActions(p: DeepReadonly<CoachPlayerSnapshot>): number {
@@ -576,31 +584,29 @@ function findBestBenchReplacement(
   bench: readonly DeepReadonly<CoachPlayerSnapshot>[],
   preferYouthOrFresh: boolean,
 ): { player: DeepReadonly<CoachPlayerSnapshot>; fit: number } | null {
-  const pool = bench.filter((b) =>
-    outPlayer.matchPosition === 'GOL'
-      ? b.naturalPosition === 'GOL'
-      : b.naturalPosition !== 'GOL',
-  );
-  if (pool.length === 0) return null;
+  const compatible = bench
+    .map((cand) => ({
+      player: cand,
+      fit: getPlayerFitForPosition(cand, outPlayer.matchPosition),
+    }))
+    .filter((entry) => entry.fit > 0);
+  if (compatible.length === 0) return null;
 
-  let best = pool[0];
-  let bestFit = getPlayerFitForPosition(best, outPlayer.matchPosition);
+  let best = compatible[0];
   let bestScore = -1;
 
-  for (const cand of pool) {
-    const fit = getPlayerFitForPosition(cand, outPlayer.matchPosition);
-    const fitnessBonus = cand.fitness / 100;
+  for (const entry of compatible) {
+    const fitnessBonus = entry.player.fitness / 100;
     const score =
-      cand.overall * fit * (0.8 + fitnessBonus * 0.2) +
-      (preferYouthOrFresh && cand.fitness >= 92 ? 2.5 : 0);
+      entry.player.overall * entry.fit * (0.8 + fitnessBonus * 0.2) +
+      (preferYouthOrFresh && entry.player.fitness >= 92 ? 2.5 : 0);
     if (score > bestScore) {
       bestScore = score;
-      best = cand;
-      bestFit = fit;
+      best = entry;
     }
   }
 
-  return { player: best, fit: bestFit };
+  return best;
 }
 
 /**
@@ -913,9 +919,15 @@ export function judgeMatchDecision(
   const normJudgment = clamp((judgment - 45) / 54, 0, 1); // 0..1
   const jitterSpread = (1 - normJudgment) * 26;
 
+  if (entropy.judgmentRolls.length < candidates.length) {
+    throw new Error(
+      `Insufficient deterministic rolls in judgmentRolls: ${candidates.length} candidates require at least ${candidates.length} rolls, got ${entropy.judgmentRolls.length}.`,
+    );
+  }
+
   const ranked = candidates
     .map((c, idx) => {
-      const jRoll = safeRoll(entropy.judgmentRolls, idx);
+      const jRoll = safeRoll(entropy.judgmentRolls, idx, 'judgmentRolls');
       const jitter = (jRoll - 0.5) * jitterSpread;
       return { ...c, finalScore: c.score + jitter };
     })

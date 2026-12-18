@@ -2,10 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   evaluateCoachDecision,
+  getPlayerFitForPosition,
   judgeMatchDecision,
   perceiveMatchSnapshot,
 } from './coachDecisionEngine';
 import {
+  COACH_JUDGMENT_ROLL_COUNT,
   buildCoachMatchProfile,
   sampleCoachDecisionEntropy,
   createCoachRngStream,
@@ -227,7 +229,7 @@ function makeProfile(
 const NEUTRAL_ENTROPY: CoachDecisionEntropy = {
   perceptionRolls: [0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6],
   falsePositiveRolls: [0.9, 0.9],
-  judgmentRolls: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5],
+  judgmentRolls: new Array(COACH_JUDGMENT_ROLL_COUNT).fill(0.5),
 };
 
 test('perception detects collective and individual fatigue strictly from on-pitch players', () => {
@@ -387,7 +389,7 @@ test('different styles and competency levels produce plausibly distinct readings
   const lowPercEntropy: CoachDecisionEntropy = {
     perceptionRolls: [0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05],
     falsePositiveRolls: [0.95, 0.95],
-    judgmentRolls: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5],
+    judgmentRolls: new Array(COACH_JUDGMENT_ROLL_COUNT).fill(0.5),
   };
   const modSnap = makeSnapshot({ minute: 55, scoreDiff: 0 });
   modSnap.opponentTeam.momentaryStats.xg = 1.25;
@@ -408,10 +410,55 @@ test('different styles and competency levels produce plausibly distinct readings
   const eA = sampleCoachDecisionEntropy(rngA);
   const eB = sampleCoachDecisionEntropy(rngB);
   assert.deepEqual(eA, eB);
+  assert.equal(eA.judgmentRolls.length, COACH_JUDGMENT_ROLL_COUNT);
 
   const evalA = judgeMatchDecision(snap, makeProfile('Equilibrado', 70, 55), offensive.analysis, [], eA);
   const evalB = judgeMatchDecision(snap, makeProfile('Equilibrado', 70, 55), offensive.analysis, [], eB);
   assert.deepEqual(evalA, evalB);
+});
+
+test('bench compatibility strictly requires natural (1.0) or explicit secondary (0.92) position', () => {
+  const natural = makePlayer('nat', 'LD', 'Lateral Ofensivo', null);
+  const secondary = makePlayer('sec', 'ZAG', 'Zagueiro Construtor', null, {
+    secondaryPositions: ['LD'],
+  });
+  const incompatible = makePlayer('inc', 'ATA', 'Centroavante Fixo', null, {
+    secondaryPositions: ['PE'],
+  });
+
+  assert.equal(getPlayerFitForPosition(natural, 'LD'), 1.0);
+  assert.equal(getPlayerFitForPosition(secondary, 'LD'), 0.92);
+  assert.equal(getPlayerFitForPosition(incompatible, 'LD'), 0);
+
+  // When an exhausted starter has NO compatible bench replacement, no substitution is proposed
+  const snap = makeSnapshot({ minute: 70, scoreDiff: 0 });
+  const tiredLd = snap.ownTeam.players.find((p) => p.playerId === 'ld')!;
+  tiredLd.fitness = 55;
+  snap.ownTeam.players = snap.ownTeam.players.filter(
+    (p) => p.status !== 'bench' || p.playerId === 'b_ata',
+  );
+  const analysis = perceiveMatchSnapshot(snap, makeProfile('Equilibrado', 95, 95), NEUTRAL_ENTROPY);
+  assert.ok(analysis.diagnostics.some((d) => d.type === 'fatigue' && d.affectedPlayerId === 'ld'));
+  const judgment = judgeMatchDecision(snap, makeProfile('Equilibrado', 95, 95), analysis, [], NEUTRAL_ENTROPY);
+  assert.notEqual(judgment.decision.type, 'substitution');
+});
+
+test('judgeMatchDecision throws explicitly when judgmentRolls is insufficient (no modulo reuse)', () => {
+  const snap = makeSnapshot({ minute: 65, scoreDiff: -1 });
+  snap.ownTeam.score = 0;
+  snap.opponentTeam.score = 1;
+  snap.ownTeam.momentaryStats.shots = 2;
+  snap.ownTeam.momentaryStats.xg = 0.2;
+  const analysis = perceiveMatchSnapshot(snap, makeProfile('Ofensivo', 90, 90), NEUTRAL_ENTROPY);
+  assert.throws(
+    () =>
+      judgeMatchDecision(snap, makeProfile('Ofensivo', 90, 90), analysis, [], {
+        perceptionRolls: NEUTRAL_ENTROPY.perceptionRolls,
+        falsePositiveRolls: NEUTRAL_ENTROPY.falsePositiveRolls,
+        judgmentRolls: [0.5],
+      }),
+    /Insufficient deterministic rolls in judgmentRolls/,
+  );
 });
 
 test('simulateMatch records 8 evaluations and 8 not_validated, non-executed decision records for both coaches', () => {
