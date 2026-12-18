@@ -79,6 +79,7 @@ import {
   hireClubStaffMember,
   refreshStaffMarket,
 } from './engine/staffMarketEngine';
+import { ensureCoachCompetencies } from './engine/coachDecisionInfrastructure';
 import {
   COACH_CONTACT_ID,
   createInitialConversations,
@@ -242,8 +243,11 @@ function migrateParsedSave(parsed: GameState | null | undefined): GameState | nu
           club?.reputation,
         );
       }
-      if (parsed.owner.coach && parsed.owner.coach.trust === undefined) {
-        parsed.owner.coach.trust = 76;
+      if (parsed.owner.coach) {
+        if (parsed.owner.coach.trust === undefined) {
+          parsed.owner.coach.trust = 76;
+        }
+        parsed.owner.coach = ensureCoachCompetencies(parsed.owner.coach);
       }
       if (!parsed.playerTrust) {
         parsed.playerTrust = {};
@@ -1915,7 +1919,7 @@ export default function App() {
 
       {/* Active View */}
       <main className="p-4 sm:p-6 lg:p-8 pb-24 md:pb-10 max-w-7xl w-full mx-auto flex-1">
-        {(activeTab === 'match_report' || activeTab === 'match3d') && (
+        {activeTab === 'match_report' && (
           <PostMatchReportView
             state={gameState}
             fixture={selectedReportFixture}

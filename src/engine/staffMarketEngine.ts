@@ -21,6 +21,10 @@ import {
 } from './governanceEngine';
 import { prependNewsArticles } from './newsEngine';
 import { formatMoney } from '../utils/format';
+import {
+  deriveCoachCompetencies,
+  ensureCoachCompetencies,
+} from './coachDecisionInfrastructure';
 
 export const ALL_STAFF_ROLES: ClubEmployeeRole[] = [
   'Diretor de Futebol',
@@ -397,6 +401,7 @@ export function createInterimCoach(preferredFormation: FormationKey): ClubStaffC
     weeklyWage: 0,
     trust: 70,
     isInterim: true,
+    competencies: deriveCoachCompetencies(62, 'Equilibrado', true),
   };
 }
 
@@ -490,6 +495,7 @@ export function generateProceduralInitialCoach(
     weeklyWage: computeCoachWeeklyWage(rating),
     trust: clamp(74 + Math.floor(rng() * 8), 70, 82),
     isInterim: false,
+    competencies: deriveCoachCompetencies(rating, style, false),
   };
 }
 
@@ -661,6 +667,7 @@ export function generateStaffMarket(params: {
       weeklyWage,
       signingFee,
       experienceLabel: computeExperienceLabel(rating, age, true),
+      competencies: deriveCoachCompetencies(rating, style, false),
     };
   });
 
@@ -723,6 +730,11 @@ export function generateStaffMarket(params: {
  * Idempotent migration ensuring every save has a populated `staffMarket`.
  */
 export function ensureStaffMarketState(state: GameState): GameState {
+  const normalizedCoach = state.owner?.coach
+    ? ensureCoachCompetencies(state.owner.coach)
+    : state.owner?.coach;
+  const coachChanged = normalizedCoach !== state.owner?.coach;
+
   if (
     state.staffMarket &&
     Array.isArray(state.staffMarket.coaches) &&
@@ -730,15 +742,34 @@ export function ensureStaffMarketState(state: GameState): GameState {
     Array.isArray(state.staffMarket.employees) &&
     state.staffMarket.employees.length > 0
   ) {
-    return state;
+    let anyCandidateChanged = false;
+    const normalizedCoaches = state.staffMarket.coaches.map((c) => {
+      const nextC = ensureCoachCompetencies(c);
+      if (nextC !== c) anyCandidateChanged = true;
+      return nextC;
+    });
+    if (!coachChanged && !anyCandidateChanged) {
+      return state;
+    }
+    return {
+      ...state,
+      owner: coachChanged ? { ...state.owner, coach: normalizedCoach } : state.owner,
+      staffMarket: anyCandidateChanged
+        ? { ...state.staffMarket, coaches: normalizedCoaches }
+        : state.staffMarket,
+    };
   }
 
   const club = state.clubs[state.userClubId];
-  if (!club) return state;
+  if (!club) {
+    return coachChanged
+      ? { ...state, owner: { ...state.owner, coach: normalizedCoach } }
+      : state;
+  }
 
   const excludeNames = [
     state.owner.name,
-    state.owner.coach?.name,
+    normalizedCoach?.name,
     ...(state.owner.staff || []).map((s) => s.name),
     state.clubPresident?.identity?.name,
   ].filter((n): n is string => Boolean(n));
@@ -754,6 +785,7 @@ export function ensureStaffMarketState(state: GameState): GameState {
 
   return {
     ...state,
+    owner: coachChanged ? { ...state.owner, coach: normalizedCoach } : state.owner,
     staffMarket,
   };
 }

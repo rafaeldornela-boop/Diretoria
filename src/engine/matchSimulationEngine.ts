@@ -31,6 +31,25 @@ import {
 } from './tacticsEngine';
 import { isSeniorSquadPlayer } from './worldPopulationEngine';
 import type { MatchBehavioralModifiers } from './playerBehaviorEngine';
+import type {
+  CoachDecision,
+  CoachMatchMemory,
+  CoachMatchProfile,
+  CoachMatchSnapshot,
+  CoachPlayerSnapshot,
+  CoachTeamSnapshot,
+} from '../types/coachDecision';
+import {
+  buildCoachMatchProfile,
+  buildDeterministicOpponentCoach,
+  computePerformanceDelta,
+  createCoachEvaluationId,
+  createCoachRngStream,
+  createEmptyCoachMatchMemory,
+} from './coachDecisionInfrastructure';
+import { createMatchRng, deriveMatchSeed } from './matchSeed';
+
+export { createMatchRng, deriveMatchSeed };
 
 export interface PlayerMatchStatSummary {
   minutes: number;
@@ -65,6 +84,9 @@ export interface MatchSimulationContext {
   rng?: () => number;
   homeBehavioral?: MatchBehavioralModifiers;
   awayBehavioral?: MatchBehavioralModifiers;
+  homeCoach?: CoachMatchProfile;
+  awayCoach?: CoachMatchProfile;
+  onSnapshotObservation?: (snapshot: CoachMatchSnapshot) => void;
 }
 
 export interface MatchSimulationOutput {
@@ -78,6 +100,14 @@ export interface MatchSimulationOutput {
   events: MatchEvent[];
   playerMatchStats: Record<string, PlayerMatchStatSummary>;
   report?: MatchReport;
+  coachProfiles?: {
+    home: CoachMatchProfile;
+    away: CoachMatchProfile;
+  };
+  coachMemory?: {
+    home: CoachMatchMemory;
+    away: CoachMatchMemory;
+  };
 }
 
 interface SimPlayerState {
@@ -158,30 +188,6 @@ function round1(val: number): number {
 
 function round2(val: number): number {
   return Math.round(val * 100) / 100;
-}
-
-export function deriveMatchSeed(
-  fixtureId: string,
-  season = 1,
-  worldSeed = 2026,
-): number {
-  const raw = `${worldSeed}:${season}:${fixtureId}`;
-  let hash = 2166136261 >>> 0;
-  for (let i = 0; i < raw.length; i++) {
-    hash ^= raw.charCodeAt(i);
-    hash = Math.imul(hash, 16777619) >>> 0;
-  }
-  return hash >>> 0;
-}
-
-export function createMatchRng(seed: number): () => number {
-  let t = seed >>> 0;
-  return () => {
-    t = (t + 0x6d2b79f5) >>> 0;
-    let x = Math.imul(t ^ (t >>> 15), 1 | t);
-    x ^= x + Math.imul(x ^ (x >>> 7), 61 | x);
-    return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
-  };
 }
 
 function getThird(x: number): PitchThird {
@@ -1143,6 +1149,526 @@ function resolvePenaltyShootout(
   };
 }
 
+function calculateMomentaryPlayerRating(
+  p: SimPlayerState,
+  teamGoals: number,
+  oppGoals: number,
+  currentMinute: number,
+): number {
+  const effectiveEnd = p.onPitch && !p.sentOff ? currentMinute : p.exitedMinute;
+  const minutes = Math.max(1, effectiveEnd - p.enteredMinute);
+  const minuteScale = clamp(minutes / 90, 0.25, 1.0);
+  const isGk = p.slotPos === 'GOL';
+  const isDef = p.slotPos === 'ZAG' || p.slotPos === 'LE' || p.slotPos === 'LD';
+  const isMid = p.slotPos === 'VOL' || p.slotPos === 'MC' || p.slotPos === 'MEI';
+
+  const base = minutes >= 20 ? 6.2 : 6.0;
+
+  let offensive = 0;
+  if (p.goals > 0) {
+    offensive += Math.min(2.6, p.goals * 1.02 - Math.max(0, p.goals - 2) * 0.25);
+  }
+  offensive += Math.min(0.45, p.shotsOnTarget * 0.11);
+  offensive += Math.min(0.35, p.xg * 0.3);
+  offensive -= Math.min(0.65, p.bigChancesMissed * 0.28);
+
+  let playmaking = 0;
+  playmaking += Math.min(1.6, p.assists * 0.72);
+  playmaking += Math.min(0.6, p.keyPasses * 0.16);
+  playmaking += Math.min(0.35, p.xa * 0.35);
+  playmaking += Math.min(0.35, p.dribblesWon * 0.09);
+  if (p.passesAttempted >= 8) {
+    const acc = p.passesCompleted / p.passesAttempted;
+    const expectedAcc = isGk ? 0.72 : isDef ? 0.8 : isMid ? 0.81 : 0.74;
+    playmaking +=
+      clamp((acc - expectedAcc) * 1.6, -0.35, 0.42) * clamp(p.passesAttempted / 30, 0.4, 1.0);
+  }
+
+  let defensive = 0;
+  defensive += Math.min(0.75, p.tackles * 0.13);
+  defensive += Math.min(0.7, p.interceptions * 0.13);
+  defensive += clamp((p.duelsWon - p.duelsLost) * 0.055, -0.38, 0.45);
+  if (isGk) {
+    defensive += Math.min(1.45, p.saves * 0.26);
+    defensive -= Math.min(1.2, p.goalsConceded * 0.26);
+  } else if (isDef) {
+    defensive -= Math.min(0.8, p.goalsConceded * 0.14);
+  }
+
+  let discipline = 0;
+  discipline -= Math.min(0.35, p.foulsCommitted * 0.05);
+  discipline -= p.yellowCards * 0.28;
+  discipline -= p.redCards * 1.4;
+
+  const resultImpact =
+    (teamGoals > oppGoals ? 0.25 : teamGoals < oppGoals ? -0.22 : 0.02) * minuteScale;
+
+  const raw = base + offensive + playmaking + defensive + discipline + resultImpact;
+  return round1(clamp(raw, 3.8, 9.9));
+}
+
+function buildCoachTeamSnapshot(
+  rt: TeamRuntime,
+  oppRt: TeamRuntime,
+  teamGoals: number,
+  oppGoals: number,
+  minute: number,
+): CoachTeamSnapshot {
+  const totalPossUnits = rt.possessionUnits + oppRt.possessionUnits;
+  const possessionPct =
+    totalPossUnits > 0
+      ? clamp(Math.round((rt.possessionUnits / totalPossUnits) * 100), 25, 75)
+      : 50;
+
+  const passAccuracyPct =
+    rt.stats.passesAttempted > 0
+      ? Math.round((rt.stats.passesCompleted / rt.stats.passesAttempted) * 100)
+      : 0;
+
+  const activePlayers = getActivePlayers(rt);
+  const averageFitness =
+    activePlayers.length > 0
+      ? round1(activePlayers.reduce((sum, p) => sum + p.fitness, 0) / activePlayers.length)
+      : 0;
+
+  const lineupSnapshots: CoachPlayerSnapshot[] = rt.lineup.map((p) => {
+    const isStillActive = p.onPitch && !p.sentOff;
+    const effectiveEnd = isStillActive ? minute : p.exitedMinute;
+    const pPassAcc =
+      p.passesAttempted > 0 ? Math.round((p.passesCompleted / p.passesAttempted) * 100) : 0;
+
+    return {
+      playerId: p.player.id,
+      name: p.player.name,
+      naturalPosition: p.player.position,
+      secondaryPositions: [...(p.player.secondaryPositions || [])],
+      matchPosition: p.slotPos,
+      assignedRole: p.role,
+      positionalCompatibility: round2(p.fitFactor),
+      slotIndex: p.slotIndex,
+      status: p.sentOff ? 'sent_off' : p.onPitch ? 'on_pitch' : 'subbed_off',
+      onPitch: p.onPitch,
+      started: p.started,
+      sentOff: p.sentOff,
+      injured: p.injured,
+      enteredMinute: p.enteredMinute,
+      exitedMinute: isStillActive ? null : p.exitedMinute,
+      minutesPlayed: Math.max(0, effectiveEnd - p.enteredMinute),
+      fitness: round1(p.fitness),
+      overall: p.player.overall,
+      availableForSubstitution: isStillActive,
+      livePerformanceScore: calculateMomentaryPlayerRating(p, teamGoals, oppGoals, minute),
+      stats: {
+        goals: p.goals,
+        assists: p.assists,
+        xg: round2(p.xg),
+        xa: round2(p.xa),
+        shots: p.shots,
+        shotsOnTarget: p.shotsOnTarget,
+        keyPasses: p.keyPasses,
+        passesAttempted: p.passesAttempted,
+        passesCompleted: p.passesCompleted,
+        passAccuracyPct: pPassAcc,
+        tackles: p.tackles,
+        interceptions: p.interceptions,
+        duelsWon: p.duelsWon,
+        duelsLost: p.duelsLost,
+        foulsCommitted: p.foulsCommitted,
+        saves: p.saves,
+        goalsConceded: p.goalsConceded,
+        yellowCards: p.yellowCards,
+        redCards: p.redCards,
+        offensiveActions: p.offensiveActions,
+        defensiveActions: p.defensiveActions,
+      },
+    };
+  });
+
+  const benchSnapshots: CoachPlayerSnapshot[] = rt.bench.map((b) => ({
+    playerId: b.id,
+    name: b.name,
+    naturalPosition: b.position,
+    secondaryPositions: [...(b.secondaryPositions || [])],
+    matchPosition: b.position,
+    assignedRole: b.role,
+    positionalCompatibility: 1.0,
+    slotIndex: null,
+    status: 'bench',
+    onPitch: false,
+    started: false,
+    sentOff: false,
+    injured: false,
+    enteredMinute: 0,
+    exitedMinute: null,
+    minutesPlayed: 0,
+    fitness: round1(clamp(b.fitness ?? 92, 65, 100)),
+    overall: b.overall,
+    availableForSubstitution: rt.subsUsed < 5,
+    livePerformanceScore: 6.0,
+    stats: {
+      goals: 0,
+      assists: 0,
+      xg: 0,
+      xa: 0,
+      shots: 0,
+      shotsOnTarget: 0,
+      keyPasses: 0,
+      passesAttempted: 0,
+      passesCompleted: 0,
+      passAccuracyPct: 0,
+      tackles: 0,
+      interceptions: 0,
+      duelsWon: 0,
+      duelsLost: 0,
+      foulsCommitted: 0,
+      saves: 0,
+      goalsConceded: 0,
+      yellowCards: 0,
+      redCards: 0,
+      offensiveActions: 0,
+      defensiveActions: 0,
+    },
+  }));
+
+  const tacticsCopy: TacticsConfig = {
+    formation: rt.tactics.formation,
+    mentality: rt.tactics.mentality,
+    defensiveLine: rt.tactics.defensiveLine,
+    pressing: rt.tactics.pressing,
+    passingStyle: rt.tactics.passingStyle,
+    tempo: rt.tactics.tempo,
+    width: rt.tactics.width,
+    starterIds: [...rt.tactics.starterIds],
+    benchIds: [...rt.tactics.benchIds],
+    slotRoles: { ...rt.tactics.slotRoles },
+  };
+
+  return {
+    clubId: rt.club.id,
+    side: rt.side,
+    score: teamGoals,
+    formation: rt.tactics.formation,
+    tactics: tacticsCopy,
+    substitutionsUsed: rt.subsUsed,
+    substitutionsRemaining: Math.max(0, 5 - rt.subsUsed),
+    activePlayerCount: activePlayers.length,
+    averageFitness,
+    momentaryStats: {
+      possessionPct,
+      shots: rt.stats.shots,
+      shotsOnTarget: rt.stats.shotsOnTarget,
+      shotsOffTarget: rt.stats.shotsOffTarget,
+      bigChances: rt.stats.bigChances,
+      bigChancesMissed: rt.stats.bigChancesMissed,
+      xg: round2(rt.stats.xg),
+      passesAttempted: rt.stats.passesAttempted,
+      passesCompleted: rt.stats.passesCompleted,
+      passAccuracyPct,
+      tackles: rt.stats.tackles,
+      interceptions: rt.stats.interceptions,
+      corners: rt.stats.corners,
+      fouls: rt.stats.fouls,
+      yellowCards: rt.stats.yellowCards,
+      redCards: rt.stats.redCards,
+      saves: rt.stats.saves,
+      counterAttacks: rt.stats.counterAttacks,
+      setPieces: rt.stats.setPieces,
+    },
+    players: [...lineupSnapshots, ...benchSnapshots],
+  };
+}
+
+function buildCoachMatchSnapshot(params: {
+  fixtureId: string;
+  season: number;
+  isKnockout: boolean;
+  minute: number;
+  evaluationIndex: number;
+  ownRt: TeamRuntime;
+  oppRt: TeamRuntime;
+  ownGoals: number;
+  oppGoals: number;
+  previousSnapshot: CoachMatchSnapshot | null;
+}): CoachMatchSnapshot {
+  const ownTeam = buildCoachTeamSnapshot(
+    params.ownRt,
+    params.oppRt,
+    params.ownGoals,
+    params.oppGoals,
+    params.minute,
+  );
+  const opponentTeam = buildCoachTeamSnapshot(
+    params.oppRt,
+    params.ownRt,
+    params.oppGoals,
+    params.ownGoals,
+    params.minute,
+  );
+  const scoreDiff = params.ownGoals - params.oppGoals;
+  const deltaFromPrevious = computePerformanceDelta(
+    {
+      minute: params.minute,
+      scoreDiff,
+      ownTeam,
+      opponentTeam,
+    },
+    params.previousSnapshot,
+  );
+
+  return {
+    evaluationId: createCoachEvaluationId(
+      params.fixtureId,
+      params.ownRt.side,
+      params.minute,
+      params.evaluationIndex,
+    ),
+    evaluationIndex: params.evaluationIndex,
+    fixtureId: params.fixtureId,
+    season: params.season,
+    minute: params.minute,
+    isKnockout: params.isKnockout,
+    ownSide: params.ownRt.side,
+    scoreDiff,
+    ownTeam,
+    opponentTeam,
+    deltaFromPrevious,
+  };
+}
+
+function validateCoachDecision(
+  decision: CoachDecision,
+  rt: TeamRuntime,
+): { accepted: boolean; rejectionReason?: string } {
+  switch (decision.type) {
+    case 'no_action':
+      return { accepted: true };
+    case 'substitution': {
+      if (rt.subsUsed >= 5) {
+        return { accepted: false, rejectionReason: 'Limite de 5 substituições atingido.' };
+      }
+      const outPlayer = rt.lineup.find((p) => p.player.id === decision.outPlayerId);
+      if (!outPlayer || !outPlayer.onPitch || outPlayer.sentOff) {
+        return {
+          accepted: false,
+          rejectionReason: 'Jogador indicado para sair não está ativo em campo.',
+        };
+      }
+      const inPlayer = rt.bench.find((b) => b.id === decision.inPlayerId);
+      if (!inPlayer) {
+        return {
+          accepted: false,
+          rejectionReason: 'Jogador indicado para entrar não está disponível no banco.',
+        };
+      }
+      return { accepted: true };
+    }
+    case 'tactical_adjustment': {
+      const c = decision.changes;
+      if (
+        !c.mentality &&
+        !c.pressing &&
+        !c.defensiveLine &&
+        !c.width &&
+        !c.tempo &&
+        !c.passingStyle
+      ) {
+        return { accepted: false, rejectionReason: 'Nenhuma alteração tática informada.' };
+      }
+      return { accepted: true };
+    }
+    case 'formation_change': {
+      if (!FORMATION_SLOTS[decision.newFormation]) {
+        return { accepted: false, rejectionReason: 'Formação tática inválida.' };
+      }
+      return { accepted: true };
+    }
+    case 'role_or_position_adjustment': {
+      if (decision.slotIndex < 0 || decision.slotIndex > 10) {
+        return { accepted: false, rejectionReason: 'Índice de slot tático inválido.' };
+      }
+      const target = rt.lineup.find(
+        (p) => p.player.id === decision.playerId && p.onPitch && !p.sentOff,
+      );
+      if (!target) {
+        return {
+          accepted: false,
+          rejectionReason: 'Jogador alvo do ajuste não está ativo em campo.',
+        };
+      }
+      if (!decision.newPosition && !decision.newRole) {
+        return {
+          accepted: false,
+          rejectionReason: 'Nenhuma nova posição ou função informada.',
+        };
+      }
+      return { accepted: true };
+    }
+  }
+}
+
+function applyCoachDecision(
+  decision: CoachDecision,
+  rt: TeamRuntime,
+  players: Record<string, Player>,
+  minute: number,
+  events: MatchEvent[],
+  rng: () => number,
+): { accepted: boolean; rejectionReason?: string; executed: boolean } {
+  const validation = validateCoachDecision(decision, rt);
+  if (!validation.accepted) {
+    return {
+      accepted: false,
+      rejectionReason: validation.rejectionReason,
+      executed: false,
+    };
+  }
+
+  if (decision.type === 'no_action') {
+    return { accepted: true, executed: false };
+  }
+
+  if (decision.type === 'tactical_adjustment') {
+    rt.tactics = {
+      ...rt.tactics,
+      ...decision.changes,
+    };
+    const metrics = computeTacticalMetrics(rt.tactics, players);
+    rt.attackPower = metrics.attackPower;
+    rt.midfieldControl = metrics.midfieldControl;
+    rt.defenseSolidity = metrics.defenseSolidity;
+    rt.pressingIntensity = metrics.pressingIntensity;
+    rt.compactness = metrics.compactness;
+    rt.widthSpread = metrics.widthSpread;
+    return { accepted: true, executed: true };
+  }
+
+  if (decision.type === 'role_or_position_adjustment') {
+    const target = rt.lineup.find(
+      (p) => p.player.id === decision.playerId && p.onPitch && !p.sentOff,
+    )!;
+    if (decision.newPosition) {
+      target.slotPos = decision.newPosition;
+      target.fitFactor = getPositionFitFactor(target.player, decision.newPosition);
+    }
+    if (decision.newRole) {
+      target.role = decision.newRole;
+      rt.tactics.slotRoles[target.slotIndex] = decision.newRole;
+    }
+    const slots = FORMATION_SLOTS[rt.tactics.formation];
+    const slot = slots[target.slotIndex] || slots[slots.length - 1];
+    const coord = computeRoleAdjustedCoord(slot, target.role, rt.tactics, rt.side);
+    target.baseX = coord.x;
+    target.baseY = coord.y;
+    return { accepted: true, executed: true };
+  }
+
+  if (decision.type === 'formation_change') {
+    const slots = FORMATION_SLOTS[decision.newFormation];
+    rt.tactics = {
+      ...rt.tactics,
+      formation: decision.newFormation,
+    };
+    const active = getActivePlayers(rt);
+    for (const p of active) {
+      const slot = slots[p.slotIndex] || slots[slots.length - 1];
+      p.slotPos = slot.position;
+      p.fitFactor = getPositionFitFactor(p.player, slot.position);
+      const coord = computeRoleAdjustedCoord(slot, p.role, rt.tactics, rt.side);
+      p.baseX = coord.x;
+      p.baseY = coord.y;
+    }
+    const metrics = computeTacticalMetrics(rt.tactics, players);
+    rt.attackPower = metrics.attackPower;
+    rt.midfieldControl = metrics.midfieldControl;
+    rt.defenseSolidity = metrics.defenseSolidity;
+    rt.pressingIntensity = metrics.pressingIntensity;
+    rt.compactness = metrics.compactness;
+    rt.widthSpread = metrics.widthSpread;
+    return { accepted: true, executed: true };
+  }
+
+  // Substitution
+  const outPlayer = rt.lineup.find((p) => p.player.id === decision.outPlayerId)!;
+  const inPlayer = rt.bench.find((b) => b.id === decision.inPlayerId)!;
+  const slotIndex = decision.targetSlotIndex ?? outPlayer.slotIndex;
+  const slots = FORMATION_SLOTS[rt.tactics.formation];
+  const slot = slots[slotIndex] || slots[slots.length - 1];
+  const targetPos = decision.targetPosition ?? outPlayer.slotPos;
+  const targetRole = decision.targetRole ?? outPlayer.role;
+
+  rt.bench = rt.bench.filter((b) => b.id !== inPlayer.id);
+  outPlayer.onPitch = false;
+  outPlayer.exitedMinute = minute;
+
+  const coord = computeRoleAdjustedCoord(slot, targetRole, rt.tactics, rt.side);
+  const subInState: SimPlayerState = {
+    player: inPlayer,
+    team: rt.side,
+    slotIndex,
+    slotPos: targetPos,
+    role: targetRole,
+    baseX: coord.x,
+    baseY: coord.y,
+    fitFactor: getPositionFitFactor(inPlayer, targetPos),
+    dayFormFactor: getPlayerDayFactor(inPlayer, rng, rt.behavioral),
+    onPitch: true,
+    started: false,
+    sentOff: false,
+    injured: false,
+    injuryRounds: 0,
+    enteredMinute: minute,
+    exitedMinute: 90,
+    fitness: clamp(inPlayer.fitness ?? 92, 65, 100),
+    goals: 0,
+    assists: 0,
+    xg: 0,
+    xa: 0,
+    shots: 0,
+    shotsOnTarget: 0,
+    bigChancesMissed: 0,
+    keyPasses: 0,
+    passesAttempted: 0,
+    passesCompleted: 0,
+    dribblesWon: 0,
+    duelsWon: 0,
+    duelsLost: 0,
+    tackles: 0,
+    interceptions: 0,
+    foulsCommitted: 0,
+    saves: 0,
+    goalsConceded: 0,
+    yellowCards: 0,
+    redCards: 0,
+    offensiveActions: 0,
+    defensiveActions: 0,
+    sumX: 0,
+    sumY: 0,
+    posSamples: 0,
+    heatmap: new Array(24).fill(0),
+  };
+
+  addSpatialSample(subInState, rt, coord.x, coord.y, 1.2);
+  rt.lineup.push(subInState);
+  rt.subsUsed++;
+  rt.stats.substitutionsUsed = rt.subsUsed;
+
+  events.push({
+    id: `ev_sub_${rt.side}_${minute}_${rt.subsUsed}`,
+    minute,
+    team: rt.side,
+    type: 'substitution',
+    playerId: inPlayer.id,
+    playerName: inPlayer.name,
+    secondaryPlayerId: outPlayer.player.id,
+    secondaryPlayerName: outPlayer.player.name,
+    description: `Substituição no ${rt.club.shortName}: entra ${inPlayer.name} no lugar de ${outPlayer.player.name}.`,
+    x: coord.x,
+    y: coord.y,
+  });
+
+  return { accepted: true, executed: true };
+}
+
 export function simulateMatch(
   fixture: Fixture,
   clubs: Record<string, Club>,
@@ -1157,6 +1683,46 @@ export function simulateMatch(
 
   const homeClub = clubs[fixture.homeClubId];
   const awayClub = clubs[fixture.awayClubId];
+
+  const homeCoachProfile =
+    context.homeCoach ??
+    buildCoachMatchProfile(
+      buildDeterministicOpponentCoach(homeClub, season, worldSeed),
+      {
+        clubId: homeClub.id,
+        side: 'home',
+        season,
+        isUserClub: false,
+      },
+    );
+  const awayCoachProfile =
+    context.awayCoach ??
+    buildCoachMatchProfile(
+      buildDeterministicOpponentCoach(awayClub, season, worldSeed),
+      {
+        clubId: awayClub.id,
+        side: 'away',
+        season,
+        isUserClub: false,
+      },
+    );
+
+  // Independent deterministic RNG streams per team (never consume main simulation rng, never exposed to coach core)
+  const _homeCoachRng = createCoachRngStream(seed, 'home');
+  const _awayCoachRng = createCoachRngStream(seed, 'away');
+  void _homeCoachRng;
+  void _awayCoachRng;
+
+  let homeCoachMemory = createEmptyCoachMatchMemory({
+    fixtureId: fixture.id,
+    season,
+    profile: homeCoachProfile,
+  });
+  let awayCoachMemory = createEmptyCoachMatchMemory({
+    fixtureId: fixture.id,
+    season,
+    profile: awayCoachProfile,
+  });
 
   const homeRt = buildTeamRuntime(
     'home',
@@ -1605,6 +2171,50 @@ export function simulateMatch(
       applyFitnessDrain(homeRt, deltaMin);
       applyFitnessDrain(awayRt, deltaMin);
       prevMinute = minute;
+    }
+
+    if (
+      context.onSnapshotObservation &&
+      ((minute >= 30 && homeCoachMemory.evaluationsCount === 0) ||
+        (minute >= 65 && homeCoachMemory.evaluationsCount === 1))
+    ) {
+      const homeSnap = buildCoachMatchSnapshot({
+        fixtureId: fixture.id,
+        season,
+        isKnockout: Boolean(fixture.isKnockout),
+        minute,
+        evaluationIndex: homeCoachMemory.evaluationsCount + 1,
+        ownRt: homeRt,
+        oppRt: awayRt,
+        ownGoals: homeGoals,
+        oppGoals: awayGoals,
+        previousSnapshot: homeCoachMemory.lastSnapshot,
+      });
+      homeCoachMemory = {
+        ...homeCoachMemory,
+        evaluationsCount: homeCoachMemory.evaluationsCount + 1,
+        lastSnapshot: homeSnap,
+      };
+      context.onSnapshotObservation(homeSnap);
+
+      const awaySnap = buildCoachMatchSnapshot({
+        fixtureId: fixture.id,
+        season,
+        isKnockout: Boolean(fixture.isKnockout),
+        minute,
+        evaluationIndex: awayCoachMemory.evaluationsCount + 1,
+        ownRt: awayRt,
+        oppRt: homeRt,
+        ownGoals: awayGoals,
+        oppGoals: homeGoals,
+        previousSnapshot: awayCoachMemory.lastSnapshot,
+      });
+      awayCoachMemory = {
+        ...awayCoachMemory,
+        evaluationsCount: awayCoachMemory.evaluationsCount + 1,
+        lastSnapshot: awaySnap,
+      };
+      context.onSnapshotObservation(awaySnap);
     }
 
     // Tactical substitutions window (58' - 86')
@@ -2475,5 +3085,13 @@ export function simulateMatch(
     events,
     playerMatchStats,
     report,
+    coachProfiles: {
+      home: homeCoachProfile,
+      away: awayCoachProfile,
+    },
+    coachMemory: {
+      home: homeCoachMemory,
+      away: awayCoachMemory,
+    },
   };
 }

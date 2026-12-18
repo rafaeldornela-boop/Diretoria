@@ -30,7 +30,7 @@ interface OverviewAndSquadViewProps {
   pendingProposalsCount: number;
   delegateCoach: boolean;
   newsFeed: NewsArticle[];
-  onPlayMatch3D: () => void;
+  onPlayMatch: () => void;
   onSimulateRound: () => void;
   onSimulateToSeasonEnd: () => void;
   onOpenHometown: () => void;
@@ -59,7 +59,7 @@ export const OverviewAndSquadView: React.FC<OverviewAndSquadViewProps> = ({
   pendingProposalsCount,
   delegateCoach,
   newsFeed,
-  onPlayMatch3D,
+  onPlayMatch,
   onSimulateRound,
   onSimulateToSeasonEnd,
   onOpenHometown,
@@ -208,11 +208,11 @@ export const OverviewAndSquadView: React.FC<OverviewAndSquadViewProps> = ({
               <>
                 <button
                   type="button"
-                  onClick={onPlayMatch3D}
+                  onClick={onPlayMatch}
                   className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold rounded-lg flex items-center gap-2 cursor-pointer whitespace-nowrap"
                 >
                   <Play className="w-4 h-4 fill-current" />
-                  Assistir em 3D
+                  Jogar Partida
                 </button>
                 <button
                   type="button"

@@ -23,7 +23,7 @@ import {
   getPlayerVisibilityAssessment,
   getSportingDirectorSquadNeeds,
 } from './scoutingEngine';
-import { LiveMatchEngine } from './liveMatchEngine';
+import { createMatchRng, simulateMatch } from './matchSimulationEngine';
 import {
   advanceRoundAndSimulateOthers,
   createNewGameState,
@@ -384,7 +384,7 @@ test('4. Scouting multi-fonte: Olheiros com incerteza real, Observador progressi
   assert.ok(state.scoutReports.some((r) => r.playerId === externalTarget.id));
 });
 
-test('5. Motor de partida 3D (LiveMatchEngine) responde de verdade a atributos, fadiga/resistência, perfis e traços mentais', () => {
+test('5. Motor de partida oficial (simulateMatch) responde de verdade a atributos, fadiga/resistência, perfis e traços mentais', () => {
   const baseState = createNewGameState('flamengo');
   const homeClub: Club = structuredClone(baseState.clubs['flamengo']);
   const awayClub: Club = structuredClone(baseState.clubs['palmeiras']);
@@ -433,34 +433,58 @@ test('5. Motor de partida 3D (LiveMatchEngine) responde de verdade a atributos, 
   applyProfileToTeam(homeClub, true);
   applyProfileToTeam(awayClub, false);
 
+  const clubsMap: Record<string, Club> = {
+    ...baseState.clubs,
+    [homeClub.id]: homeClub,
+    [awayClub.id]: awayClub,
+  };
+
   let homeTotalGoals = 0;
   let awayTotalGoals = 0;
   let homeTotalShots = 0;
   let awayTotalShots = 0;
-  let homeEndFatigueSum = 0;
-  let awayEndFatigueSum = 0;
+  let homeEndFitnessSum = 0;
+  let awayEndFitnessSum = 0;
 
-  // Run 5 deterministic seeded full matches through LiveMatchEngine.step()
+  // Run 5 deterministic seeded full matches through simulateMatch()
   for (let m = 0; m < 5; m++) {
-    const engine = new LiveMatchEngine(homeClub, awayClub, customPlayers, homeClub.id, {
-      rng: createSeededRng(`match_attr_proof_${m}`),
-      isBigMatch: true,
-    });
+    const sim = simulateMatch(
+      {
+        id: `test_attr_fx_${m}`,
+        round: 1,
+        leagueId: homeClub.leagueId,
+        homeClubId: homeClub.id,
+        awayClubId: awayClub.id,
+        played: false,
+        homeGoals: null,
+        awayGoals: null,
+        homeXg: 0,
+        awayXg: 0,
+        isKnockout: true,
+      },
+      clubsMap,
+      customPlayers,
+      {
+        season: 1,
+        worldSeed: 3000 + m,
+        rng: createMatchRng(3000 + m),
+        includeFullReport: true,
+      },
+    );
 
-    for (let step = 0; step < 3000 && engine.state.phase !== 'fulltime'; step++) {
-      if (engine.state.phase === 'halftime') engine.resumeSecondHalf();
-      engine.step(0.15, 2.0);
-    }
+    homeTotalGoals += sim.homeGoals;
+    awayTotalGoals += sim.awayGoals;
+    homeTotalShots += sim.report!.teamStats.home.shots;
+    awayTotalShots += sim.report!.teamStats.away.shots;
 
-    homeTotalGoals += engine.state.homeGoals;
-    awayTotalGoals += engine.state.awayGoals;
-    homeTotalShots += engine.state.homeShots;
-    awayTotalShots += engine.state.awayShots;
-
-    const homeField = engine.state.homeActors.filter((a) => a.slotIndex > 0);
-    const awayField = engine.state.awayActors.filter((a) => a.slotIndex > 0);
-    homeEndFatigueSum += homeField.reduce((s, a) => s + a.fatigue, 0) / homeField.length;
-    awayEndFatigueSum += awayField.reduce((s, a) => s + a.fatigue, 0) / awayField.length;
+    const homeOutfield = homeClub.tactics.starterIds.slice(1);
+    const awayOutfield = awayClub.tactics.starterIds.slice(1);
+    homeEndFitnessSum +=
+      homeOutfield.reduce((s, pid) => s + (sim.playerMatchStats[pid]?.endFitness ?? 80), 0) /
+      homeOutfield.length;
+    awayEndFitnessSum +=
+      awayOutfield.reduce((s, pid) => s + (sim.playerMatchStats[pid]?.endFitness ?? 80), 0) /
+      awayOutfield.length;
   }
 
   assert.ok(
@@ -472,8 +496,8 @@ test('5. Motor de partida 3D (LiveMatchEngine) responde de verdade a atributos, 
     `Time superior deve finalizar mais (${homeTotalShots} vs ${awayTotalShots})`,
   );
   assert.ok(
-    homeEndFatigueSum > awayEndFatigueSum + 10,
-    `Time com resistência 9,2 deve terminar com muito mais fôlego que resistência 3,6 (${(homeEndFatigueSum / 5).toFixed(1)} vs ${(awayEndFatigueSum / 5).toFixed(1)})`,
+    homeEndFitnessSum > awayEndFitnessSum + 5,
+    `Time com resistência 9,2 deve terminar com mais fôlego que resistência 3,6 (${(homeEndFitnessSum / 5).toFixed(1)} vs ${(awayEndFitnessSum / 5).toFixed(1)})`,
   );
 });
 

@@ -88,7 +88,6 @@ const WORKSPACE_TAB_LABELS: Record<WorkspaceTab, string> = {
   conversations: 'Conversas',
   news: 'Imprensa',
   match_report: 'Relatório',
-  match3d: 'Partida',
 };
 
 export const ClubHubView: React.FC<ClubHubViewProps> = ({

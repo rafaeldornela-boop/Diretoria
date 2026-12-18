@@ -1653,6 +1653,12 @@ export interface OwnerHeir {
   promotedToSquad?: boolean;
 }
 
+export interface CoachCompetencies {
+  perception: number; // 1-100
+  judgment: number; // 1-100
+  execution: number; // 1-100
+}
+
 export interface ClubStaffCoach {
   name: string;
   style: 'Ofensivo' | 'Equilibrado' | 'Posse & Base' | 'Defesa Sólida';
@@ -1661,6 +1667,7 @@ export interface ClubStaffCoach {
   weeklyWage: number;
   trust?: number; // 0-100 relationship with President
   isInterim?: boolean;
+  competencies?: CoachCompetencies;
 }
 
 export interface ClubSportingDirector {
@@ -1910,7 +1917,6 @@ export type WorkspaceTab =
   | 'conversations'
   | 'hometown'
   | 'tactics'
-  | 'match3d'
   | 'transfers'
   | 'scouting'
   | 'finances'

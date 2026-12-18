@@ -106,6 +106,10 @@ import {
   refreshStaffMarket,
 } from './staffMarketEngine';
 import { formatMoney } from '../utils/format';
+import {
+  buildCoachMatchProfile,
+  buildDeterministicOpponentCoach,
+} from './coachDecisionInfrastructure';
 
 export const TOTAL_SEASON_ROUNDS = 32;
 
@@ -915,12 +919,37 @@ export function advanceRoundAndSimulateOthers(
   const roundFixtures = working.fixtures.filter(
     (f) => f.round === working.currentRound && !f.played,
   );
+  const worldSeed = working.worldSeed ?? DEFAULT_WORLD_SEED;
   for (const fx of roundFixtures) {
     const isUserFx = fx.homeClubId === working.userClubId || fx.awayClubId === working.userClubId;
     const lgMeta = rankByLeague[fx.leagueId];
+    const homeIsUser = fx.homeClubId === working.userClubId;
+    const awayIsUser = fx.awayClubId === working.userClubId;
+    const homeCoach = buildCoachMatchProfile(
+      homeIsUser
+        ? working.owner.coach
+        : buildDeterministicOpponentCoach(working.clubs[fx.homeClubId], working.season, worldSeed),
+      {
+        clubId: fx.homeClubId,
+        side: 'home',
+        season: working.season,
+        isUserClub: homeIsUser,
+      },
+    );
+    const awayCoach = buildCoachMatchProfile(
+      awayIsUser
+        ? working.owner.coach
+        : buildDeterministicOpponentCoach(working.clubs[fx.awayClubId], working.season, worldSeed),
+      {
+        clubId: fx.awayClubId,
+        side: 'away',
+        season: working.season,
+        isUserClub: awayIsUser,
+      },
+    );
     const sim = simulateMatch(fx, working.clubs, working.players, {
       season: working.season,
-      worldSeed: working.worldSeed ?? DEFAULT_WORLD_SEED,
+      worldSeed,
       competitionName: fx.competitionName || leagueNameMap.get(fx.leagueId) || 'Campeonato',
       stageName: fx.stageName || `Rodada ${fx.round}`,
       homeRank: lgMeta?.ranks[fx.homeClubId],
@@ -928,13 +957,15 @@ export function advanceRoundAndSimulateOthers(
       leagueSize: lgMeta?.size,
       includeFullReport: isUserFx,
       homeBehavioral:
-        fx.homeClubId === working.userClubId
+        homeIsUser
           ? computeMatchBehavioralModifiers(working, fx.homeClubId)
           : undefined,
       awayBehavioral:
-        fx.awayClubId === working.userClubId
+        awayIsUser
           ? computeMatchBehavioralModifiers(working, fx.awayClubId)
           : undefined,
+      homeCoach,
+      awayCoach,
     });
     working = applyMatchResultToState(working, fx.id, sim);
   }

@@ -68,6 +68,10 @@ import {
   generateProceduralInitialStaff,
   getCoachSeveranceFee,
 } from './staffMarketEngine';
+import {
+  deriveCoachCompetencies,
+  ensureCoachCompetencies,
+} from './coachDecisionInfrastructure';
 
 export const TOWN_TIER_LABELS: Record<TownState['tier'], string> = {
   1: 'Vila Local',
@@ -170,6 +174,7 @@ export const AVAILABLE_COACHES: ClubStaffCoach[] = [
     rating: 82,
     preferredFormation: '4-2-3-1',
     weeklyWage: 58_000,
+    competencies: deriveCoachCompetencies(82, 'Posse & Base', false),
   },
   {
     name: 'Rogério Ceni',
@@ -177,6 +182,7 @@ export const AVAILABLE_COACHES: ClubStaffCoach[] = [
     rating: 84,
     preferredFormation: '4-3-3',
     weeklyWage: 85_000,
+    competencies: deriveCoachCompetencies(84, 'Ofensivo', false),
   },
   {
     name: 'Filipe Luís',
@@ -184,6 +190,7 @@ export const AVAILABLE_COACHES: ClubStaffCoach[] = [
     rating: 86,
     preferredFormation: '4-2-3-1',
     weeklyWage: 110_000,
+    competencies: deriveCoachCompetencies(86, 'Ofensivo', false),
   },
   {
     name: 'Léo Condé',
@@ -191,6 +198,7 @@ export const AVAILABLE_COACHES: ClubStaffCoach[] = [
     rating: 76,
     preferredFormation: '4-4-2',
     weeklyWage: 32_000,
+    competencies: deriveCoachCompetencies(76, 'Equilibrado', false),
   },
   {
     name: 'Itamar Schülle',
@@ -198,6 +206,7 @@ export const AVAILABLE_COACHES: ClubStaffCoach[] = [
     rating: 72,
     preferredFormation: '5-3-2',
     weeklyWage: 18_000,
+    competencies: deriveCoachCompetencies(72, 'Defesa Sólida', false),
   },
 ];
 
@@ -1114,14 +1123,16 @@ export function hireClubCoach(
     (p) => p.clubId === club.id && isSeniorSquadPlayer(p),
   );
   const { starterIds, benchIds } = autoPickBestLineup(squad, coach.preferredFormation);
+  const normalizedCoach = ensureCoachCompetencies(coach);
   const hiredCoach: ClubStaffCoach = {
-    name: coach.name,
-    style: coach.style,
-    rating: coach.rating,
-    preferredFormation: coach.preferredFormation,
-    weeklyWage: coach.weeklyWage,
+    name: normalizedCoach.name,
+    style: normalizedCoach.style,
+    rating: normalizedCoach.rating,
+    preferredFormation: normalizedCoach.preferredFormation,
+    weeklyWage: normalizedCoach.weeklyWage,
     trust: 78,
     isInterim: false,
+    competencies: { ...normalizedCoach.competencies! },
   };
 
   const nextFinances = [...auditedState.finances];
