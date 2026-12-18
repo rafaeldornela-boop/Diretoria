@@ -164,30 +164,102 @@ interface SimPlayerState {
   heatmap: number[]; // 6x4 = 24
 }
 
-type TacticalAdjustableField = keyof Pick<
+export type TacticalAdjustableField = keyof Pick<
   TacticsConfig,
   'mentality' | 'pressing' | 'defensiveLine' | 'width' | 'tempo' | 'passingStyle'
 >;
 
-interface TacticalFieldBlend<K extends TacticalAdjustableField = TacticalAdjustableField> {
-  from: TacticsConfig[K];
-  to: TacticsConfig[K];
-  factor: number; // 0.60..1.00 (1.0 for pre-match baseline)
-}
+export type TacticalFieldDistribution<K extends TacticalAdjustableField = TacticalAdjustableField> =
+  Partial<Record<TacticsConfig[K], number>>;
 
-type TacticalBlendMap = {
-  [K in TacticalAdjustableField]: TacticalFieldBlend<K>;
+export type TacticalBlendMap = {
+  [K in TacticalAdjustableField]: TacticalFieldDistribution<K>;
 };
+
+const WEIGHT_EPSILON = 1e-12;
 
 function createInitialTacticalBlend(tactics: TacticsConfig): TacticalBlendMap {
   return {
-    mentality: { from: tactics.mentality, to: tactics.mentality, factor: 1.0 },
-    pressing: { from: tactics.pressing, to: tactics.pressing, factor: 1.0 },
-    defensiveLine: { from: tactics.defensiveLine, to: tactics.defensiveLine, factor: 1.0 },
-    width: { from: tactics.width, to: tactics.width, factor: 1.0 },
-    tempo: { from: tactics.tempo, to: tactics.tempo, factor: 1.0 },
-    passingStyle: { from: tactics.passingStyle, to: tactics.passingStyle, factor: 1.0 },
+    mentality: { [tactics.mentality]: 1.0 },
+    pressing: { [tactics.pressing]: 1.0 },
+    defensiveLine: { [tactics.defensiveLine]: 1.0 },
+    width: { [tactics.width]: 1.0 },
+    tempo: { [tactics.tempo]: 1.0 },
+    passingStyle: { [tactics.passingStyle]: 1.0 },
   };
+}
+
+/**
+ * Transitions a normalized categorical distribution toward `target` with weight `factor`,
+ * preserving residual weights from all previous adjustments.
+ *
+ * Example with factor = 0.60:
+ *   Initial: { A: 1.0 }
+ *   A -> B:  { A: 0.40, B: 0.60 }
+ *   B -> C:  { A: 0.16, B: 0.24, C: 0.60 }
+ */
+export function applyTacticalFieldTransition<K extends TacticalAdjustableField>(
+  current: TacticalFieldDistribution<K>,
+  target: TacticsConfig[K],
+  factor: number,
+): TacticalFieldDistribution<K> {
+  const safeFactor = clamp(Number.isFinite(factor) ? factor : 1.0, 0, 1);
+  if (safeFactor >= 1.0) {
+    return { [target]: 1.0 } as TacticalFieldDistribution<K>;
+  }
+
+  const retainScale = 1 - safeFactor;
+  const raw: TacticalFieldDistribution<K> = {};
+  let sum = 0;
+
+  for (const [key, weight] of Object.entries(current) as Array<
+    [TacticsConfig[K], number | undefined]
+  >) {
+    if (typeof weight === 'number' && Number.isFinite(weight) && weight > 0) {
+      const scaled = weight * retainScale;
+      if (scaled > WEIGHT_EPSILON) {
+        raw[key] = scaled;
+        sum += scaled;
+      }
+    }
+  }
+
+  const nextTargetWeight = (raw[target] ?? 0) + safeFactor;
+  raw[target] = nextTargetWeight;
+  sum += safeFactor;
+
+  if (sum <= 0) {
+    return { [target]: 1.0 } as TacticalFieldDistribution<K>;
+  }
+
+  const normalized: TacticalFieldDistribution<K> = {};
+  for (const [key, weight] of Object.entries(raw) as Array<
+    [TacticsConfig[K], number | undefined]
+  >) {
+    if (typeof weight === 'number' && weight > WEIGHT_EPSILON) {
+      normalized[key] = weight / sum;
+    }
+  }
+  return normalized;
+}
+
+/**
+ * Evaluates a numeric tactical effect over a normalized categorical distribution
+ * by computing the weighted sum of `valueFn(category) * weight`.
+ */
+export function evalTacticalDistribution<K extends TacticalAdjustableField>(
+  distribution: TacticalFieldDistribution<K>,
+  valueFn: (value: TacticsConfig[K]) => number,
+): number {
+  let total = 0;
+  for (const [key, weight] of Object.entries(distribution) as Array<
+    [TacticsConfig[K], number | undefined]
+  >) {
+    if (typeof weight === 'number' && Number.isFinite(weight) && weight > 0) {
+      total += valueFn(key) * weight;
+    }
+  }
+  return total;
 }
 
 function evalTacticalNumber<K extends TacticalAdjustableField>(
@@ -195,13 +267,7 @@ function evalTacticalNumber<K extends TacticalAdjustableField>(
   field: K,
   valueFn: (value: TacticsConfig[K]) => number,
 ): number {
-  const blend = rt.tacticalBlend[field];
-  const toVal = valueFn(blend.to);
-  if (blend.factor >= 1.0 || blend.from === blend.to) {
-    return toVal;
-  }
-  const fromVal = valueFn(blend.from);
-  return fromVal + (toVal - fromVal) * blend.factor;
+  return evalTacticalDistribution(rt.tacticalBlend[field], valueFn);
 }
 
 interface TeamRuntime {
@@ -210,10 +276,9 @@ interface TeamRuntime {
   /** Valid intended categorical configuration requested by the club/coach. */
   tactics: TacticsConfig;
   /**
-   * Execution efficiency blend for each categorical tactical field.
-   * Pre-match configuration starts at factor = 1.0.
-   * On a coach tactical adjustment, changed fields transition from their previous
-   * categorical value toward the intended value scaled by `computeTacticalExecutionFactor()`.
+   * Normalized weighted categorical distribution representing the effective
+   * tactical state accumulated across all adjustments scaled by `execution`.
+   * Pre-match configuration starts at 100% weight on the starting category.
    */
   tacticalBlend: TacticalBlendMap;
   attackPower: number;
@@ -1726,58 +1791,59 @@ function applyCoachDecision(
     const metrics = computeTacticalMetrics(rt.tactics, players);
     const execFactor = computeTacticalExecutionFactor(coachCtx.profile.competencies.execution);
 
-    // Record per-field categorical blend ONLY for fields that actually changed.
-    // Unchanged fields keep their previous blend untouched (never double-scaled).
+    // Accumulate weighted categorical distribution ONLY for fields that actually changed.
+    // Unchanged fields keep their residual distribution untouched (never double-scaled).
     const c = decision.changes;
     if (c.mentality !== undefined && c.mentality !== prevTactics.mentality) {
-      rt.tacticalBlend.mentality = {
-        from: prevTactics.mentality,
-        to: c.mentality,
-        factor: execFactor,
-      };
+      rt.tacticalBlend.mentality = applyTacticalFieldTransition(
+        rt.tacticalBlend.mentality,
+        c.mentality,
+        execFactor,
+      );
     }
     if (c.pressing !== undefined && c.pressing !== prevTactics.pressing) {
-      rt.tacticalBlend.pressing = {
-        from: prevTactics.pressing,
-        to: c.pressing,
-        factor: execFactor,
-      };
+      rt.tacticalBlend.pressing = applyTacticalFieldTransition(
+        rt.tacticalBlend.pressing,
+        c.pressing,
+        execFactor,
+      );
     }
     if (c.defensiveLine !== undefined && c.defensiveLine !== prevTactics.defensiveLine) {
-      rt.tacticalBlend.defensiveLine = {
-        from: prevTactics.defensiveLine,
-        to: c.defensiveLine,
-        factor: execFactor,
-      };
+      rt.tacticalBlend.defensiveLine = applyTacticalFieldTransition(
+        rt.tacticalBlend.defensiveLine,
+        c.defensiveLine,
+        execFactor,
+      );
     }
     if (c.width !== undefined && c.width !== prevTactics.width) {
-      rt.tacticalBlend.width = {
-        from: prevTactics.width,
-        to: c.width,
-        factor: execFactor,
-      };
+      rt.tacticalBlend.width = applyTacticalFieldTransition(
+        rt.tacticalBlend.width,
+        c.width,
+        execFactor,
+      );
     }
     if (c.tempo !== undefined && c.tempo !== prevTactics.tempo) {
-      rt.tacticalBlend.tempo = {
-        from: prevTactics.tempo,
-        to: c.tempo,
-        factor: execFactor,
-      };
+      rt.tacticalBlend.tempo = applyTacticalFieldTransition(
+        rt.tacticalBlend.tempo,
+        c.tempo,
+        execFactor,
+      );
     }
     if (c.passingStyle !== undefined && c.passingStyle !== prevTactics.passingStyle) {
-      rt.tacticalBlend.passingStyle = {
-        from: prevTactics.passingStyle,
-        to: c.passingStyle,
-        factor: execFactor,
-      };
+      rt.tacticalBlend.passingStyle = applyTacticalFieldTransition(
+        rt.tacticalBlend.passingStyle,
+        c.passingStyle,
+        execFactor,
+      );
     }
 
-    rt.attackPower = round1(prevAttack + (metrics.attackPower - prevAttack) * execFactor);
-    rt.midfieldControl = round1(prevMid + (metrics.midfieldControl - prevMid) * execFactor);
-    rt.defenseSolidity = round1(prevDef + (metrics.defenseSolidity - prevDef) * execFactor);
-    rt.pressingIntensity = round1(prevPress + (metrics.pressingIntensity - prevPress) * execFactor);
-    rt.compactness = round1(prevComp + (metrics.compactness - prevComp) * execFactor);
-    rt.widthSpread = round1(prevWidth + (metrics.widthSpread - prevWidth) * execFactor);
+    // Exact convex accumulation (no intermediate round1 drift across successive adjustments)
+    rt.attackPower = prevAttack + (metrics.attackPower - prevAttack) * execFactor;
+    rt.midfieldControl = prevMid + (metrics.midfieldControl - prevMid) * execFactor;
+    rt.defenseSolidity = prevDef + (metrics.defenseSolidity - prevDef) * execFactor;
+    rt.pressingIntensity = prevPress + (metrics.pressingIntensity - prevPress) * execFactor;
+    rt.compactness = prevComp + (metrics.compactness - prevComp) * execFactor;
+    rt.widthSpread = prevWidth + (metrics.widthSpread - prevWidth) * execFactor;
     return { accepted: true, executed: true };
   }
 

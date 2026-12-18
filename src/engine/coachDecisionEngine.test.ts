@@ -14,7 +14,9 @@ import {
 } from './coachDecisionInfrastructure';
 import { createNewGameState } from './seasonEngine';
 import {
+  applyTacticalFieldTransition,
   computeTacticalExecutionFactor,
+  evalTacticalDistribution,
   simulateMatch,
 } from './matchSimulationEngine';
 import type {
@@ -648,4 +650,78 @@ test('Phase 3D: different competencies.execution produces observable, non-retroa
   // Original coach competency must remain untouched
   assert.equal(lowExecCoach.competencies.execution, 45);
   assert.equal(highExecCoach.competencies.execution, 99);
+});
+
+test('Phase 3D fix: weighted categorical distribution preserves residual weights across 1, 2, and 3 successive adjustments', () => {
+  const f60 = computeTacticalExecutionFactor(45); // 0.60
+  const f80 = computeTacticalExecutionFactor(72); // 0.80
+  const f100 = computeTacticalExecutionFactor(99); // 1.00
+  const sumWeights = (dist: Partial<Record<string, number>>) =>
+    Object.values(dist).reduce<number>((acc, w) => acc + (w ?? 0), 0);
+  const approx = (actual: number, expected: number, eps = 1e-12) => {
+    assert.ok(Math.abs(actual - expected) < eps, `expected ${actual} ≈ ${expected}`);
+  };
+
+  // 1 adjustment: defensiva -> equilibrada (0.60)
+  const d0 = { defensiva: 1.0 } as const;
+  const d1 = applyTacticalFieldTransition<'mentality'>(d0, 'equilibrada', f60);
+  approx(d1.defensiva ?? 0, 0.4);
+  approx(d1.equilibrada ?? 0, 0.6);
+  approx(sumWeights(d1), 1.0);
+
+  // 2 successive adjustments: equilibrada -> ofensiva (0.60)
+  // Residual of defensiva MUST remain 0.4 * 0.4 = 0.16!
+  const d2 = applyTacticalFieldTransition<'mentality'>(d1, 'ofensiva', f60);
+  approx(d2.defensiva ?? 0, 0.16);
+  approx(d2.equilibrada ?? 0, 0.24);
+  approx(d2.ofensiva ?? 0, 0.6);
+  approx(sumWeights(d2), 1.0);
+
+  // 3 successive adjustments: ofensiva -> pressao_total (0.60)
+  // Residual of defensiva = 0.064, equilibrada = 0.096, ofensiva = 0.24, pressao_total = 0.60
+  const d3 = applyTacticalFieldTransition<'mentality'>(d2, 'pressao_total', f60);
+  approx(d3.defensiva ?? 0, 0.064);
+  approx(d3.equilibrada ?? 0, 0.096);
+  approx(d3.ofensiva ?? 0, 0.24);
+  approx(d3.pressao_total ?? 0, 0.6);
+  approx(sumWeights(d3), 1.0);
+
+  // Weighted numeric evaluation reflects all residual categories
+  const evalValue = (m: string) =>
+    m === 'pressao_total' ? 5 : m === 'ofensiva' ? 2.5 : m === 'defensiva' ? -5 : 0;
+  const weighted = evalTacticalDistribution<'mentality'>(d3, evalValue);
+  approx(weighted, 0.064 * -5 + 0.096 * 0 + 0.24 * 2.5 + 0.6 * 5);
+
+  // Different execution competencies (0.80 vs 1.00)
+  const mid1 = applyTacticalFieldTransition<'width'>({ estreita: 1.0 }, 'equilibrada', f80);
+  const mid2 = applyTacticalFieldTransition<'width'>(mid1, 'larga', f80);
+  approx(mid2.estreita ?? 0, 0.04);
+  approx(mid2.equilibrada ?? 0, 0.16);
+  approx(mid2.larga ?? 0, 0.8);
+  approx(sumWeights(mid2), 1.0);
+
+  const full = applyTacticalFieldTransition<'width'>(mid2, 'estreita', f100);
+  assert.deepEqual(full, { estreita: 1.0 });
+
+  // Normalization stability across 10 successive adjustments
+  let rolling = applyTacticalFieldTransition<'passingStyle'>({ curto: 1.0 }, 'misto', f60);
+  const seq: Array<'curto' | 'misto' | 'direto'> = [
+    'direto',
+    'curto',
+    'misto',
+    'direto',
+    'direto',
+    'curto',
+    'misto',
+    'curto',
+    'direto',
+    'misto',
+  ];
+  for (const target of seq) {
+    rolling = applyTacticalFieldTransition<'passingStyle'>(rolling, target, f60);
+    approx(sumWeights(rolling), 1.0);
+  }
+  assert.ok((rolling.curto ?? 0) > 0);
+  assert.ok((rolling.misto ?? 0) > 0);
+  assert.ok((rolling.direto ?? 0) > 0);
 });
