@@ -16,6 +16,16 @@ import type {
 
 export type { CoachCompetencies };
 
+export type DeepReadonly<T> = T extends (...args: unknown[]) => unknown
+  ? T
+  : T extends readonly (infer U)[]
+    ? readonly DeepReadonly<U>[]
+    : T extends object
+      ? { readonly [K in keyof T]: DeepReadonly<T[K]> }
+      : T;
+
+export type ReadonlyCoachMatchSnapshot = DeepReadonly<CoachMatchSnapshot>;
+
 export interface CoachMatchProfile {
   coachId: string;
   name: string;

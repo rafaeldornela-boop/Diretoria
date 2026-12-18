@@ -169,7 +169,11 @@ test('coach RNG streams are independent from main match RNG and match outcomes a
     homeCoach: homeProfile,
     awayCoach: awayProfile,
     onSnapshotObservation: (snap) => {
-      observedSnapshots.push(snap);
+      const mutable = snap as unknown as CoachMatchSnapshot;
+      observedSnapshots.push(mutable);
+      // Attempt to mutate callback snapshot — must not affect internal memory
+      mutable.ownTeam.tactics.starterIds[0] = 'mutated_id';
+      mutable.ownTeam.players.length = 0;
     },
   });
 
@@ -178,6 +182,7 @@ test('coach RNG streams are independent from main match RNG and match outcomes a
   assert.equal(withInfra.homeXg, baseline.homeXg);
   assert.equal(withInfra.awayXg, baseline.awayXg);
   assert.equal(withInfra.events.length, baseline.events.length);
+  assert.deepEqual(withInfra.playerMatchStats, baseline.playerMatchStats);
   assert.equal(withInfra.coachProfiles?.home.name, homeProfile.name);
   assert.equal(withInfra.coachProfiles?.away.name, awayProfile.name);
 
@@ -189,28 +194,48 @@ test('coach RNG streams are independent from main match RNG and match outcomes a
   const r2 = createCoachRngStream(baseline.seed, 'home')();
   assert.equal(r1, r2);
 
-  // Verify momentary snapshots & deltas
+  // Verify 8 evaluations for both coaches even without callback
+  assert.equal(baseline.coachMemory?.home.evaluationsCount, 8);
+  assert.equal(baseline.coachMemory?.away.evaluationsCount, 8);
+  assert.equal(withInfra.coachMemory?.home.evaluationsCount, 8);
+  assert.equal(withInfra.coachMemory?.away.evaluationsCount, 8);
+
+  // Verify 8 checkpoints at [15, 25, 35, 45, 55, 65, 75, 85] for both coaches
   const homeSnaps = observedSnapshots.filter((s) => s.ownSide === 'home');
-  assert.equal(homeSnaps.length, 2);
+  const awaySnaps = observedSnapshots.filter((s) => s.ownSide === 'away');
+  assert.equal(homeSnaps.length, 8);
+  assert.equal(awaySnaps.length, 8);
+
+  const expectedMins = [15, 25, 35, 45, 55, 65, 75, 85];
+  homeSnaps.forEach((s, i) => {
+    assert.ok(s.minute >= expectedMins[i], `home snap ${i} minute ${s.minute} >= ${expectedMins[i]}`);
+    assert.equal(s.minute, awaySnaps[i].minute, 'home and away evaluated at same minute');
+  });
+
   assert.equal(homeSnaps[0].deltaFromPrevious, null);
   assert.ok(homeSnaps[1].deltaFromPrevious !== null);
-  assert.ok(homeSnaps[1].deltaFromPrevious!.minutesElapsed > 0);
+  assert.equal(homeSnaps[1].deltaFromPrevious!.previousEvaluationMinute, homeSnaps[0].minute);
 
-  // Verify player snapshot fields & deep copy immutability
-  const firstPlayer = homeSnaps[0].ownTeam.players[0];
-  assert.ok(firstPlayer.naturalPosition);
-  assert.ok(firstPlayer.matchPosition);
-  assert.ok(firstPlayer.assignedRole);
-  assert.equal(typeof firstPlayer.positionalCompatibility, 'number');
-  assert.equal(typeof firstPlayer.availableForSubstitution, 'boolean');
+  // Internal memory was not mutated by callback
+  assert.ok(withInfra.coachMemory!.home.lastSnapshot!.ownTeam.players.length >= 11);
+  assert.notEqual(withInfra.coachMemory!.home.lastSnapshot!.ownTeam.tactics.starterIds[0], 'mutated_id');
 
-  // Mutating snapshot must not affect match output or second snapshot
-  homeSnaps[0].ownTeam.tactics.starterIds[0] = 'mutated_id';
-  homeSnaps[0].ownTeam.players.length = 0;
-  assert.ok(homeSnaps[1].ownTeam.players.length >= 11);
+  // Callback throwing an error must not interrupt simulation
+  const withThrowingCb = simulateMatch(fx, state.clubs, state.players, {
+    season: state.season,
+    worldSeed: state.worldSeed,
+    onSnapshotObservation: () => {
+      throw new Error('Callback failure must be ignored');
+    },
+  });
+  assert.equal(withThrowingCb.homeGoals, baseline.homeGoals);
+  assert.equal(withThrowingCb.coachMemory?.home.evaluationsCount, 8);
+
+  // Same seed & inputs produce equivalent snapshots
+  assert.deepEqual(baseline.coachMemory?.home.lastSnapshot, withInfra.coachMemory?.home.lastSnapshot);
 });
 
-test('decision records and match memory use deterministic IDs and preserve null consequences', () => {
+test('decision records and match memory use deterministic IDs and do not double-count evaluations', () => {
   const state = createNewGameState('fla', undefined, { ownerName: 'Presidente Teste' });
   const fx = state.fixtures.find((f) => f.round === state.currentRound)!;
   const profile = buildCoachMatchProfile(state.owner.coach, {
@@ -226,7 +251,7 @@ test('decision records and match memory use deterministic IDs and preserve null 
     worldSeed: state.worldSeed,
     homeCoach: profile,
     onSnapshotObservation: (s) => {
-      if (s.ownSide === 'home') snaps.push(s);
+      if (s.ownSide === 'home') snaps.push(s as unknown as CoachMatchSnapshot);
     },
   });
 
@@ -251,36 +276,39 @@ test('decision records and match memory use deterministic IDs and preserve null 
     profile,
   });
   const obs = buildObservationFromSnapshot(snap, 'Observação inicial', ['posse_equilibrada']);
-  const memory1 = appendCoachDecisionRecord(
-    memory0,
-    {
-      recordId: recId,
-      evaluationId: evalId,
-      minute: snap.minute,
-      side: 'home',
-      coachId: profile.coachId,
-      coachName: profile.name,
-      observation: obs,
-      decision,
-      rationale: decision.reason,
-      confidence: decision.confidence,
-      accepted: true,
-      executed: true,
-      consequences: null,
-    },
-    snap,
-  );
+  const memory1 = appendCoachDecisionRecord(memory0, {
+    recordId: recId,
+    evaluationId: evalId,
+    minute: snap.minute,
+    side: 'home',
+    coachId: profile.coachId,
+    coachName: profile.name,
+    observation: obs,
+    decision,
+    rationale: decision.reason,
+    confidence: decision.confidence,
+    accepted: true,
+    executed: true,
+    consequences: null,
+  });
 
-  assert.equal(memory1.evaluationsCount, 1);
+  // Decision recording must NOT increment evaluationsCount
+  assert.equal(memory1.evaluationsCount, 0);
   assert.equal(memory1.records.length, 1);
   assert.equal(memory1.records[0].consequences, null);
   assert.equal(memory1.records[0].recordId, recId);
 });
 
-test('advanceRoundAndSimulateOthers integrates home and away coach profiles cleanly', () => {
-  const state = createNewGameState('fla', undefined, { ownerName: 'Presidente Teste' });
-  const round1Fx = state.fixtures.find((f) => f.round === 1)!;
-  const after = advanceRoundAndSimulateOthers(state);
-  const playedFx = after.fixtures.find((f) => f.id === round1Fx.id)!;
+test('advanceRoundAndSimulateOthers integrates home and away coach profiles and persists coachMemory in MatchReport', () => {
+  let state = createNewGameState('fla', undefined, { ownerName: 'Presidente Teste' });
+  const userFx = state.fixtures.find(
+    (f) => !f.played && (f.homeClubId === state.userClubId || f.awayClubId === state.userClubId),
+  )!;
+  while (state.currentRound <= userFx.round) {
+    state = advanceRoundAndSimulateOthers(state);
+  }
+  const playedFx = state.fixtures.find((f) => f.id === userFx.id)!;
   assert.equal(playedFx.played, true);
+  assert.equal(playedFx.report?.coachMemory?.home.evaluationsCount, 8);
+  assert.equal(playedFx.report?.coachMemory?.away.evaluationsCount, 8);
 });

@@ -388,15 +388,29 @@ export function buildObservationFromSnapshot(
   };
 }
 
-export function appendCoachDecisionRecord(
+export function cloneCoachMatchSnapshot(
+  snapshot: CoachMatchSnapshot,
+): CoachMatchSnapshot {
+  return structuredClone(snapshot);
+}
+
+export function recordCoachEvaluation(
   memory: CoachMatchMemory,
-  record: CoachDecisionRecord,
-  snapshot?: CoachMatchSnapshot,
+  snapshot: CoachMatchSnapshot,
 ): CoachMatchMemory {
   return {
     ...memory,
     evaluationsCount: memory.evaluationsCount + 1,
-    lastSnapshot: snapshot ?? memory.lastSnapshot,
+    lastSnapshot: snapshot,
+  };
+}
+
+export function appendCoachDecisionRecord(
+  memory: CoachMatchMemory,
+  record: CoachDecisionRecord,
+): CoachMatchMemory {
+  return {
+    ...memory,
     records: [...memory.records, record],
   };
 }

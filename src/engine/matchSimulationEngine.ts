@@ -38,14 +38,17 @@ import type {
   CoachMatchSnapshot,
   CoachPlayerSnapshot,
   CoachTeamSnapshot,
+  ReadonlyCoachMatchSnapshot,
 } from '../types/coachDecision';
 import {
   buildCoachMatchProfile,
   buildDeterministicOpponentCoach,
+  cloneCoachMatchSnapshot,
   computePerformanceDelta,
   createCoachEvaluationId,
   createCoachRngStream,
   createEmptyCoachMatchMemory,
+  recordCoachEvaluation,
 } from './coachDecisionInfrastructure';
 import { createMatchRng, deriveMatchSeed } from './matchSeed';
 
@@ -86,7 +89,7 @@ export interface MatchSimulationContext {
   awayBehavioral?: MatchBehavioralModifiers;
   homeCoach?: CoachMatchProfile;
   awayCoach?: CoachMatchProfile;
-  onSnapshotObservation?: (snapshot: CoachMatchSnapshot) => void;
+  onSnapshotObservation?: (snapshot: ReadonlyCoachMatchSnapshot) => void;
 }
 
 export interface MatchSimulationOutput {
@@ -1435,10 +1438,41 @@ function buildCoachMatchSnapshot(params: {
   };
 }
 
+const COACH_EVALUATION_MINUTES = [15, 25, 35, 45, 55, 65, 75, 85] as const;
+
+interface CoachExecutionContext {
+  side: 'home' | 'away';
+  profile: CoachMatchProfile;
+  memory: CoachMatchMemory;
+  rng: () => number;
+  executedDecisionIds: Set<string>;
+}
+
+const VALID_MENTALITIES = new Set(['defensiva', 'equilibrada', 'ofensiva', 'pressao_total']);
+const VALID_PRESSING = new Set(['contencao', 'padrao', 'gegenpress']);
+const VALID_DEFENSIVE_LINES = new Set(['baixa', 'media', 'alta']);
+const VALID_WIDTHS = new Set(['estreita', 'equilibrada', 'larga']);
+const VALID_TEMPOS = new Set(['lento', 'padrao', 'veloz']);
+const VALID_PASSING = new Set(['curto', 'misto', 'direto']);
+
 function validateCoachDecision(
   decision: CoachDecision,
   rt: TeamRuntime,
+  coachCtx: CoachExecutionContext,
 ): { accepted: boolean; rejectionReason?: string } {
+  if (coachCtx.side !== rt.side || coachCtx.profile.clubId !== rt.club.id) {
+    return {
+      accepted: false,
+      rejectionReason: 'Identidade da equipe ou do treinador incompatível com o contexto.',
+    };
+  }
+  if (!decision.decisionId || coachCtx.executedDecisionIds.has(decision.decisionId)) {
+    return {
+      accepted: false,
+      rejectionReason: 'Decisão duplicada, obsoleta ou sem identificador válido.',
+    };
+  }
+
   switch (decision.type) {
     case 'no_action':
       return { accepted: true };
@@ -1446,8 +1480,14 @@ function validateCoachDecision(
       if (rt.subsUsed >= 5) {
         return { accepted: false, rejectionReason: 'Limite de 5 substituições atingido.' };
       }
+      if (!decision.outPlayerId || !decision.inPlayerId || decision.outPlayerId === decision.inPlayerId) {
+        return {
+          accepted: false,
+          rejectionReason: 'Identificadores de substituição inválidos.',
+        };
+      }
       const outPlayer = rt.lineup.find((p) => p.player.id === decision.outPlayerId);
-      if (!outPlayer || !outPlayer.onPitch || outPlayer.sentOff) {
+      if (!outPlayer || !outPlayer.onPitch || outPlayer.sentOff || outPlayer.injured) {
         return {
           accepted: false,
           rejectionReason: 'Jogador indicado para sair não está ativo em campo.',
@@ -1459,6 +1499,14 @@ function validateCoachDecision(
           accepted: false,
           rejectionReason: 'Jogador indicado para entrar não está disponível no banco.',
         };
+      }
+      if (
+        decision.targetSlotIndex !== undefined &&
+        (!Number.isInteger(decision.targetSlotIndex) ||
+          decision.targetSlotIndex < 0 ||
+          decision.targetSlotIndex > 10)
+      ) {
+        return { accepted: false, rejectionReason: 'Índice de slot alvo inválido.' };
       }
       return { accepted: true };
     }
@@ -1474,25 +1522,43 @@ function validateCoachDecision(
       ) {
         return { accepted: false, rejectionReason: 'Nenhuma alteração tática informada.' };
       }
-      return { accepted: true };
-    }
-    case 'formation_change': {
-      if (!FORMATION_SLOTS[decision.newFormation]) {
-        return { accepted: false, rejectionReason: 'Formação tática inválida.' };
+      if (c.mentality && !VALID_MENTALITIES.has(c.mentality)) {
+        return { accepted: false, rejectionReason: 'Mentalidade tática inválida.' };
+      }
+      if (c.pressing && !VALID_PRESSING.has(c.pressing)) {
+        return { accepted: false, rejectionReason: 'Estilo de pressão inválido.' };
+      }
+      if (c.defensiveLine && !VALID_DEFENSIVE_LINES.has(c.defensiveLine)) {
+        return { accepted: false, rejectionReason: 'Linha defensiva inválida.' };
+      }
+      if (c.width && !VALID_WIDTHS.has(c.width)) {
+        return { accepted: false, rejectionReason: 'Largura tática inválida.' };
+      }
+      if (c.tempo && !VALID_TEMPOS.has(c.tempo)) {
+        return { accepted: false, rejectionReason: 'Ritmo tático inválido.' };
+      }
+      if (c.passingStyle && !VALID_PASSING.has(c.passingStyle)) {
+        return { accepted: false, rejectionReason: 'Estilo de passes inválido.' };
       }
       return { accepted: true };
     }
+    case 'formation_change': {
+      return {
+        accepted: false,
+        rejectionReason: 'Mudança de formação completa ainda não suportada nesta fase.',
+      };
+    }
     case 'role_or_position_adjustment': {
-      if (decision.slotIndex < 0 || decision.slotIndex > 10) {
+      if (!Number.isInteger(decision.slotIndex) || decision.slotIndex < 0 || decision.slotIndex > 10) {
         return { accepted: false, rejectionReason: 'Índice de slot tático inválido.' };
       }
       const target = rt.lineup.find(
         (p) => p.player.id === decision.playerId && p.onPitch && !p.sentOff,
       );
-      if (!target) {
+      if (!target || target.slotIndex !== decision.slotIndex) {
         return {
           accepted: false,
-          rejectionReason: 'Jogador alvo do ajuste não está ativo em campo.',
+          rejectionReason: 'Jogador alvo do ajuste não está ativo no slot informado.',
         };
       }
       if (!decision.newPosition && !decision.newRole) {
@@ -1509,12 +1575,12 @@ function validateCoachDecision(
 function applyCoachDecision(
   decision: CoachDecision,
   rt: TeamRuntime,
+  coachCtx: CoachExecutionContext,
   players: Record<string, Player>,
   minute: number,
   events: MatchEvent[],
-  rng: () => number,
 ): { accepted: boolean; rejectionReason?: string; executed: boolean } {
-  const validation = validateCoachDecision(decision, rt);
+  const validation = validateCoachDecision(decision, rt, coachCtx);
   if (!validation.accepted) {
     return {
       accepted: false,
@@ -1522,6 +1588,8 @@ function applyCoachDecision(
       executed: false,
     };
   }
+
+  coachCtx.executedDecisionIds.add(decision.decisionId);
 
   if (decision.type === 'no_action') {
     return { accepted: true, executed: false };
@@ -1563,31 +1631,14 @@ function applyCoachDecision(
   }
 
   if (decision.type === 'formation_change') {
-    const slots = FORMATION_SLOTS[decision.newFormation];
-    rt.tactics = {
-      ...rt.tactics,
-      formation: decision.newFormation,
+    return {
+      accepted: false,
+      rejectionReason: 'Mudança de formação completa ainda não suportada nesta fase.',
+      executed: false,
     };
-    const active = getActivePlayers(rt);
-    for (const p of active) {
-      const slot = slots[p.slotIndex] || slots[slots.length - 1];
-      p.slotPos = slot.position;
-      p.fitFactor = getPositionFitFactor(p.player, slot.position);
-      const coord = computeRoleAdjustedCoord(slot, p.role, rt.tactics, rt.side);
-      p.baseX = coord.x;
-      p.baseY = coord.y;
-    }
-    const metrics = computeTacticalMetrics(rt.tactics, players);
-    rt.attackPower = metrics.attackPower;
-    rt.midfieldControl = metrics.midfieldControl;
-    rt.defenseSolidity = metrics.defenseSolidity;
-    rt.pressingIntensity = metrics.pressingIntensity;
-    rt.compactness = metrics.compactness;
-    rt.widthSpread = metrics.widthSpread;
-    return { accepted: true, executed: true };
   }
 
-  // Substitution
+  // Substitution (uses coachCtx.rng, never main simulation rng)
   const outPlayer = rt.lineup.find((p) => p.player.id === decision.outPlayerId)!;
   const inPlayer = rt.bench.find((b) => b.id === decision.inPlayerId)!;
   const slotIndex = decision.targetSlotIndex ?? outPlayer.slotIndex;
@@ -1610,7 +1661,7 @@ function applyCoachDecision(
     baseX: coord.x,
     baseY: coord.y,
     fitFactor: getPositionFitFactor(inPlayer, targetPos),
-    dayFormFactor: getPlayerDayFactor(inPlayer, rng, rt.behavioral),
+    dayFormFactor: getPlayerDayFactor(inPlayer, coachCtx.rng, rt.behavioral),
     onPitch: true,
     started: false,
     sentOff: false,
@@ -1707,22 +1758,30 @@ export function simulateMatch(
       },
     );
 
-  // Independent deterministic RNG streams per team (never consume main simulation rng, never exposed to coach core)
-  const _homeCoachRng = createCoachRngStream(seed, 'home');
-  const _awayCoachRng = createCoachRngStream(seed, 'away');
-  void _homeCoachRng;
-  void _awayCoachRng;
-
-  let homeCoachMemory = createEmptyCoachMatchMemory({
-    fixtureId: fixture.id,
-    season,
+  // Independent deterministic execution contexts per team (RNGs remain private to the engine)
+  const homeCoachCtx: CoachExecutionContext = {
+    side: 'home',
     profile: homeCoachProfile,
-  });
-  let awayCoachMemory = createEmptyCoachMatchMemory({
-    fixtureId: fixture.id,
-    season,
+    memory: createEmptyCoachMatchMemory({
+      fixtureId: fixture.id,
+      season,
+      profile: homeCoachProfile,
+    }),
+    rng: createCoachRngStream(seed, 'home'),
+    executedDecisionIds: new Set<string>(),
+  };
+  const awayCoachCtx: CoachExecutionContext = {
+    side: 'away',
     profile: awayCoachProfile,
-  });
+    memory: createEmptyCoachMatchMemory({
+      fixtureId: fixture.id,
+      season,
+      profile: awayCoachProfile,
+    }),
+    rng: createCoachRngStream(seed, 'away'),
+    executedDecisionIds: new Set<string>(),
+  };
+  let nextEvaluationIdx = 0;
 
   const homeRt = buildTeamRuntime(
     'home',
@@ -2173,50 +2232,6 @@ export function simulateMatch(
       prevMinute = minute;
     }
 
-    if (
-      context.onSnapshotObservation &&
-      ((minute >= 30 && homeCoachMemory.evaluationsCount === 0) ||
-        (minute >= 65 && homeCoachMemory.evaluationsCount === 1))
-    ) {
-      const homeSnap = buildCoachMatchSnapshot({
-        fixtureId: fixture.id,
-        season,
-        isKnockout: Boolean(fixture.isKnockout),
-        minute,
-        evaluationIndex: homeCoachMemory.evaluationsCount + 1,
-        ownRt: homeRt,
-        oppRt: awayRt,
-        ownGoals: homeGoals,
-        oppGoals: awayGoals,
-        previousSnapshot: homeCoachMemory.lastSnapshot,
-      });
-      homeCoachMemory = {
-        ...homeCoachMemory,
-        evaluationsCount: homeCoachMemory.evaluationsCount + 1,
-        lastSnapshot: homeSnap,
-      };
-      context.onSnapshotObservation(homeSnap);
-
-      const awaySnap = buildCoachMatchSnapshot({
-        fixtureId: fixture.id,
-        season,
-        isKnockout: Boolean(fixture.isKnockout),
-        minute,
-        evaluationIndex: awayCoachMemory.evaluationsCount + 1,
-        ownRt: awayRt,
-        oppRt: homeRt,
-        ownGoals: awayGoals,
-        oppGoals: homeGoals,
-        previousSnapshot: awayCoachMemory.lastSnapshot,
-      });
-      awayCoachMemory = {
-        ...awayCoachMemory,
-        evaluationsCount: awayCoachMemory.evaluationsCount + 1,
-        lastSnapshot: awaySnap,
-      };
-      context.onSnapshotObservation(awaySnap);
-    }
-
     // Tactical substitutions window (58' - 86')
     if (minute >= 58 && minute <= 86 && seq % 7 === 0) {
       if (rng() < 0.42) maybeMakeSubstitution(homeRt, minute, events, rng);
@@ -2247,6 +2262,56 @@ export function simulateMatch(
           y: round1(injuredCandidate.baseY),
         });
         maybeMakeSubstitution(checkRt, minute, events, rng, injuredCandidate);
+      }
+    }
+
+    // 8-checkpoint coach evaluation schedule (15', 25', 35', 45', 55', 65', 75', 85')
+    while (
+      nextEvaluationIdx < COACH_EVALUATION_MINUTES.length &&
+      minute >= COACH_EVALUATION_MINUTES[nextEvaluationIdx]
+    ) {
+      nextEvaluationIdx++;
+      const evalIndex = nextEvaluationIdx;
+
+      const homeSnap = buildCoachMatchSnapshot({
+        fixtureId: fixture.id,
+        season,
+        isKnockout: Boolean(fixture.isKnockout),
+        minute,
+        evaluationIndex: evalIndex,
+        ownRt: homeRt,
+        oppRt: awayRt,
+        ownGoals: homeGoals,
+        oppGoals: awayGoals,
+        previousSnapshot: homeCoachCtx.memory.lastSnapshot,
+      });
+      homeCoachCtx.memory = recordCoachEvaluation(homeCoachCtx.memory, homeSnap);
+
+      const awaySnap = buildCoachMatchSnapshot({
+        fixtureId: fixture.id,
+        season,
+        isKnockout: Boolean(fixture.isKnockout),
+        minute,
+        evaluationIndex: evalIndex,
+        ownRt: awayRt,
+        oppRt: homeRt,
+        ownGoals: awayGoals,
+        oppGoals: homeGoals,
+        previousSnapshot: awayCoachCtx.memory.lastSnapshot,
+      });
+      awayCoachCtx.memory = recordCoachEvaluation(awayCoachCtx.memory, awaySnap);
+
+      if (context.onSnapshotObservation) {
+        try {
+          context.onSnapshotObservation(cloneCoachMatchSnapshot(homeSnap));
+        } catch {
+          // Callback failure must never interrupt match simulation
+        }
+        try {
+          context.onSnapshotObservation(cloneCoachMatchSnapshot(awaySnap));
+        } catch {
+          // Callback failure must never interrupt match simulation
+        }
       }
     }
 
@@ -3071,6 +3136,10 @@ export function simulateMatch(
       spatial,
       controversies,
       reactions: [],
+      coachMemory: {
+        home: homeCoachCtx.memory,
+        away: awayCoachCtx.memory,
+      },
     };
   }
 
@@ -3090,8 +3159,8 @@ export function simulateMatch(
       away: awayCoachProfile,
     },
     coachMemory: {
-      home: homeCoachMemory,
-      away: awayCoachMemory,
+      home: homeCoachCtx.memory,
+      away: awayCoachCtx.memory,
     },
   };
 }

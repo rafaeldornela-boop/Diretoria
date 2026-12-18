@@ -1110,6 +1110,10 @@ export interface MatchReport {
   spatial: MatchSpatialData;
   controversies: MatchControversy[];
   reactions: MatchReactionComment[];
+  coachMemory?: {
+    home: import('./coachDecision').CoachMatchMemory;
+    away: import('./coachDecision').CoachMatchMemory;
+  };
 }
 
 export interface Scout {
