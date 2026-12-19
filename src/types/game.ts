@@ -686,6 +686,54 @@ export interface PlayerFormationRecord {
   promotedFromClubName?: string;
 }
 
+export type InjuryFamily = 'muscular' | 'contusion' | 'ligament_joint';
+export type InjurySeverity = 'discomfort' | 'monitoring' | 'incapacitating' | 'long_term';
+
+export interface PlayerPhysicalProfile {
+  injuryProneness: number; // 0-100 (higher = higher injury susceptibility)
+  muscleRecovery: number; // 0-100 (between-match fitness recovery, distinct from stamina)
+}
+
+export interface ActivePlayerInjury {
+  id: string;
+  family: InjuryFamily;
+  severity: InjurySeverity;
+  bodyArea: string;
+  label: string;
+  startedSeason: number;
+  startedRound: number;
+  initialRounds: number;
+  roundsRemaining: number; // 0 for discomfort; >=1 for match absence
+  unavailableForMatch: boolean;
+  aggravationRisk: number; // 0-1
+  recurrenceOfInjuryId?: string;
+}
+
+export interface InjuryHistoryEntry {
+  id: string;
+  family: InjuryFamily;
+  severity: InjurySeverity;
+  bodyArea: string;
+  label: string;
+  season: number;
+  round: number;
+  roundsMissed: number;
+  isRecurrence?: boolean;
+  clearedSeason?: number;
+  clearedRound?: number;
+}
+
+export interface MatchPlayerInjuryDetail {
+  family: InjuryFamily;
+  severity: InjurySeverity;
+  bodyArea: string;
+  label: string;
+  rounds: number;
+  forcedExit: boolean;
+  isRecurrence?: boolean;
+  recurrenceOfInjuryId?: string;
+}
+
 export interface Player {
   id: string;
   name: string;
@@ -745,6 +793,9 @@ export interface Player {
   agentId?: string;
   contract?: PlayerContractDetails;
   behavior?: PlayerBehavioralProfile;
+  physicalProfile?: PlayerPhysicalProfile;
+  activeInjury?: ActivePlayerInjury | null;
+  injuryHistory?: InjuryHistoryEntry[];
   seasonStats: PlayerSeasonStats;
   careerHistory: SeasonHistoryEntry[];
 }
@@ -916,6 +967,9 @@ export interface MatchEvent {
   corridor?: PitchCorridor;
   isControversial?: boolean;
   controversyType?: MatchControversyType;
+  injuryFamily?: InjuryFamily;
+  injurySeverity?: InjurySeverity;
+  forcedExit?: boolean;
 }
 
 export interface MatchTeamStats {
@@ -963,6 +1017,7 @@ export interface MatchPlayerPerformance {
   subbedEarlyFriction?: boolean;
   injured?: boolean;
   injuryRounds?: number;
+  injuryDetail?: MatchPlayerInjuryDetail;
   goals: number;
   assists: number;
   xg: number;
@@ -1663,6 +1718,13 @@ export interface CoachCompetencies {
   execution: number; // 1-100
 }
 
+export interface CoachPersonalityTraits {
+  riskAppetite: number; // 1-100 (low = conservative, high = bold)
+  patience: number; // 1-100 (low = reactive/impulsive, high = patient)
+  adaptability: number; // 1-100 (low = dogmatic, high = pragmatic)
+  demandingness: number; // 1-100 (low = tolerant, high = demanding)
+}
+
 export interface ClubStaffCoach {
   name: string;
   style: 'Ofensivo' | 'Equilibrado' | 'Posse & Base' | 'Defesa Sólida';
@@ -1672,6 +1734,7 @@ export interface ClubStaffCoach {
   trust?: number; // 0-100 relationship with President
   isInterim?: boolean;
   competencies?: CoachCompetencies;
+  personalityTraits?: CoachPersonalityTraits;
 }
 
 export interface ClubSportingDirector {

@@ -42,6 +42,12 @@ import {
 } from './scoutingEngine';
 import { clamp } from './playerIdentityEngine';
 import {
+  advancePlayerInjuryRecovery,
+  appendInjuryHistory,
+  buildActiveInjuryFromMatchDetail,
+  computeBetweenRoundsFitnessRecovery,
+} from './injuryEngine';
+import {
   DEFAULT_WORLD_SEED,
   deriveCareerWorldSeed,
   isPlayerActive,
@@ -692,11 +698,42 @@ export function applyMatchResultToState(
     const s = prev.seasonStats;
     const computedEndFitness =
       typeof mStats.endFitness === 'number'
-        ? Math.max(58, Math.min(prev.fitness, mStats.endFitness - (mStats.injured ? 8 : 0)))
+        ? Math.max(58, Math.min(prev.fitness, mStats.endFitness - (mStats.injured ? 6 : 0)))
         : Math.max(66, prev.fitness - 6);
+
+    let nextActiveInjury = prev.activeInjury ?? null;
+    let nextInjuryHistory = prev.injuryHistory ?? [];
+    if (mStats.injuryDetail) {
+      const detail = mStats.injuryDetail;
+      const injRound = targetBefore.round ?? state.currentRound ?? 1;
+      const built = buildActiveInjuryFromMatchDetail(
+        detail,
+        playerId,
+        fixtureId,
+        state.season,
+        injRound,
+      );
+      if (detail.rounds > 0 || detail.severity === 'monitoring') {
+        nextActiveInjury = built;
+      }
+      nextInjuryHistory = appendInjuryHistory(nextInjuryHistory, {
+        id: built.id,
+        family: detail.family,
+        severity: detail.severity,
+        bodyArea: detail.bodyArea,
+        label: detail.label,
+        season: state.season,
+        round: injRound,
+        roundsMissed: detail.rounds,
+        isRecurrence: detail.isRecurrence,
+      });
+    }
+
     nextPlayers[playerId] = {
       ...prev,
       fitness: computedEndFitness,
+      activeInjury: nextActiveInjury,
+      injuryHistory: nextInjuryHistory,
       morale: Math.min(
         99,
         Math.max(40, prev.morale + (mStats.rating >= 7.2 ? 3 : mStats.rating < 6.0 ? -3 : 0)),
@@ -1000,25 +1037,44 @@ export function advanceRoundAndSimulateOthers(
     };
   }
 
-  // Recover player fitness & update ambition/personality morale dynamics
+  // Recover player fitness (via dedicated muscleRecovery) & advance active injuries
   const parkBonus = working.town.projects.healthPark;
   const userClubRef = working.clubs[working.userClubId];
+  const hasFitnessCoach = Boolean(
+    working.owner.staff?.some((e) => e.role === 'Preparador Físico'),
+  );
   const youthRecoveryBonus = getYouthInfrastructureSpec(userClubRef.facilities.youth).recoveryBonus;
   const userStarterSet = new Set(userClubRef.tactics.starterIds);
   const updatedPlayers: Record<string, Player> = { ...working.players };
   for (const p of Object.values(updatedPlayers)) {
     if (!isPlayerActive(p)) continue;
     const isYouth = isYouthAcademyPlayer(p);
+    const isUser = p.clubId === working.userClubId;
+    const playerClub = p.clubId ? working.clubs[p.clubId] : undefined;
     const proRecovery = p.specialTraits?.includes('Profissional exemplar') ? 2 : 0;
-    const staminaRecovery = p.attributes.stamina >= 80 ? 1 : 0;
     const baseRecovery = isYouth
-      ? 5 + (p.clubId === working.userClubId ? youthRecoveryBonus : 1) + proRecovery
-      : p.clubId === working.userClubId
-        ? 5 + parkBonus + proRecovery + staminaRecovery
-        : 5;
+      ? 5 + (isUser ? youthRecoveryBonus : 1) + proRecovery
+      : computeBetweenRoundsFitnessRecovery({
+          player: p,
+          club: playerClub,
+          hasFitnessCoach: isUser && hasFitnessCoach,
+          healthParkLevel: isUser ? parkBonus : 0,
+          isUserClub: isUser,
+        });
+
+    const injAdvance = p.activeInjury
+      ? advancePlayerInjuryRecovery(
+          p,
+          working.season,
+          working.currentRound,
+          playerClub?.facilities?.training ?? 2,
+          isUser && hasFitnessCoach,
+        )
+      : null;
+
     let nextMorale = p.morale;
 
-    if (p.clubId === working.userClubId && !isYouth) {
+    if (isUser && !isYouth) {
       const isStarting = userStarterSet.has(p.id);
       if (!isStarting && (p.ambition === 'Quer ser titular' || p.ambition === 'Quer ser a estrela do time')) {
         nextMorale = clamp(nextMorale - 2, 30, 100);
@@ -1032,11 +1088,17 @@ export function advanceRoundAndSimulateOthers(
       }
     }
 
-    if (p.fitness < 99 || nextMorale !== p.morale) {
+    if (p.fitness < 99 || nextMorale !== p.morale || injAdvance !== null) {
       updatedPlayers[p.id] = {
         ...p,
         fitness: Math.min(100, p.fitness + baseRecovery),
         morale: nextMorale,
+        ...(injAdvance
+          ? {
+              activeInjury: injAdvance.activeInjury,
+              injuryHistory: injAdvance.injuryHistory,
+            }
+          : {}),
       };
     }
   }

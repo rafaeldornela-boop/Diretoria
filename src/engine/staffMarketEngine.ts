@@ -23,7 +23,9 @@ import { prependNewsArticles } from './newsEngine';
 import { formatMoney } from '../utils/format';
 import {
   deriveCoachCompetencies,
+  deriveCoachPersonalityTraits,
   ensureCoachCompetencies,
+  ensureCoachPersonalityTraits,
 } from './coachDecisionInfrastructure';
 
 export const ALL_STAFF_ROLES: ClubEmployeeRole[] = [
@@ -402,6 +404,12 @@ export function createInterimCoach(preferredFormation: FormationKey): ClubStaffC
     trust: 70,
     isInterim: true,
     competencies: deriveCoachCompetencies(62, 'Equilibrado', true),
+    personalityTraits: deriveCoachPersonalityTraits({
+      name: 'Comissão Interina',
+      style: 'Equilibrado',
+      rating: 62,
+      isInterim: true,
+    }),
   };
 }
 
@@ -495,7 +503,16 @@ export function generateProceduralInitialCoach(
     weeklyWage: computeCoachWeeklyWage(rating),
     trust: clamp(74 + Math.floor(rng() * 8), 70, 82),
     isInterim: false,
-    competencies: deriveCoachCompetencies(rating, style, false),
+    competencies: deriveCoachCompetencies(
+      { name, style, rating, isInterim: false },
+      `init_coach:${club.id}:${seed}:${name}`,
+    ),
+    personalityTraits: deriveCoachPersonalityTraits({
+      name,
+      style,
+      rating,
+      isInterim: false,
+    }),
   };
 }
 
@@ -667,7 +684,16 @@ export function generateStaffMarket(params: {
       weeklyWage,
       signingFee,
       experienceLabel: computeExperienceLabel(rating, age, true),
-      competencies: deriveCoachCompetencies(rating, style, false),
+      competencies: deriveCoachCompetencies(
+        { name, style, rating, isInterim: false },
+        `market_coach:${worldSeed}:${refreshCount}:${idx}:${name}`,
+      ),
+      personalityTraits: deriveCoachPersonalityTraits({
+        name,
+        style,
+        rating,
+        isInterim: false,
+      }),
     };
   });
 
@@ -731,7 +757,7 @@ export function generateStaffMarket(params: {
  */
 export function ensureStaffMarketState(state: GameState): GameState {
   const normalizedCoach = state.owner?.coach
-    ? ensureCoachCompetencies(state.owner.coach)
+    ? ensureCoachPersonalityTraits(ensureCoachCompetencies(state.owner.coach))
     : state.owner?.coach;
   const coachChanged = normalizedCoach !== state.owner?.coach;
 
@@ -744,7 +770,7 @@ export function ensureStaffMarketState(state: GameState): GameState {
   ) {
     let anyCandidateChanged = false;
     const normalizedCoaches = state.staffMarket.coaches.map((c) => {
-      const nextC = ensureCoachCompetencies(c);
+      const nextC = ensureCoachPersonalityTraits(ensureCoachCompetencies(c));
       if (nextC !== c) anyCandidateChanged = true;
       return nextC;
     });

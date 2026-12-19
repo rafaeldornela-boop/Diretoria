@@ -7,9 +7,13 @@ import type {
   CoachMatchAnalysis,
   CoachMatchProfile,
   CoachMatchSnapshot,
+  CoachPerceivedObservation,
+  CoachPerceivedPlayer,
+  CoachPersonalityTraits,
   CoachPlayerSnapshot,
   CoachTacticalAdjustment,
   DeepReadonly,
+  OpponentObservedSignals,
 } from '../types/coachDecision';
 import type {
   ClubStaffCoach,
@@ -20,11 +24,19 @@ import type {
   PlayerRole,
   Position,
   PressingStyle,
+  TacticalMetrics,
   TempoStyle,
   WidthStyle,
 } from '../types/game';
-import { createCoachDecisionId } from './coachDecisionInfrastructure';
-import { FORMATION_SLOTS, isRoleCompatibleWithPosition } from './tacticsEngine';
+import {
+  createCoachDecisionId,
+  deriveCoachPersonalityTraits,
+} from './coachDecisionInfrastructure';
+import {
+  evaluatePositionalFit,
+  FORMATION_SLOTS,
+  isRoleCompatibleWithPosition,
+} from './tacticsEngine';
 
 export interface CoachEvaluationInput {
   snapshot: DeepReadonly<CoachMatchSnapshot>;
@@ -44,6 +56,7 @@ export interface CoachEvaluationResult {
   decision: CoachDecision;
   rationale: string;
   confidence: number; // 0..1
+  observation?: CoachPerceivedObservation;
 }
 
 function clamp(val: number, min: number, max: number): number {
@@ -52,6 +65,10 @@ function clamp(val: number, min: number, max: number): number {
 
 function round2(val: number): number {
   return Math.round(val * 100) / 100;
+}
+
+function round1(val: number): number {
+  return Math.round(val * 10) / 10;
 }
 
 function safeRoll(rolls: readonly number[], idx: number, streamName = 'entropy'): number {
@@ -69,13 +86,52 @@ function safeRoll(rolls: readonly number[], idx: number, streamName = 'entropy')
   return clamp(raw, 0, 0.999999);
 }
 
+/**
+ * Deterministic sub-roll derived from an existing roll and an index so we can
+ * perturb per-player observations without changing the fixed 31-roll entropy contract.
+ */
+function derivedSubRoll(baseRoll: number, salt: number): number {
+  const x = Math.sin((baseRoll + 0.1234567) * 127.1 + salt * 311.7) * 43758.5453123;
+  return x - Math.floor(x);
+}
+
+function resolveTraits(profile: DeepReadonly<CoachMatchProfile>): CoachPersonalityTraits {
+  if (profile.personalityTraits) {
+    return {
+      riskAppetite: clamp(profile.personalityTraits.riskAppetite, 1, 100),
+      patience: clamp(profile.personalityTraits.patience, 1, 100),
+      adaptability: clamp(profile.personalityTraits.adaptability, 1, 100),
+      demandingness: clamp(profile.personalityTraits.demandingness, 1, 100),
+    };
+  }
+  return deriveCoachPersonalityTraits({
+    name: profile.name,
+    style: profile.style,
+    rating: profile.rating,
+    isInterim: profile.isInterim,
+  });
+}
+
+function fitnessEffectivenessFactor(fitness: number): number {
+  return 0.72 + (clamp(fitness, 25, 100) / 100) * 0.28;
+}
+
+/**
+ * Unified positional fit function delegating directly to tacticsEngine.evaluatePositionalFit.
+ */
 export function getPlayerFitForPosition(
   candidate: DeepReadonly<CoachPlayerSnapshot>,
   targetPos: Position,
 ): number {
-  if (candidate.naturalPosition === targetPos) return 1.0;
-  if (candidate.secondaryPositions.includes(targetPos)) return 0.92;
-  return 0;
+  const res = evaluatePositionalFit(
+    {
+      position: candidate.naturalPosition,
+      secondaryPositions: candidate.secondaryPositions,
+      positionFamiliarity: candidate.positionFamiliarity,
+    },
+    targetPos,
+  );
+  return res.allowedForVoluntarySub ? res.fitFactor : 0;
 }
 
 function countPlayerActions(p: DeepReadonly<CoachPlayerSnapshot>): number {
@@ -90,16 +146,281 @@ function countPlayerActions(p: DeepReadonly<CoachPlayerSnapshot>): number {
   );
 }
 
+function countPerceivedPlayerActions(p: CoachPerceivedPlayer): number {
+  return p.passesAttempted + p.shots + p.duelsWon + p.duelsLost + p.foulsCommitted;
+}
+
+/**
+ * Safe fallback opponent observable summary for legacy tests that omit `snapshot.opponentObserved`.
+ * Intentionally NEVER reads `opponentTeam.tactics`, opponent `fitness`, or opponent `overall`.
+ */
+function buildFallbackOpponentSignals(
+  snapshot: DeepReadonly<CoachMatchSnapshot>,
+): OpponentObservedSignals {
+  const oppStats = snapshot.opponentTeam.momentaryStats;
+  const poss = oppStats.possessionPct;
+  const pressRatio =
+    snapshot.ownTeam.momentaryStats.passesAttempted > 0
+      ? oppStats.tackles / snapshot.ownTeam.momentaryStats.passesAttempted
+      : 0.1;
+  const perceivedPressing: PressingStyle =
+    pressRatio >= 0.2 ? 'gegenpress' : pressRatio <= 0.08 ? 'contencao' : 'padrao';
+  const perceivedTempo: TempoStyle =
+    oppStats.counterAttacks >= 3 || oppStats.shots >= 10
+      ? 'veloz'
+      : poss >= 57 && oppStats.shots <= 4
+        ? 'lento'
+        : 'padrao';
+  const perceivedMentality: Mentality =
+    oppStats.xg >= 1.5 || oppStats.shots >= 11
+      ? 'ofensiva'
+      : oppStats.shots <= 2 && poss <= 42
+        ? 'defensiva'
+        : 'equilibrada';
+  const wideCount = oppStats.corners;
+  const perceivedWidth: WidthStyle = wideCount >= 5 ? 'larga' : wideCount <= 1 ? 'estreita' : 'equilibrada';
+  const dangerousPlayerIds = snapshot.opponentTeam.players
+    .filter((p) => p.onPitch && (p.stats.goals > 0 || p.stats.shotsOnTarget >= 2 || p.stats.keyPasses >= 2))
+    .slice(0, 2)
+    .map((p) => p.playerId);
+
+  return {
+    dominantAttackCorridor: 'balanced',
+    perceivedWidth,
+    perceivedPressing,
+    perceivedTempo,
+    perceivedMentality,
+    xgEstimate: oppStats.xg,
+    shotsObserved: oppStats.shots,
+    shotsOnTargetObserved: oppStats.shotsOnTarget,
+    possessionPctObserved: oppStats.possessionPct,
+    counterAttacksObserved: oppStats.counterAttacks,
+    dangerousPlayerIds,
+    activePlayerCount: snapshot.opponentTeam.activePlayerCount,
+    formationObserved: snapshot.opponentTeam.formation,
+  };
+}
+
+/**
+ * STAGE 1: IMPERFECT OBSERVATION
+ * Transforms the engine's complete match snapshot into the incomplete, noisy representation
+ * available to this coach. Crucially, the coach NEVER reads opponent internal tactics,
+ * opponent fitness, or opponent hidden ratings.
+ */
+export function buildPerceivedObservation(
+  snapshot: DeepReadonly<CoachMatchSnapshot>,
+  profile: DeepReadonly<CoachMatchProfile>,
+  previousRecords: readonly DeepReadonly<CoachDecisionRecord>[],
+  entropy: CoachDecisionEntropy,
+): CoachPerceivedObservation {
+  const perception = clamp(profile.competencies.perception, 1, 100);
+  const normPerc = clamp((perception - 40) / 59, 0, 1); // 0 (poor) .. 1 (elite)
+  const errorScale = 1 - normPerc; // 1.0 (poor) .. 0.0 (elite)
+
+  const { ownTeam, minute, scoreDiff, deltaFromPrevious } = snapshot;
+  const roll0 = safeRoll(entropy.perceptionRolls, 0);
+  const roll1 = safeRoll(entropy.perceptionRolls, 1);
+  const roll2 = safeRoll(entropy.perceptionRolls, 2);
+  const roll3 = safeRoll(entropy.perceptionRolls, 3);
+  const roll4 = safeRoll(entropy.perceptionRolls, 4);
+  const roll5 = safeRoll(entropy.perceptionRolls, 5);
+  const fpRoll0 = safeRoll(entropy.falsePositiveRolls, 0);
+
+  // Own-team on-pitch players (exclude incapacitated / sent_off)
+  const activeOwn = ownTeam.players.filter(
+    (p) => p.onPitch && !p.sentOff && !p.incapacitated,
+  );
+  const onPitchPlayers: CoachPerceivedPlayer[] = activeOwn.map((p, idx) => {
+    const fNoise = (derivedSubRoll(roll0, idx * 7 + 1) - 0.5) * errorScale * 18;
+    const formNoise = (derivedSubRoll(roll1, idx * 11 + 3) - 0.5) * errorScale * 1.4;
+    const perfDeltaRaw = deltaFromPrevious?.playerPerformanceDeltas[p.playerId] ?? 0;
+    const deltaNoise = (derivedSubRoll(roll1, idx * 13 + 5) - 0.5) * errorScale * 0.55;
+
+    // Injury discomfort/monitoring detection depends on perception competency
+    let perceivedInjuryAlert: CoachPerceivedPlayer['perceivedInjuryAlert'];
+    if (p.injured && (p.injurySeverity === 'discomfort' || p.injurySeverity === 'monitoring')) {
+      const detectProb =
+        p.injurySeverity === 'monitoring'
+          ? 0.42 + normPerc * 0.54
+          : 0.25 + normPerc * 0.62;
+      if (derivedSubRoll(roll0, idx * 17 + 9) < detectProb) {
+        perceivedInjuryAlert = {
+          family: p.injuryFamily ?? 'muscular',
+          severity: p.injurySeverity,
+        };
+      }
+    }
+
+    return {
+      playerId: p.playerId,
+      name: p.name,
+      perceivedFitness: round1(clamp(p.fitness + fNoise, 35, 100)),
+      perceivedFormScore: round2(clamp(p.livePerformanceScore + formNoise, 4.0, 9.8)),
+      perceivedFormDelta: round2(perfDeltaRaw + deltaNoise),
+      perceivedInjuryAlert,
+      positionalCompatibility: p.positionalCompatibility,
+      matchPosition: p.matchPosition,
+      assignedRole: p.assignedRole,
+      slotIndex: p.slotIndex ?? 0,
+      yellowCards: p.stats.yellowCards,
+      goals: p.stats.goals,
+      assists: p.stats.assists,
+      shots: p.stats.shots,
+      passesAttempted: p.stats.passesAttempted,
+      duelsWon: p.stats.duelsWon,
+      duelsLost: p.stats.duelsLost,
+      foulsCommitted: p.stats.foulsCommitted,
+      overall: p.overall,
+      naturalPosition: p.naturalPosition,
+      secondaryPositions: [...p.secondaryPositions],
+      positionFamiliarity: p.positionFamiliarity ? { ...p.positionFamiliarity } : undefined,
+      playingProfile: p.playingProfile,
+      injured: p.injured,
+      incapacitated: p.incapacitated,
+    };
+  });
+
+  const outfieldPerceived = onPitchPlayers.filter((p) => p.matchPosition !== 'GOL');
+  const perceivedAvgFitness =
+    outfieldPerceived.length > 0
+      ? round1(
+          outfieldPerceived.reduce((s, p) => s + p.perceivedFitness, 0) /
+            outfieldPerceived.length,
+        )
+      : round1(clamp(ownTeam.averageFitness + (roll0 - 0.5) * errorScale * 10, 40, 100));
+
+  // Perceived effective tactical metrics (noisy read of how well the team is actually executing)
+  const rawEff = ownTeam.effectiveTactics;
+  const perceivedEffectiveTactics: TacticalMetrics | null = rawEff
+    ? {
+        ...rawEff,
+        zoneControl: { ...rawEff.zoneControl },
+        passingLinks: rawEff.passingLinks.map((l) => ({ ...l })),
+        attackPower: Math.round(clamp(rawEff.attackPower + (roll3 - 0.5) * errorScale * 12, 35, 99)),
+        midfieldControl: Math.round(
+          clamp(rawEff.midfieldControl + (roll5 - 0.5) * errorScale * 12, 35, 99),
+        ),
+        defenseSolidity: Math.round(
+          clamp(rawEff.defenseSolidity + (roll2 - 0.5) * errorScale * 12, 35, 99),
+        ),
+        pressingIntensity: Math.round(
+          clamp(rawEff.pressingIntensity + (roll0 - 0.5) * errorScale * 14, 30, 99),
+        ),
+        compactness: Math.round(clamp(rawEff.compactness + (roll2 - 0.5) * errorScale * 10, 35, 99)),
+        widthSpread: Math.round(clamp(rawEff.widthSpread + (roll3 - 0.5) * errorScale * 12, 40, 98)),
+      }
+    : null;
+
+  // Opponent signals: NEVER read snapshot.opponentTeam.tactics or opponent fitness/overall
+  const rawOpp = snapshot.opponentObserved ?? buildFallbackOpponentSignals(snapshot);
+  const xgErrOpp = (roll2 - 0.5) * errorScale * 0.45;
+  const xgErrOwn = (roll4 - 0.5) * errorScale * 0.35;
+  const possErr = Math.round((roll5 - 0.5) * errorScale * 12);
+
+  const oppShotsNoise = Math.round((derivedSubRoll(roll2, 3) - 0.5) * errorScale * 2);
+  const ownShotsNoise = Math.round((derivedSubRoll(roll3, 4) - 0.5) * errorScale * 2);
+
+  const opponentSignals: OpponentObservedSignals = {
+    ...rawOpp,
+    dangerousPlayerIds: [...rawOpp.dangerousPlayerIds],
+    xgEstimate: round2(Math.max(0, rawOpp.xgEstimate + xgErrOpp)),
+    shotsObserved: Math.max(0, rawOpp.shotsObserved + oppShotsNoise),
+    possessionPctObserved: clamp(rawOpp.possessionPctObserved - possErr, 20, 80),
+  };
+
+  const recentExecuted = previousRecords.filter(
+    (r) =>
+      r.executed &&
+      r.decision.type !== 'no_action' &&
+      minute - r.minute <= 14 &&
+      minute >= r.minute,
+  );
+  const tacticalTransitionInProgress = recentExecuted.some(
+    (r) =>
+      r.decision.type === 'formation_change' ||
+      r.decision.type === 'tactical_adjustment' ||
+      r.decision.type === 'role_or_position_adjustment',
+  );
+
+  // Subtle borderline misread for lower-perception coaches
+  const falsePositiveCount =
+    perception <= 62 && minute >= 35 && rawOpp.shotsObserved >= 4 && fpRoll0 < (66 - perception) / 100
+      ? 1
+      : 0;
+
+  return {
+    evaluationId: snapshot.evaluationId,
+    minute,
+    scoreDiff,
+    isKnockout: snapshot.isKnockout,
+    formation: ownTeam.formation,
+    intendedTactics: {
+      ...ownTeam.tactics,
+      starterIds: [...ownTeam.tactics.starterIds],
+      benchIds: [...ownTeam.tactics.benchIds],
+      slotRoles: { ...ownTeam.tactics.slotRoles },
+    },
+    perceivedEffectiveTactics,
+    perceivedAvgFitness,
+    perceivedPossessionPct: clamp(ownTeam.momentaryStats.possessionPct + possErr, 20, 80),
+    perceivedIntervalPossessionPct:
+      deltaFromPrevious?.intervalPossessionPct !== null &&
+      deltaFromPrevious?.intervalPossessionPct !== undefined
+        ? clamp(deltaFromPrevious.intervalPossessionPct + possErr, 15, 85)
+        : null,
+    perceivedXgFor: round2(Math.max(0, ownTeam.momentaryStats.xg + xgErrOwn)),
+    perceivedXgAgainst: opponentSignals.xgEstimate,
+    perceivedXgForDelta: round2(
+      Math.max(0, (deltaFromPrevious?.xgForDelta ?? 0) + xgErrOwn * 0.45),
+    ),
+    perceivedXgAgainstDelta: round2(
+      Math.max(0, (deltaFromPrevious?.xgAgainstDelta ?? 0) + xgErrOpp * 0.55),
+    ),
+    perceivedShotsFor: Math.max(0, ownTeam.momentaryStats.shots + ownShotsNoise),
+    perceivedShotsAgainst: opponentSignals.shotsObserved,
+    perceivedShotsForDelta: Math.max(0, (deltaFromPrevious?.shotsForDelta ?? 0) + Math.round(ownShotsNoise * 0.5)),
+    perceivedShotsAgainstDelta: Math.max(
+      0,
+      (deltaFromPrevious?.shotsAgainstDelta ?? 0) + Math.round(oppShotsNoise * 0.5),
+    ),
+    perceivedPassAccuracyPct: clamp(
+      ownTeam.momentaryStats.passAccuracyPct + Math.round((roll5 - 0.5) * errorScale * 10),
+      35,
+      98,
+    ),
+    perceivedTacklesDelta: deltaFromPrevious?.tacklesDelta ?? 0,
+    perceivedInterceptionsDelta: deltaFromPrevious?.interceptionsDelta ?? 0,
+    opponentSignals,
+    onPitchPlayers,
+    benchPlayers: ownTeam.players
+      .filter((p) => p.status === 'bench' && p.availableForSubstitution)
+      .map((p) => ({
+        ...p,
+        secondaryPositions: [...p.secondaryPositions],
+        positionFamiliarity: p.positionFamiliarity ? { ...p.positionFamiliarity } : undefined,
+        stats: { ...p.stats },
+      })),
+    substitutionsUsed: ownTeam.substitutionsUsed,
+    substitutionsRemaining: ownTeam.substitutionsRemaining,
+    subWindowsUsed: ownTeam.subWindowsUsed ?? 0,
+    subWindowsRemaining: ownTeam.subWindowsRemaining ?? Math.max(0, 3 - (ownTeam.subWindowsUsed ?? 0)),
+    activePlayerCount: ownTeam.activePlayerCount,
+    opponentActiveCount: opponentSignals.activePlayerCount,
+    perceptionAccuracy: round2(0.5 + normPerc * 0.48),
+    missedSignalCount: 0,
+    falsePositiveCount,
+    tacticalTransitionInProgress,
+  };
+}
+
 function getPerceptionNoise(
   perception: number,
   roll: number,
-): { detected: boolean; severityAdj: number; confidenceMult: number } {
-  // High perception (>= 85): very rarely misses, sharp severity read
-  // Low perception (<= 60): plausible chance to miss moderate signals, noisier confidence
-  const norm = clamp((perception - 45) / 54, 0, 1); // 0..1
-  const confidenceMult = 0.62 + norm * 0.36; // 0.62..0.98
-  const severityAdj = (roll - 0.5) * (1 - norm) * 18;
-  return { detected: true, severityAdj, confidenceMult };
+): { severityAdj: number; confidenceMult: number } {
+  const norm = clamp((perception - 40) / 59, 0, 1);
+  const confidenceMult = 0.60 + norm * 0.38; // 0.60..0.98
+  const severityAdj = (roll - 0.5) * (1 - norm) * 20;
+  return { severityAdj, confidenceMult };
 }
 
 function shouldMissDiagnostic(
@@ -107,9 +428,11 @@ function shouldMissDiagnostic(
   rawSeverity: number,
   roll: number,
 ): boolean {
-  if (rawSeverity >= 78) return false; // Severe obvious signals are never missed
-  const norm = clamp((perception - 45) / 54, 0, 1);
-  const missProb = clamp((1 - norm) * (1 - rawSeverity / 90) * 0.55, 0, 0.42);
+  // Even elite coaches can occasionally miss a subtle signal; poor coaches miss much more
+  const norm = clamp((perception - 40) / 59, 0, 1);
+  const baseFloor = rawSeverity >= 84 ? 0.01 : 0.03;
+  if (rawSeverity >= 90) return false;
+  const missProb = clamp((1 - norm) * (1 - rawSeverity / 94) * 0.62 + baseFloor * (1 - norm * 0.5), 0, 0.48);
   return roll < missProb;
 }
 
@@ -153,105 +476,118 @@ function buildAnalysisSummary(
 }
 
 /**
- * STAGE A: PERCEPTION
- * Reads only the immutable CoachMatchSnapshot, CoachMatchProfile, and pre-sampled entropy.
- * Produces structured diagnostics without proposing or executing any action.
+ * STAGE 2: DIAGNOSTICS FROM IMPERFECT OBSERVATION
+ * Operates strictly on `CoachPerceivedObservation` (never raw match state).
  */
-export function perceiveMatchSnapshot(
-  snapshot: DeepReadonly<CoachMatchSnapshot>,
+export function diagnoseMatchFromObservation(
+  obs: CoachPerceivedObservation,
   profile: DeepReadonly<CoachMatchProfile>,
   entropy: CoachDecisionEntropy,
 ): CoachMatchAnalysis {
   const perception = clamp(profile.competencies.perception, 1, 100);
-  const { ownTeam, opponentTeam, minute, scoreDiff, deltaFromPrevious } = snapshot;
+  const traits = resolveTraits(profile);
+  const demandBias = (traits.demandingness - 50) / 50; // -1..+1
+  const { minute, scoreDiff, opponentSignals } = obs;
   const diagnostics: CoachDiagnostic[] = [];
+  let missedSignals = 0;
 
-  const activePlayers = ownTeam.players.filter((p) => p.onPitch && !p.sentOff);
-  const activeOutfield = activePlayers.filter((p) => p.matchPosition !== 'GOL');
-  const activeAvgFitness =
-    activeOutfield.length > 0
-      ? activeOutfield.reduce((s, p) => s + p.fitness, 0) / activeOutfield.length
-      : ownTeam.averageFitness;
+  const activeOutfield = obs.onPitchPlayers.filter((p) => p.matchPosition !== 'GOL');
+  const activeAvgFitness = obs.perceivedAvgFitness;
 
-  // 1. Fatigue (collective and individual — strictly on-pitch players)
+  // Perceived effective pressing intensity (falls back to intended if unavailable)
+  const effectivePressHigh = obs.perceivedEffectiveTactics
+    ? obs.perceivedEffectiveTactics.pressingIntensity >= 74
+    : obs.intendedTactics.pressing === 'gegenpress';
+
+  // 1. Fatigue & perceived physical discomfort/monitoring
   {
     const roll = safeRoll(entropy.perceptionRolls, 0);
     const noise = getPerceptionNoise(perception, roll);
-    const mostTired = [...activeOutfield].sort((a, b) => a.fitness - b.fitness)[0];
-    const teamFatigueDrop = activeAvgFitness < 78;
-    const individualTired = mostTired && mostTired.fitness < 74;
+    const injuryAlertPlayer = activeOutfield.find((p) => p.perceivedInjuryAlert !== undefined);
+    const mostTired = [...activeOutfield].sort((a, b) => a.perceivedFitness - b.perceivedFitness)[0];
+    const teamFatigueDrop = activeAvgFitness < 77;
+    const individualTired = mostTired && mostTired.perceivedFitness < 73;
     const outlierTired =
-      mostTired && activeAvgFitness - mostTired.fitness >= 8.5 && mostTired.fitness < 82;
+      mostTired && activeAvgFitness - mostTired.perceivedFitness >= 8.5 && mostTired.perceivedFitness < 81;
     const highIntensityLate =
       minute >= 55 &&
-      (ownTeam.tactics.pressing === 'gegenpress' || ownTeam.tactics.tempo === 'veloz') &&
-      activeAvgFitness < 82;
+      (effectivePressHigh || obs.intendedTactics.tempo === 'veloz') &&
+      activeAvgFitness < 81;
 
-    if (teamFatigueDrop || individualTired || outlierTired || highIntensityLate) {
+    if (injuryAlertPlayer || teamFatigueDrop || individualTired || outlierTired || highIntensityLate) {
       const evidence: string[] = [];
       let rawSeverity = 0;
+      let targetId: string | undefined;
 
+      if (injuryAlertPlayer?.perceivedInjuryAlert) {
+        const isMon = injuryAlertPlayer.perceivedInjuryAlert.severity === 'monitoring';
+        rawSeverity = Math.max(rawSeverity, isMon ? 76 : 56);
+        targetId = injuryAlertPlayer.playerId;
+        evidence.push(
+          `${injuryAlertPlayer.name} apresenta ${isMon ? 'limitação física em avaliação' : 'desconforto muscular'} em campo.`,
+        );
+      }
       if (teamFatigueDrop) {
-        rawSeverity = Math.max(rawSeverity, clamp((82 - activeAvgFitness) * 3.0, 22, 85));
-        evidence.push(`Condição física média dos jogadores de linha em campo: ${activeAvgFitness.toFixed(1)}%.`);
+        rawSeverity = Math.max(rawSeverity, clamp((81 - activeAvgFitness) * 2.9, 22, 85));
+        evidence.push(`Condição física percebida dos jogadores de linha: ${activeAvgFitness.toFixed(1)}%.`);
       }
       if (highIntensityLate) {
-        rawSeverity = Math.max(rawSeverity, 42);
-        evidence.push('Intensidade alta (pressão/ritmo) acelerando desgaste coletivo.');
+        rawSeverity = Math.max(rawSeverity, 40);
+        evidence.push('Ritmo/pressão efetiva elevada acelerando desgaste coletivo.');
       }
       if (mostTired && (individualTired || outlierTired)) {
-        const indSev = clamp((80 - mostTired.fitness) * 3.4, 28, 92);
+        const indSev = clamp((79 - mostTired.perceivedFitness) * 3.3, 28, 92);
+        if (indSev >= rawSeverity) {
+          targetId = mostTired.playerId;
+        }
         rawSeverity = Math.max(rawSeverity, indSev);
         evidence.push(
-          `${mostTired.name} apresenta condição física em ${mostTired.fitness.toFixed(1)}% (média em campo: ${activeAvgFitness.toFixed(1)}%).`,
+          `${mostTired.name} apresenta condição física percebida em ${mostTired.perceivedFitness.toFixed(1)}%.`,
         );
       }
 
-      if (!shouldMissDiagnostic(perception, rawSeverity, roll)) {
+      if (injuryAlertPlayer?.perceivedInjuryAlert?.severity === 'monitoring' || !shouldMissDiagnostic(perception, rawSeverity, roll)) {
         diagnostics.push({
           type: 'fatigue',
           severity: Math.round(clamp(rawSeverity + noise.severityAdj, 15, 100)),
           confidence: round2(clamp((0.55 + rawSeverity / 220) * noise.confidenceMult, 0.25, 0.96)),
           evidence,
-          affectedPlayerId: mostTired && (individualTired || outlierTired) ? mostTired.playerId : undefined,
+          affectedPlayerId: targetId,
         });
+      } else {
+        missedSignals++;
       }
     }
   }
 
-  // 2. Individual underperformance (requires minutes, actions & context — never raw rating alone)
+  // 2. Individual underperformance (perceived form, duels, pass accuracy, demandingness)
   {
     const roll = safeRoll(entropy.perceptionRolls, 1);
     const noise = getPerceptionNoise(perception, roll);
+    const perfThreshold = 6.02 + demandBias * 0.14;
     const candidate = activeOutfield
-      .filter((p) => p.minutesPlayed >= 25 && countPlayerActions(p) >= 6 && p.stats.goals === 0)
+      .filter((p) => countPerceivedPlayerActions(p) >= 6 && p.goals === 0)
       .map((p) => {
-        const perfDelta = deltaFromPrevious?.playerPerformanceDeltas[p.playerId] ?? 0;
-        const duelDeficit = p.stats.duelsLost - p.stats.duelsWon;
-        const lowPass =
-          p.stats.passesAttempted >= 8 && p.stats.passAccuracyPct < 66;
+        const duelDeficit = p.duelsLost - p.duelsWon;
         const score =
-          (6.2 - p.livePerformanceScore) * 38 +
-          Math.max(0, -perfDelta) * 28 +
+          (6.22 - p.perceivedFormScore) * 38 +
+          Math.max(0, -p.perceivedFormDelta) * 26 +
           Math.max(0, duelDeficit - 1) * 9 +
-          (lowPass ? 14 : 0) +
-          (p.positionalCompatibility < 0.88 ? 10 : 0);
-        return { p, perfDelta, duelDeficit, lowPass, score };
+          (p.positionalCompatibility < 0.88 ? 10 : 0) +
+          demandBias * 6;
+        return { p, duelDeficit, score };
       })
       .sort((a, b) => b.score - a.score)[0];
 
-    if (candidate && candidate.score >= 30 && candidate.p.livePerformanceScore <= 6.05) {
+    if (candidate && candidate.score >= 30 && candidate.p.perceivedFormScore <= perfThreshold) {
       const evidence: string[] = [
-        `${candidate.p.name} (${candidate.p.matchPosition}, ${candidate.p.minutesPlayed}') com nota momentânea ${candidate.p.livePerformanceScore.toFixed(1)} em ${countPlayerActions(candidate.p)} ações.`,
+        `${candidate.p.name} (${candidate.p.matchPosition}) com rendimento percebido ${candidate.p.perceivedFormScore.toFixed(1)}.`,
       ];
-      if (candidate.perfDelta <= -0.25) {
-        evidence.push(`Queda de ${Math.abs(candidate.perfDelta).toFixed(2)} na avaliação desde a leitura anterior.`);
+      if (candidate.p.perceivedFormDelta <= -0.25) {
+        evidence.push(`Queda de ${Math.abs(candidate.p.perceivedFormDelta).toFixed(2)} desde a leitura anterior.`);
       }
       if (candidate.duelDeficit >= 2) {
-        evidence.push(`Duelos perdidos superam ganhos (${candidate.p.stats.duelsWon}/${candidate.p.stats.duelsLost}).`);
-      }
-      if (candidate.lowPass) {
-        evidence.push(`Precisão de passes baixa (${candidate.p.stats.passAccuracyPct}%).`);
+        evidence.push(`Duelos perdidos superam ganhos (${candidate.p.duelsWon}/${candidate.p.duelsLost}).`);
       }
 
       const rawSeverity = clamp(candidate.score, 24, 88);
@@ -263,23 +599,26 @@ export function perceiveMatchSnapshot(
           evidence,
           affectedPlayerId: candidate.p.playerId,
         });
+      } else {
+        missedSignals++;
       }
     }
   }
 
-  // 3. Defensive pressure (opponent xG, shots conceded, persistent interval surge)
+  // 3. Defensive pressure (uses perceived opponent signals + perceived defensive solidity)
   {
     const roll = safeRoll(entropy.perceptionRolls, 2);
     const noise = getPerceptionNoise(perception, roll);
-    const oppXg = opponentTeam.momentaryStats.xg;
-    const oppShots = opponentTeam.momentaryStats.shots;
-    const oppXgDelta = deltaFromPrevious?.xgAgainstDelta ?? 0;
-    const oppShotsDelta = deltaFromPrevious?.shotsAgainstDelta ?? 0;
+    const oppXg = obs.perceivedXgAgainst;
+    const oppShots = obs.perceivedShotsAgainst;
+    const oppXgDelta = obs.perceivedXgAgainstDelta;
+    const oppShotsDelta = obs.perceivedShotsAgainstDelta;
     const highXgRate = minute >= 20 && oppXg / Math.max(15, minute) >= 0.022;
     const intervalPressure = oppXgDelta >= 0.35 || oppShotsDelta >= 3;
-    const transitionRisk =
-      opponentTeam.momentaryStats.counterAttacks >= 2 &&
-      ownTeam.tactics.defensiveLine === 'alta';
+    const highLineRisk = obs.perceivedEffectiveTactics
+      ? obs.perceivedEffectiveTactics.compactness <= 58 || obs.perceivedEffectiveTactics.defenseSolidity <= 65
+      : obs.intendedTactics.defensiveLine === 'alta';
+    const transitionRisk = opponentSignals.counterAttacksObserved >= 2 && highLineRisk;
 
     if (highXgRate || intervalPressure || transitionRisk) {
       const evidence: string[] = [];
@@ -287,15 +626,15 @@ export function perceiveMatchSnapshot(
 
       if (highXgRate) {
         rawSeverity = Math.max(rawSeverity, clamp(oppXg * 42 + oppShots * 2.2, 26, 88));
-        evidence.push(`Adversário acumula ${oppXg.toFixed(2)} xG em ${oppShots} finalizações.`);
+        evidence.push(`Adversário soma ~${oppXg.toFixed(2)} xG em ${oppShots} finalizações observadas.`);
       }
       if (intervalPressure) {
         rawSeverity = Math.max(rawSeverity, clamp(oppXgDelta * 80 + oppShotsDelta * 7, 30, 90));
-        evidence.push(`Crescimento recente de pressão: +${oppXgDelta.toFixed(2)} xG e +${oppShotsDelta} chute(s) sofridos.`);
+        evidence.push(`Aumento de pressão recente: +${oppXgDelta.toFixed(2)} xG e +${oppShotsDelta} chute(s) sofridos.`);
       }
       if (transitionRisk) {
         rawSeverity = Math.max(rawSeverity, 48);
-        evidence.push(`Vulnerabilidade em transições (${opponentTeam.momentaryStats.counterAttacks} contra-ataques sofridos com linha alta).`);
+        evidence.push(`Vulnerabilidade em transições (${opponentSignals.counterAttacksObserved} contra-ataques).`);
       }
 
       if (!shouldMissDiagnostic(perception, rawSeverity, roll)) {
@@ -305,26 +644,22 @@ export function perceiveMatchSnapshot(
           confidence: round2(clamp((0.52 + rawSeverity / 210) * noise.confidenceMult, 0.25, 0.95)),
           evidence,
         });
+      } else {
+        missedSignals++;
       }
     }
   }
 
-  // 4. Low chance creation (never confuses low possession alone with low production!)
+  // 4. Low chance creation
   {
     const roll = safeRoll(entropy.perceptionRolls, 3);
     const noise = getPerceptionNoise(perception, roll);
-    const ownXg = ownTeam.momentaryStats.xg;
-    const ownShots = ownTeam.momentaryStats.shots;
-    const ownShotsDelta = deltaFromPrevious?.shotsForDelta ?? 0;
-    const xgDelta = deltaFromPrevious?.xgForDelta ?? 0;
+    const ownXg = obs.perceivedXgFor;
+    const ownShots = obs.perceivedShotsFor;
     const poorRate = minute >= 25 && ownShots <= Math.floor(minute / 16) && ownXg < 0.35;
     const possessionWithoutShots =
-      minute >= 30 && ownTeam.momentaryStats.possessionPct >= 54 && ownXg < 0.45 && ownShots <= 4;
-    const stalledInterval =
-      deltaFromPrevious !== null &&
-      minute >= 35 &&
-      ownShotsDelta === 0 &&
-      xgDelta < 0.08;
+      minute >= 30 && obs.perceivedPossessionPct >= 54 && ownXg < 0.45 && ownShots <= 4;
+    const stalledInterval = minute >= 35 && obs.perceivedShotsForDelta === 0 && obs.perceivedXgForDelta < 0.08;
 
     if (poorRate || possessionWithoutShots || stalledInterval) {
       const evidence: string[] = [];
@@ -332,15 +667,15 @@ export function perceiveMatchSnapshot(
 
       if (poorRate) {
         rawSeverity = Math.max(rawSeverity, clamp(68 - ownShots * 10 - ownXg * 40, 26, 78));
-        evidence.push(`Produção ofensiva reduzida: ${ownShots} finalizações e ${ownXg.toFixed(2)} xG até os ${minute}'.`);
+        evidence.push(`Produção ofensiva reduzida: ${ownShots} finalizações e ~${ownXg.toFixed(2)} xG até os ${minute}'.`);
       }
       if (possessionWithoutShots) {
         rawSeverity = Math.max(rawSeverity, 54);
-        evidence.push(`Posse de ${ownTeam.momentaryStats.possessionPct}% sem converter em chances (${ownXg.toFixed(2)} xG).`);
+        evidence.push(`Posse de ${obs.perceivedPossessionPct}% sem converter em chances (~${ownXg.toFixed(2)} xG).`);
       }
       if (stalledInterval) {
         rawSeverity = Math.max(rawSeverity, 42);
-        evidence.push('Nenhuma finalização produzida desde a última avaliação.');
+        evidence.push('Nenhuma finalização relevante produzida desde a última leitura.');
       }
 
       if (!shouldMissDiagnostic(perception, rawSeverity, roll)) {
@@ -350,62 +685,55 @@ export function perceiveMatchSnapshot(
           confidence: round2(clamp((0.5 + rawSeverity / 220) * noise.confidenceMult, 0.25, 0.93)),
           evidence,
         });
+      } else {
+        missedSignals++;
       }
     }
   }
 
-  // 5. Attacking inefficiency (high xG vs goals scored mismatch)
+  // 5. Attacking inefficiency
   {
     const roll = safeRoll(entropy.perceptionRolls, 4);
     const noise = getPerceptionNoise(perception, roll);
-    const ownXg = ownTeam.momentaryStats.xg;
-    const goals = ownTeam.score;
-    const bigMissed = ownTeam.momentaryStats.bigChancesMissed;
-    const xgGap = ownXg - goals;
-
-    if ((minute >= 25 && xgGap >= 0.75) || bigMissed >= 2) {
-      const rawSeverity = clamp(xgGap * 38 + bigMissed * 14, 28, 86);
-      const evidence: string[] = [
-        `Descompasso entre xG (${ownXg.toFixed(2)}) e gols marcados (${goals}).`,
-      ];
-      if (bigMissed > 0) {
-        evidence.push(`${bigMissed} chance(s) clara(s) desperdiçada(s).`);
-      }
-
+    const ownXg = obs.perceivedXgFor;
+    const xgGap = ownXg - (scoreDiff >= 0 ? Math.max(0, scoreDiff) : 0);
+    if (minute >= 25 && xgGap >= 0.85 && obs.perceivedShotsFor >= 5) {
+      const rawSeverity = clamp(xgGap * 36 + 12, 28, 86);
       if (!shouldMissDiagnostic(perception, rawSeverity, roll)) {
         diagnostics.push({
           type: 'attacking_inefficiency',
           severity: Math.round(clamp(rawSeverity + noise.severityAdj, 15, 100)),
-          confidence: round2(clamp((0.54 + rawSeverity / 220) * noise.confidenceMult, 0.25, 0.94)),
-          evidence,
+          confidence: round2(clamp((0.52 + rawSeverity / 220) * noise.confidenceMult, 0.25, 0.94)),
+          evidence: [
+            `Descompasso entre volume ofensivo (~${ownXg.toFixed(2)} xG) e gols convertidos.`,
+          ],
         });
+      } else {
+        missedSignals++;
       }
     }
   }
 
-  // 6. Midfield control (uses intervalPossessionPct when available, not raw cumulative delta!)
+  // 6. Midfield control
   {
     const roll = safeRoll(entropy.perceptionRolls, 5);
     const noise = getPerceptionNoise(perception, roll);
-    const intervalPoss = deltaFromPrevious?.intervalPossessionPct ?? null;
-    const passAcc = ownTeam.momentaryStats.passAccuracyPct;
-    const passDelta = deltaFromPrevious?.passAccuracyPctDelta ?? 0;
+    const intervalPoss = obs.perceivedIntervalPossessionPct;
+    const passAcc = obs.perceivedPassAccuracyPct;
     const lowIntervalPoss = intervalPoss !== null && intervalPoss <= 40;
-    const poorCirculation = ownTeam.momentaryStats.passesAttempted >= 20 && passAcc < 70;
-    const droppingControl =
-      lowIntervalPoss || (intervalPoss !== null && intervalPoss <= 44 && passDelta <= -4);
+    const poorCirculation = passAcc < 70 && minute >= 20;
 
-    if (droppingControl || poorCirculation) {
+    if (lowIntervalPoss || poorCirculation) {
       const evidence: string[] = [];
       let rawSeverity = 0;
 
-      if (intervalPoss !== null && (lowIntervalPoss || droppingControl)) {
-        rawSeverity = Math.max(rawSeverity, clamp((50 - intervalPoss) * 3.8, 28, 82));
+      if (intervalPoss !== null && lowIntervalPoss) {
+        rawSeverity = Math.max(rawSeverity, clamp((50 - intervalPoss) * 3.6, 28, 82));
         evidence.push(`Posse estimada no último intervalo em ${intervalPoss}%.`);
       }
       if (poorCirculation) {
-        rawSeverity = Math.max(rawSeverity, clamp((76 - passAcc) * 3.5, 25, 76));
-        evidence.push(`Circulação comprometida: precisão de passes em ${passAcc}%.`);
+        rawSeverity = Math.max(rawSeverity, clamp((76 - passAcc) * 3.4, 25, 76));
+        evidence.push(`Circulação comprometida: precisão de passes percebida em ${passAcc}%.`);
       }
 
       if (!shouldMissDiagnostic(perception, rawSeverity, roll)) {
@@ -415,21 +743,23 @@ export function perceiveMatchSnapshot(
           confidence: round2(clamp((0.5 + rawSeverity / 215) * noise.confidenceMult, 0.25, 0.92)),
           evidence,
         });
+      } else {
+        missedSignals++;
       }
     }
   }
 
-  // 7. Disciplinary risk (yellow cards + fouls committed)
+  // 7. Disciplinary risk
   {
     const roll = safeRoll(entropy.perceptionRolls, 6);
     const noise = getPerceptionNoise(perception, roll);
     const booked = activeOutfield
-      .filter((p) => p.stats.yellowCards >= 1)
-      .sort((a, b) => b.stats.foulsCommitted - a.stats.foulsCommitted)[0];
+      .filter((p) => p.yellowCards >= 1)
+      .sort((a, b) => b.foulsCommitted - a.foulsCommitted)[0];
 
-    if (booked && (booked.stats.foulsCommitted >= 2 || minute >= 50)) {
+    if (booked && (booked.foulsCommitted >= 2 || minute >= 50)) {
       const rawSeverity = clamp(
-        34 + booked.stats.foulsCommitted * 12 + (booked.matchPosition === 'VOL' || booked.matchPosition === 'ZAG' ? 12 : 0),
+        32 + booked.foulsCommitted * 12 + (booked.matchPosition === 'VOL' || booked.matchPosition === 'ZAG' ? 12 : 0),
         30,
         82,
       );
@@ -439,21 +769,23 @@ export function perceiveMatchSnapshot(
           severity: Math.round(clamp(rawSeverity + noise.severityAdj, 15, 100)),
           confidence: round2(clamp((0.62 + rawSeverity / 260) * noise.confidenceMult, 0.3, 0.96)),
           evidence: [
-            `${booked.name} já possui cartão amarelo e ${booked.stats.foulsCommitted} falta(s) cometida(s).`,
+            `${booked.name} já possui cartão amarelo e ${booked.foulsCommitted} falta(s) cometida(s).`,
           ],
           affectedPlayerId: booked.playerId,
         });
+      } else {
+        missedSignals++;
       }
     }
   }
 
-  // 8. Game state context (minute, scoreline, knockout urgency)
+  // 8. Game state urgency
   {
     const roll = safeRoll(entropy.perceptionRolls, 7);
     const noise = getPerceptionNoise(perception, roll);
     const trailingLate = scoreDiff < 0 && minute >= 55;
     const protectingLeadLate = scoreDiff > 0 && minute >= 65;
-    const knockoutTieLate = snapshot.isKnockout && scoreDiff === 0 && minute >= 65;
+    const knockoutTieLate = obs.isKnockout && scoreDiff === 0 && minute >= 65;
 
     if (trailingLate || protectingLeadLate || knockoutTieLate) {
       let rawSeverity = 40;
@@ -461,10 +793,10 @@ export function perceiveMatchSnapshot(
 
       if (trailingLate) {
         rawSeverity = clamp(45 + (minute - 50) * 1.1 + Math.abs(scoreDiff) * 10, 45, 95);
-        evidence.push(`Equipe em desvantagem (${ownTeam.score}x${opponentTeam.score}) aos ${minute}'.`);
+        evidence.push(`Equipe em desvantagem por ${Math.abs(scoreDiff)} gol(s) aos ${minute}'.`);
       } else if (protectingLeadLate) {
-        rawSeverity = clamp(38 + (minute - 60) * 1.0 - (scoreDiff >= 2 ? 12 : 0), 30, 80);
-        evidence.push(`Vantagem de ${scoreDiff} gol(s) (${ownTeam.score}x${opponentTeam.score}) na reta final (${minute}').`);
+        rawSeverity = clamp(36 + (minute - 60) * 1.0 - (scoreDiff >= 2 ? 12 : 0), 28, 76);
+        evidence.push(`Vantagem de ${scoreDiff} gol(s) na reta final (${minute}').`);
       } else {
         rawSeverity = clamp(48 + (minute - 60) * 0.9, 44, 82);
         evidence.push(`Empate em jogo eliminatório aos ${minute}'.`);
@@ -477,32 +809,28 @@ export function perceiveMatchSnapshot(
           confidence: round2(clamp((0.72 + rawSeverity / 300) * noise.confidenceMult, 0.35, 0.98)),
           evidence,
         });
+      } else {
+        missedSignals++;
       }
     }
   }
 
-  // Plausible borderline misread for low-perception coaches (never fabricated out of thin air)
-  const fpRoll = safeRoll(entropy.falsePositiveRolls, 0);
-  if (
-    perception <= 62 &&
-    diagnostics.length === 0 &&
-    minute >= 35 &&
-    opponentTeam.momentaryStats.shots >= 5 &&
-    fpRoll < (65 - perception) / 100
-  ) {
+  // False positive borderline misread for lower-perception coaches
+  if (obs.falsePositiveCount > 0 && diagnostics.length === 0) {
     diagnostics.push({
       type: 'defensive_pressure',
-      severity: 32,
+      severity: 34,
       confidence: 0.36,
       evidence: [
-        `Leitura cautelosa: adversário somou ${opponentTeam.momentaryStats.shots} finalizações até os ${minute}'.`,
+        `Leitura cautelosa: adversário somou ${obs.perceivedShotsAgainst} finalizações observadas até os ${minute}'.`,
       ],
     });
   }
 
+  obs.missedSignalCount = missedSignals;
   const primaryConcern = pickPrimaryConcern(diagnostics);
   return {
-    evaluationId: snapshot.evaluationId,
+    evaluationId: obs.evaluationId,
     minute,
     diagnostics,
     primaryConcern,
@@ -510,9 +838,26 @@ export function perceiveMatchSnapshot(
   };
 }
 
+/**
+ * STAGE A (Public backward-compatible wrapper): PERCEPTION
+ */
+export function perceiveMatchSnapshot(
+  snapshot: DeepReadonly<CoachMatchSnapshot>,
+  profile: DeepReadonly<CoachMatchProfile>,
+  entropy: CoachDecisionEntropy,
+  previousRecords: readonly DeepReadonly<CoachDecisionRecord>[] = [],
+): CoachMatchAnalysis {
+  const obs = buildPerceivedObservation(snapshot, profile, previousRecords, entropy);
+  return diagnoseMatchFromObservation(obs, profile, entropy);
+}
+
 interface CandidateDecision {
   decision: CoachDecision;
-  score: number;
+  expectedBenefit: number;
+  disruptionCost: number;
+  opportunityCost: number;
+  styleAlignment: number;
+  historyAdjustment: number;
   rationale: string;
   confidence: number;
   tag: string;
@@ -520,52 +865,85 @@ interface CandidateDecision {
 
 function getStyleBias(
   style: ClubStaffCoach['style'],
+  traits: CoachPersonalityTraits,
   tag: string,
   scoreDiff: number,
   minute: number,
 ): number {
+  const riskMod = (traits.riskAppetite - 50) / 50; // -1..+1
+  const patienceMod = (traits.patience - 50) / 50; // -1..+1
+
+  let bias = 0;
   switch (style) {
     case 'Ofensivo':
       if (tag === 'mentalidade_ofensiva' || tag === 'pressao_alta' || tag === 'ritmo_veloz') {
-        return scoreDiff <= 0 ? 11 : 4;
+        bias = scoreDiff <= 0 ? 11 : 4;
+      } else if (tag === 'mentalidade_defensiva' || tag === 'linha_baixa' || tag === 'pressao_contencao') {
+        bias = scoreDiff > 0 && minute >= 75 ? 1 : -10;
+      } else if (tag === 'no_action') {
+        bias = scoreDiff < 0 ? -4 : 0;
       }
-      if (tag === 'mentalidade_defensiva' || tag === 'linha_baixa' || tag === 'pressao_contencao') {
-        return scoreDiff > 0 && minute >= 75 ? 1 : -9;
-      }
-      return 0;
+      break;
     case 'Defesa Sólida':
       if (tag === 'mentalidade_defensiva' || tag === 'linha_baixa' || tag === 'pressao_contencao') {
-        return scoreDiff >= 0 ? 12 : -2;
+        bias = scoreDiff >= 0 ? 12 : -2;
+      } else if (tag === 'mentalidade_ofensiva' || tag === 'pressao_alta') {
+        bias = scoreDiff < 0 && minute >= 65 ? 2 : -10;
+      } else if (tag === 'no_action') {
+        bias = scoreDiff >= 0 ? 5 : 0;
       }
-      if (tag === 'mentalidade_ofensiva' || tag === 'pressao_alta') {
-        return scoreDiff < 0 && minute >= 65 ? 3 : -8;
-      }
-      return 0;
+      break;
     case 'Posse & Base':
       if (tag === 'passe_curto' || tag === 'ritmo_lento' || tag === 'sub_fresh') {
-        return 8;
+        bias = 8;
+      } else if (tag === 'passe_direto') {
+        bias = -8;
       }
-      if (tag === 'passe_direto') {
-        return -7;
-      }
-      return 0;
+      break;
     case 'Equilibrado':
-      if (tag === 'no_action') return 3;
-      if (tag === 'mentalidade_equilibrada' || tag === 'sub_fresh') return 5;
-      return 0;
+      if (tag === 'no_action') bias = 5;
+      else if (tag === 'mentalidade_equilibrada' || tag === 'sub_fresh') bias = 4;
+      break;
   }
+
+  // Personality modulation (orthogonal to style)
+  if (tag === 'no_action') {
+    bias += patienceMod * 7 - riskMod * 3;
+  } else if (tag === 'mentalidade_ofensiva' || tag === 'pressao_alta' || tag === 'largura_larga') {
+    bias += riskMod * 6;
+  } else if (tag === 'mentalidade_defensiva' || tag === 'linha_baixa' || tag === 'pressao_contencao') {
+    bias -= riskMod * 5;
+  } else if (tag === 'formation_change') {
+    bias += ((traits.adaptability - 50) / 50) * 7 + riskMod * 3;
+  }
+
+  return bias;
+}
+
+function countExecutedActions(
+  previousRecords: readonly DeepReadonly<CoachDecisionRecord>[],
+  type?: CoachDecision['type'],
+): number {
+  let count = 0;
+  for (const r of previousRecords) {
+    if (!r.executed || r.decision.type === 'no_action') continue;
+    if (!type || r.decision.type === type) count++;
+  }
+  return count;
 }
 
 function wasRecentlyProposed(
   previousRecords: readonly DeepReadonly<CoachDecisionRecord>[],
   decision: CoachDecision,
   currentMinute: number,
+  patience: number,
 ): boolean {
+  const patienceScale = 0.8 + (patience / 100) * 0.45; // 0.8..1.25
   for (let i = previousRecords.length - 1; i >= 0; i--) {
     const rec = previousRecords[i];
     if (decision.type === 'formation_change') {
-      if (rec.decision.type === 'formation_change') {
-        if (currentMinute - rec.minute <= 35) return true;
+      if (rec.executed && rec.decision.type === 'formation_change') {
+        if (currentMinute - rec.minute < 30) return true;
         if (rec.decision.newFormation === decision.newFormation) return true;
       }
       continue;
@@ -574,17 +952,24 @@ function wasRecentlyProposed(
       if (
         rec.decision.type === 'role_or_position_adjustment' &&
         rec.decision.playerId === decision.playerId &&
-        currentMinute - rec.minute <= 30
+        currentMinute - rec.minute <= 30 * patienceScale
       ) {
         return true;
       }
       continue;
     }
-    if (currentMinute - rec.minute > 25) break;
+    if (currentMinute - rec.minute > 25 * patienceScale) break;
     if (rec.decision.type !== decision.type) continue;
     if (decision.type === 'tactical_adjustment' && rec.decision.type === 'tactical_adjustment') {
       const sameKeys = Object.keys(decision.changes) as (keyof CoachTacticalAdjustment)[];
-      if (sameKeys.length > 0 && sameKeys.every((k) => rec.decision.type === 'tactical_adjustment' && rec.decision.changes[k] === decision.changes[k])) {
+      if (
+        sameKeys.length > 0 &&
+        sameKeys.every(
+          (k) =>
+            rec.decision.type === 'tactical_adjustment' &&
+            rec.decision.changes[k] === decision.changes[k],
+        )
+      ) {
         return true;
       }
     }
@@ -597,6 +982,33 @@ function wasRecentlyProposed(
     }
   }
   return false;
+}
+
+/**
+ * Evaluates past executed decisions' observed consequences so high-judgment coaches
+ * avoid doubling down on failing patterns and recognize what actually helped.
+ */
+function computeHistoryConsequenceAdjustment(
+  previousRecords: readonly DeepReadonly<CoachDecisionRecord>[],
+  decision: CoachDecision,
+  normJudgment: number,
+): number {
+  let adjustment = 0;
+  for (let i = previousRecords.length - 1; i >= 0; i--) {
+    const rec = previousRecords[i];
+    if (!rec.executed || !rec.consequences) continue;
+    if (rec.decision.type !== decision.type) continue;
+    const c = rec.consequences;
+    const netXgSwing = c.xgForDelta - c.xgAgainstDelta;
+    // Positive consequence reinforces similar calm approach; negative warns against repeating type blindly
+    if (netXgSwing < -0.25) {
+      adjustment -= 6 * normJudgment;
+    } else if (netXgSwing > 0.25 && decision.type === 'substitution') {
+      adjustment += 3 * normJudgment;
+    }
+    break;
+  }
+  return adjustment;
 }
 
 interface FormationStructureProfile {
@@ -619,6 +1031,9 @@ const AVAILABLE_FORMATIONS: readonly FormationKey[] = [
   '4-1-4-1',
 ];
 
+/**
+ * Balanced structural profiles (removes historical 5-3-2 dominance).
+ */
 function describeFormation(key: FormationKey): FormationStructureProfile {
   const slots = FORMATION_SLOTS[key];
   let defenders = 0;
@@ -633,20 +1048,53 @@ function describeFormation(key: FormationKey): FormationStructureProfile {
       wingCover++;
     }
   }
-  const attackBias = attackers >= 3 ? 2 : key === '3-5-2' ? 1.5 : key === '4-2-3-1' ? 1.5 : key === '4-4-2' ? 1 : 0;
-  const defenseBias = key === '5-3-2' ? 3 : key === '4-1-4-1' ? 2 : key === '4-4-2' ? 1.2 : key === '4-2-3-1' ? 0.8 : 0;
-  const midfieldBias = midfielders >= 3 ? 1.5 + (midfielders - 3) * 0.8 : 0.4;
+  const attackBias =
+    key === '4-3-3'
+      ? 2.0
+      : key === '3-5-2'
+        ? 1.7
+        : key === '4-2-3-1'
+          ? 1.5
+          : key === '4-4-2'
+            ? 1.3
+            : key === '4-1-4-1'
+              ? 0.7
+              : 0.3;
+  // Balanced defense & midfield biases so squad fit, style, and opponent signals pick diverse shapes
+  const defenseBias =
+    key === '5-3-2'
+      ? 2.0
+      : key === '4-1-4-1'
+        ? 1.6
+        : key === '4-4-2'
+          ? 1.5
+          : key === '4-2-3-1'
+            ? 1.1
+            : key === '3-5-2'
+              ? 0.8
+              : 0.4;
+  const midfieldBias =
+    key === '3-5-2'
+      ? 1.9
+      : key === '4-1-4-1'
+        ? 1.8
+        : key === '4-2-3-1'
+          ? 1.7
+          : key === '4-3-3'
+            ? 1.4
+            : key === '4-4-2'
+              ? 1.2
+              : 1.2;
   return { key, defenders, midfielders, attackers, wingCover, attackBias, defenseBias, midfieldBias };
 }
 
 function estimateFormationCompatibility(
-  activePlayers: readonly DeepReadonly<CoachPlayerSnapshot>[],
+  activePlayers: readonly CoachPerceivedPlayer[],
   formation: FormationKey,
 ): number {
   const slots = FORMATION_SLOTS[formation];
   if (activePlayers.length === 0 || !slots) return 0;
 
-  // Compute exact best match average across outfield + GK using natural/secondary positions
   const remainingSlots = new Set<number>(slots.map((s) => s.slotIndex));
   let totalFit = 0;
   const sorted = [...activePlayers].sort((a, b) => {
@@ -660,24 +1108,14 @@ function estimateFormationCompatibility(
     let bestFit = -1;
     for (const sIdx of remainingSlots) {
       const slotPos = slots[sIdx].position;
-      let fit = 0.72;
-      if (p.naturalPosition === slotPos) fit = 1.0;
-      else if (p.secondaryPositions.includes(slotPos)) fit = 0.92;
-      else if ((p.naturalPosition === 'GOL') !== (slotPos === 'GOL')) fit = 0.45;
-      else if (
-        (slotPos === 'LE' && p.naturalPosition === 'LD') ||
-        (slotPos === 'LD' && p.naturalPosition === 'LE') ||
-        (slotPos === 'PE' && p.naturalPosition === 'PD') ||
-        (slotPos === 'PD' && p.naturalPosition === 'PE') ||
-        (slotPos === 'VOL' && p.naturalPosition === 'MC') ||
-        (slotPos === 'MC' && p.naturalPosition === 'VOL') ||
-        (slotPos === 'MC' && p.naturalPosition === 'MEI') ||
-        (slotPos === 'MEI' && p.naturalPosition === 'MC') ||
-        (slotPos === 'ZAG' && p.naturalPosition === 'VOL') ||
-        (slotPos === 'VOL' && p.naturalPosition === 'ZAG')
-      ) {
-        fit = 0.88;
-      }
+      const fit = evaluatePositionalFit(
+        {
+          position: p.naturalPosition,
+          secondaryPositions: p.secondaryPositions,
+          positionFamiliarity: p.positionFamiliarity,
+        },
+        slotPos,
+      ).fitFactor;
       if (fit > bestFit) {
         bestFit = fit;
         bestSlot = sIdx;
@@ -693,7 +1131,7 @@ function estimateFormationCompatibility(
 }
 
 function findBestBenchReplacement(
-  outPlayer: DeepReadonly<CoachPlayerSnapshot>,
+  outPlayer: CoachPerceivedPlayer,
   bench: readonly DeepReadonly<CoachPlayerSnapshot>[],
   preferYouthOrFresh: boolean,
 ): { player: DeepReadonly<CoachPlayerSnapshot>; fit: number } | null {
@@ -723,21 +1161,30 @@ function findBestBenchReplacement(
 }
 
 /**
- * STAGE B: JUDGMENT
- * Evaluates valid candidate responses (substitution, tactical_adjustment, formation_change,
- * role_or_position_adjustment, no_action) against diagnostics, competencies.judgment, style,
- * minute, scoreline, and history.
+ * STAGE 3 & 4: EVALUATION OF ALTERNATIVES & CHOICE
+ * Uses a common utility currency:
+ *   netUtility = expectedBenefit - disruptionCost - opportunityCost + styleAlignment + historyAdjustment
+ * Judgment affects the coach's ability to accurately evaluate trade-offs (starter vs bench gap,
+ * disruption cost, opportunity cost, past decision consequences), with only modest residual noise.
  */
-export function judgeMatchDecision(
-  snapshot: DeepReadonly<CoachMatchSnapshot>,
+function evaluateAndSelectDecision(
+  obs: CoachPerceivedObservation,
+  meta: { fixtureId: string; ownSide: 'home' | 'away'; evaluationIndex: number },
   profile: DeepReadonly<CoachMatchProfile>,
   analysis: DeepReadonly<CoachMatchAnalysis>,
   previousRecords: readonly DeepReadonly<CoachDecisionRecord>[],
   entropy: CoachDecisionEntropy,
 ): CoachJudgmentResult {
   const judgment = clamp(profile.competencies.judgment, 1, 100);
-  const { ownTeam, minute, scoreDiff, fixtureId, ownSide, evaluationIndex } = snapshot;
-  const decisionId = createCoachDecisionId(fixtureId, ownSide, minute, evaluationIndex);
+  const normJudgment = clamp((judgment - 40) / 59, 0, 1); // 0..1
+  const traits = resolveTraits(profile);
+  const { minute, scoreDiff } = obs;
+  const decisionId = createCoachDecisionId(
+    meta.fixtureId,
+    meta.ownSide,
+    minute,
+    meta.evaluationIndex,
+  );
 
   const diagMap = new Map<CoachDiagnosticType, DeepReadonly<CoachDiagnostic>>();
   for (const d of analysis.diagnostics) {
@@ -747,19 +1194,27 @@ export function judgeMatchDecision(
     }
   }
 
-  const bench = ownTeam.players.filter((p) => p.status === 'bench' && p.availableForSubstitution);
-  const activeOutfield = ownTeam.players.filter(
-    (p) => p.onPitch && !p.sentOff && !p.injured && p.matchPosition !== 'GOL',
+  const activeOutfield = obs.onPitchPlayers.filter(
+    (p) => !p.incapacitated && p.matchPosition !== 'GOL',
   );
+  const executedCount = countExecutedActions(previousRecords);
+  const formationChangesUsed = countExecutedActions(previousRecords, 'formation_change');
 
   const candidates: CandidateDecision[] = [];
 
-  // Always include no_action baseline
+  // Legitimate first-class `no_action` option
   const maxSeverity = analysis.diagnostics.reduce((m, d) => Math.max(m, d.severity), 0);
-  const noActionBase =
+  const settlingBonus = obs.tacticalTransitionInProgress ? 14 : 0;
+  const churnStabilityBonus = executedCount >= 3 ? Math.min(14, (executedCount - 2) * 4.5) : 0;
+  const noActionBenefit =
     analysis.diagnostics.length === 0
-      ? 60
-      : clamp(46 - maxSeverity * 0.42 + (minute <= 25 ? 10 : 0), 8, 52);
+      ? 68
+      : clamp(
+          54 - maxSeverity * 0.40 + (minute <= 25 ? 10 : 0) + settlingBonus + churnStabilityBonus,
+          12,
+          68,
+        );
+
   candidates.push({
     decision: {
       type: 'no_action',
@@ -767,84 +1222,161 @@ export function judgeMatchDecision(
       reason:
         analysis.diagnostics.length === 0
           ? 'Sem necessidade de intervenção: equipe cumpre o plano atual.'
-          : 'Aguardar evolução do jogo antes de realizar uma mudança.',
-      confidence: round2(clamp(0.55 + (noActionBase / 120) * 0.35, 0.35, 0.92)),
+          : obs.tacticalTransitionInProgress
+            ? 'Aguardar estabilização da mudança recente antes de nova intervenção.'
+            : 'Aguardar evolução do jogo antes de realizar uma mudança.',
+      confidence: round2(clamp(0.55 + (noActionBenefit / 130) * 0.35, 0.35, 0.94)),
     },
-    score: noActionBase + getStyleBias(profile.style, 'no_action', scoreDiff, minute),
+    expectedBenefit: noActionBenefit,
+    disruptionCost: 0,
+    opportunityCost: maxSeverity >= 72 ? (maxSeverity - 60) * 0.35 : 0,
+    styleAlignment: getStyleBias(profile.style, traits, 'no_action', scoreDiff, minute),
+    historyAdjustment: 0,
     rationale:
       analysis.diagnostics.length === 0
         ? 'Análise não apontou problemas relevantes; manter estrutura atual.'
-        : 'Benefício imediato de intervenção ainda não supera o risco de desorganização.',
-    confidence: round2(clamp(0.55 + (noActionBase / 120) * 0.35, 0.35, 0.92)),
+        : 'Benefício imediato de intervenção ainda não supera o custo de desorganização.',
+    confidence: round2(clamp(0.55 + (noActionBenefit / 130) * 0.35, 0.35, 0.94)),
     tag: 'no_action',
   });
 
-  // Substitution candidates (fatigue, underperformance, disciplinary_risk)
-  if (ownTeam.substitutionsRemaining > 0 && bench.length > 0 && minute >= 40) {
-    const subDiagTypes: CoachDiagnosticType[] = [
-      'fatigue',
-      'individual_underperformance',
-      'disciplinary_risk',
-    ];
-    const consideredOut = new Set<string>();
+  // Substitution candidates (respects 5 subs AND 3 windows + halftime exemption)
+  const canOpenSubWindow = obs.subWindowsRemaining > 0 || minute === 45;
+  if (obs.substitutionsRemaining > 0 && canOpenSubWindow && obs.benchPlayers.length > 0 && minute >= 40) {
+    // Evaluate top-3 tired/injured/underperforming/booked outfield players (not just 1!)
+    const candidateReasons = new Map<
+      string,
+      { type: 'fatigue' | 'injury_precaution' | 'individual_underperformance' | 'disciplinary_risk'; severity: number; confidence: number }
+    >();
 
-    for (const type of subDiagTypes) {
-      const d = diagMap.get(type);
-      if (!d || !d.affectedPlayerId || consideredOut.has(d.affectedPlayerId)) continue;
-      const outPlayer = activeOutfield.find((p) => p.playerId === d.affectedPlayerId);
-      if (!outPlayer || outPlayer.minutesPlayed < 20) continue;
+    for (const p of activeOutfield) {
+      if (p.perceivedInjuryAlert) {
+        const sev = p.perceivedInjuryAlert.severity === 'monitoring' ? 78 : 58;
+        candidateReasons.set(p.playerId, {
+          type: 'injury_precaution',
+          severity: sev,
+          confidence: p.perceivedInjuryAlert.severity === 'monitoring' ? 0.9 : 0.72,
+        });
+        continue;
+      }
+      if (p.perceivedFitness < 74) {
+        const sev = clamp((80 - p.perceivedFitness) * 3.1, 26, 92);
+        candidateReasons.set(p.playerId, {
+          type: 'fatigue',
+          severity: sev,
+          confidence: clamp(0.55 + sev / 200, 0.45, 0.92),
+        });
+      }
+    }
+
+    const fatigueDiag = diagMap.get('fatigue');
+    if (fatigueDiag?.affectedPlayerId && !candidateReasons.has(fatigueDiag.affectedPlayerId)) {
+      candidateReasons.set(fatigueDiag.affectedPlayerId, {
+        type: 'fatigue',
+        severity: fatigueDiag.severity,
+        confidence: fatigueDiag.confidence,
+      });
+    }
+    const perfDiag = diagMap.get('individual_underperformance');
+    if (perfDiag?.affectedPlayerId && !candidateReasons.has(perfDiag.affectedPlayerId)) {
+      candidateReasons.set(perfDiag.affectedPlayerId, {
+        type: 'individual_underperformance',
+        severity: perfDiag.severity,
+        confidence: perfDiag.confidence,
+      });
+    }
+    const discDiag = diagMap.get('disciplinary_risk');
+    if (discDiag?.affectedPlayerId && !candidateReasons.has(discDiag.affectedPlayerId)) {
+      candidateReasons.set(discDiag.affectedPlayerId, {
+        type: 'disciplinary_risk',
+        severity: discDiag.severity,
+        confidence: discDiag.confidence,
+      });
+    }
+
+    const rankedOut = Array.from(candidateReasons.entries())
+      .sort((a, b) => b[1].severity - a[1].severity)
+      .slice(0, 3);
+
+    for (const [playerId, info] of rankedOut) {
+      const outPlayer = activeOutfield.find((p) => p.playerId === playerId);
+      if (!outPlayer) continue;
 
       const replacement = findBestBenchReplacement(
         outPlayer,
-        bench,
+        obs.benchPlayers,
         profile.style === 'Posse & Base',
       );
       if (!replacement) continue;
 
-      consideredOut.add(outPlayer.playerId);
-      const fitBonus = (replacement.fit - 0.8) * 30;
-      const lateBonus = minute >= 60 ? 10 : minute >= 50 ? 3 : -8;
-      const subScore =
-        d.severity * 0.78 +
-        fitBonus +
-        lateBonus +
-        getStyleBias(profile.style, 'sub_fresh', scoreDiff, minute);
+      // Real starter vs bench quality trade-off!
+      const effIn =
+        replacement.player.overall *
+        replacement.fit *
+        fitnessEffectivenessFactor(replacement.player.fitness);
+      const formMod = info.type === 'individual_underperformance' ? 0.93 : outPlayer.goals > 0 ? 1.07 : 1.0;
+      const effOut =
+        outPlayer.overall *
+        outPlayer.positionalCompatibility *
+        fitnessEffectivenessFactor(outPlayer.perceivedFitness) *
+        formMod;
+      const qualityDelta = effIn - effOut; // positive = bench upgrade, negative = downgrade
+
+      const lateBonus = minute >= 62 ? 13 : minute >= 50 ? 5 : -6;
+      const isEmergency = info.type === 'injury_precaution' || outPlayer.perceivedFitness < 58;
+      const expectedBenefit =
+        info.severity * 0.78 + (replacement.fit - 0.85) * 28 + lateBonus + qualityDelta * 1.4;
+      // High judgment accurately weights keeping a tired star better than a weak sub
+      const qualityDropPenalty =
+        qualityDelta < -3 && !isEmergency ? Math.abs(qualityDelta) * (1.2 + normJudgment * 1.6) : 0;
+      const windowOpportunityCost =
+        obs.subWindowsRemaining <= 1 && minute < 70 && !isEmergency
+          ? 7 * (0.4 + normJudgment * 0.8)
+          : 0;
+      const disruptionCost = 6 + qualityDropPenalty + (outPlayer.goals > 0 && !isEmergency ? 10 * (0.5 + normJudgment * 0.5) : 0);
 
       const reason =
-        type === 'fatigue'
-          ? `Substituição por desgaste: entra ${replacement.player.name} no lugar de ${outPlayer.name}.`
-          : type === 'disciplinary_risk'
-            ? `Substituição preventiva por cartão amarelo: entra ${replacement.player.name} no lugar de ${outPlayer.name}.`
-            : `Substituição técnica: entra ${replacement.player.name} no lugar de ${outPlayer.name}.`;
+        info.type === 'injury_precaution'
+          ? `Substituição preventiva por condição física: entra ${replacement.player.name} no lugar de ${outPlayer.name}.`
+          : info.type === 'fatigue'
+            ? `Substituição por desgaste: entra ${replacement.player.name} no lugar de ${outPlayer.name}.`
+            : info.type === 'disciplinary_risk'
+              ? `Substituição preventiva por cartão amarelo: entra ${replacement.player.name} no lugar de ${outPlayer.name}.`
+              : `Substituição técnica: entra ${replacement.player.name} no lugar de ${outPlayer.name}.`;
 
       const decision: CoachDecision = {
         type: 'substitution',
         decisionId,
         outPlayerId: outPlayer.playerId,
         inPlayerId: replacement.player.playerId,
-        targetSlotIndex: outPlayer.slotIndex ?? undefined,
+        targetSlotIndex: outPlayer.slotIndex,
         targetPosition: outPlayer.matchPosition,
         targetRole: outPlayer.assignedRole,
         reason,
-        confidence: round2(clamp(d.confidence * 0.9 + (replacement.fit - 0.85) * 0.25, 0.35, 0.94)),
+        confidence: round2(clamp(info.confidence * 0.9 + (replacement.fit - 0.85) * 0.25, 0.35, 0.94)),
       };
 
-      const repeatPenalty = wasRecentlyProposed(previousRecords, decision, minute) ? 28 : 0;
+      const repeatPenalty = wasRecentlyProposed(previousRecords, decision, minute, traits.patience) ? 30 : 0;
       candidates.push({
         decision,
-        score: subScore - repeatPenalty,
-        rationale: `${reason} (compatibilidade posicional ${(replacement.fit * 100).toFixed(0)}%)`,
+        expectedBenefit,
+        disruptionCost,
+        opportunityCost: windowOpportunityCost + repeatPenalty,
+        styleAlignment: getStyleBias(profile.style, traits, 'sub_fresh', scoreDiff, minute),
+        historyAdjustment: computeHistoryConsequenceAdjustment(previousRecords, decision, normJudgment),
+        rationale: `${reason} (fit ${(replacement.fit * 100).toFixed(0)}%, Δqualidade ${qualityDelta >= 0 ? '+' : ''}${qualityDelta.toFixed(1)})`,
         confidence: decision.confidence,
         tag: 'sub_fresh',
       });
     }
   }
 
-  // Tactical adjustment candidates
-  const tactics = ownTeam.tactics;
-  const pushCandidate = (
+  // Tactical adjustments
+  const tactics = obs.intendedTactics;
+  const pushTactical = (
     changes: CoachTacticalAdjustment,
-    score: number,
+    expectedBenefit: number,
+    disruptionCost: number,
     rationale: string,
     tag: string,
     confidence: number,
@@ -856,17 +1388,21 @@ export function judgeMatchDecision(
       reason: rationale,
       confidence: round2(clamp(confidence, 0.3, 0.95)),
     };
-    const repeatPenalty = wasRecentlyProposed(previousRecords, decision, minute) ? 30 : 0;
+    const repeatPenalty = wasRecentlyProposed(previousRecords, decision, minute, traits.patience) ? 32 : 0;
+    const settlingPenalty = obs.tacticalTransitionInProgress ? 8 * (0.5 + normJudgment * 0.7) : 0;
     candidates.push({
       decision,
-      score: score + getStyleBias(profile.style, tag, scoreDiff, minute) - repeatPenalty,
+      expectedBenefit,
+      disruptionCost: disruptionCost + settlingPenalty,
+      opportunityCost: repeatPenalty,
+      styleAlignment: getStyleBias(profile.style, traits, tag, scoreDiff, minute),
+      historyAdjustment: computeHistoryConsequenceAdjustment(previousRecords, decision, normJudgment),
       rationale,
       confidence: decision.confidence,
       tag,
     });
   };
 
-  // Trailing or low creation -> more offensive mentality
   const gameStateDiag = diagMap.get('game_state');
   const lowCreationDiag = diagMap.get('low_chance_creation');
   const atkIneffDiag = diagMap.get('attacking_inefficiency');
@@ -874,10 +1410,7 @@ export function judgeMatchDecision(
   const midDiag = diagMap.get('midfield_control');
   const fatigueDiag = diagMap.get('fatigue');
 
-  if (
-    (scoreDiff < 0 && minute >= 50) ||
-    (lowCreationDiag && lowCreationDiag.severity >= 45 && scoreDiff <= 0)
-  ) {
+  if ((scoreDiff < 0 && minute >= 50) || (lowCreationDiag && lowCreationDiag.severity >= 45 && scoreDiff <= 0)) {
     const nextMentality: Mentality | undefined =
       tactics.mentality === 'defensiva'
         ? 'equilibrada'
@@ -887,13 +1420,15 @@ export function judgeMatchDecision(
             ? 'pressao_total'
             : undefined;
     if (nextMentality) {
-      const base =
+      const benefit =
         Math.max(gameStateDiag?.severity ?? 0, lowCreationDiag?.severity ?? 0) * 0.72 +
         (scoreDiff < 0 ? 12 : 0) +
-        (minute >= 70 ? 8 : 0);
-      pushCandidate(
+        (minute >= 70 ? 7 : 0);
+      const riskCost = nextMentality === 'pressao_total' ? 14 : 9;
+      pushTactical(
         { mentality: nextMentality },
-        base,
+        benefit,
+        riskCost,
         `Avançar mentalidade para "${nextMentality}" para aumentar volume ofensivo.`,
         'mentalidade_ofensiva',
         0.72,
@@ -901,49 +1436,44 @@ export function judgeMatchDecision(
     }
   }
 
-  // Protecting lead or heavy defensive pressure -> more defensive posture / lower line
-  if (
-    (defPressDiag && defPressDiag.severity >= 40) ||
-    (scoreDiff > 0 && minute >= 65)
-  ) {
+  if ((defPressDiag && defPressDiag.severity >= 42) || (scoreDiff > 0 && minute >= 65)) {
     const nextMentality: Mentality | undefined =
       tactics.mentality === 'pressao_total'
         ? 'ofensiva'
         : tactics.mentality === 'ofensiva'
           ? 'equilibrada'
           : tactics.mentality === 'equilibrada' &&
-              ((scoreDiff > 0 && minute >= 72) ||
-                (scoreDiff >= 0 && (defPressDiag?.severity ?? 0) >= 55))
+              ((scoreDiff > 0 && minute >= 72) || (scoreDiff >= 0 && (defPressDiag?.severity ?? 0) >= 56))
             ? 'defensiva'
             : undefined;
     if (nextMentality) {
-      const base =
-        Math.max(defPressDiag?.severity ?? 0, scoreDiff > 0 ? (gameStateDiag?.severity ?? 40) : 0) *
-          0.7 +
+      const benefit =
+        Math.max(defPressDiag?.severity ?? 0, scoreDiff > 0 ? (gameStateDiag?.severity ?? 38) : 0) * 0.7 +
         (scoreDiff > 0 ? 8 : 0);
-      pushCandidate(
+      pushTactical(
         { mentality: nextMentality },
-        base,
+        benefit,
+        8,
         `Ajustar mentalidade para "${nextMentality}" para reduzir exposição defensiva.`,
         nextMentality === 'equilibrada' ? 'mentalidade_equilibrada' : 'mentalidade_defensiva',
         0.74,
       );
     }
 
-    if (tactics.defensiveLine === 'alta' && defPressDiag && defPressDiag.severity >= 45) {
-      const nextLine: DefensiveLine = 'media';
-      pushCandidate(
-        { defensiveLine: nextLine },
-        defPressDiag.severity * 0.74 + 6,
+    if (tactics.defensiveLine === 'alta' && defPressDiag && defPressDiag.severity >= 46) {
+      pushTactical(
+        { defensiveLine: 'media' },
+        defPressDiag.severity * 0.73 + 6,
+        7,
         'Recuar linha defensiva para "media" para fechar espaços nas costas da zaga.',
         'linha_baixa',
         0.75,
       );
-    } else if (tactics.defensiveLine === 'media' && defPressDiag && defPressDiag.severity >= 60) {
-      const nextLine: DefensiveLine = 'baixa';
-      pushCandidate(
-        { defensiveLine: nextLine },
-        defPressDiag.severity * 0.7 + 4,
+    } else if (tactics.defensiveLine === 'media' && defPressDiag && defPressDiag.severity >= 62) {
+      pushTactical(
+        { defensiveLine: 'baixa' },
+        defPressDiag.severity * 0.69 + 4,
+        9,
         'Baixar linha defensiva para "baixa" para proteger a área diante da pressão.',
         'linha_baixa',
         0.72,
@@ -951,23 +1481,22 @@ export function judgeMatchDecision(
     }
   }
 
-  // Midfield control loss -> adjust passing style or tempo
-  if (midDiag && midDiag.severity >= 40) {
+  if (midDiag && midDiag.severity >= 42) {
     if (tactics.passingStyle !== 'curto') {
-      const nextPass: PassingStyle = 'curto';
-      pushCandidate(
-        { passingStyle: nextPass },
-        midDiag.severity * 0.72 + 4,
+      pushTactical(
+        { passingStyle: 'curto' },
+        midDiag.severity * 0.70 + 4,
+        7,
         'Adotar estilo de passe "curto" para retomar circulação e controle no meio-campo.',
         'passe_curto',
         0.69,
       );
     }
     if (tactics.tempo === 'veloz') {
-      const nextTempo: TempoStyle = 'padrao';
-      pushCandidate(
-        { tempo: nextTempo },
-        midDiag.severity * 0.65 + 4,
+      pushTactical(
+        { tempo: 'padrao' },
+        midDiag.severity * 0.64 + 4,
+        6,
         'Reduzir ritmo para "padrao" para diminuir perdas de bola no meio.',
         'ritmo_lento',
         0.66,
@@ -975,50 +1504,43 @@ export function judgeMatchDecision(
     }
   }
 
-  // High collective fatigue -> lower pressing/tempo to preserve energy
-  if (fatigueDiag && fatigueDiag.severity >= 45 && scoreDiff >= 0) {
-    if (tactics.pressing === 'gegenpress') {
-      const nextPress: PressingStyle = 'padrao';
-      pushCandidate(
-        { pressing: nextPress },
-        fatigueDiag.severity * 0.68 + 4,
-        'Reduzir pressão para "padrao" diante da queda física coletiva.',
-        'pressao_contencao',
-        0.7,
-      );
-    }
+  if (fatigueDiag && fatigueDiag.severity >= 48 && scoreDiff >= 0 && tactics.pressing === 'gegenpress') {
+    pushTactical(
+      { pressing: 'padrao' },
+      fatigueDiag.severity * 0.68 + 4,
+      6,
+      'Reduzir pressão para "padrao" diante da queda física coletiva.',
+      'pressao_contencao',
+      0.7,
+    );
   }
 
-  // Low creation or inefficiency -> widen or speed up play
-  if (
-    (lowCreationDiag && lowCreationDiag.severity >= 45) ||
-    (atkIneffDiag && atkIneffDiag.severity >= 50)
-  ) {
+  if ((lowCreationDiag && lowCreationDiag.severity >= 46) || (atkIneffDiag && atkIneffDiag.severity >= 50)) {
     if (tactics.width !== 'larga' && scoreDiff <= 0) {
-      const nextWidth: WidthStyle = 'larga';
-      pushCandidate(
-        { width: nextWidth },
+      pushTactical(
+        { width: 'larga' },
         Math.max(lowCreationDiag?.severity ?? 0, atkIneffDiag?.severity ?? 0) * 0.62,
+        6,
         'Abrir largura para "larga" buscando atacar melhor pelos corredores.',
         'largura_larga',
         0.64,
       );
     }
     if (tactics.pressing !== 'gegenpress' && scoreDiff < 0 && minute >= 60 && (fatigueDiag?.severity ?? 0) < 55) {
-      const nextPress: PressingStyle = 'gegenpress';
-      pushCandidate(
-        { pressing: nextPress },
+      pushTactical(
+        { pressing: 'gegenpress' },
         Math.max(gameStateDiag?.severity ?? 45, lowCreationDiag?.severity ?? 0) * 0.68,
+        11,
         'Aumentar pressão para "gegenpress" para recuperar a bola mais perto da área.',
         'pressao_alta',
         0.67,
       );
     }
     if (tactics.passingStyle === 'curto' && scoreDiff < 0 && minute >= 72) {
-      const nextPass: PassingStyle = 'direto';
-      pushCandidate(
-        { passingStyle: nextPass },
+      pushTactical(
+        { passingStyle: 'direto' },
         (gameStateDiag?.severity ?? 50) * 0.66,
+        9,
         'Acelerar com passes em estilo "direto" na reta final em busca do empate.',
         'passe_direto',
         0.62,
@@ -1026,112 +1548,106 @@ export function judgeMatchDecision(
     }
   }
 
-  // Phase 3E.1: Structural formation_change candidates (max 5 alternative formations).
-  // Deliberately avoids churning shapes early or repeatedly without strong match evidence.
+  // Formation changes: hard cap of 2 per match and strict 30-min cooldown
   const hasStructuralTrigger =
+    formationChangesUsed < 2 &&
     minute >= 35 &&
     ((scoreDiff < 0 && minute >= 50) ||
       (scoreDiff > 0 && minute >= 65) ||
-      (defPressDiag !== undefined && defPressDiag.severity >= 52) ||
-      (lowCreationDiag !== undefined && lowCreationDiag.severity >= 52) ||
-      (midDiag !== undefined && midDiag.severity >= 50));
+      (defPressDiag !== undefined && defPressDiag.severity >= 54) ||
+      (lowCreationDiag !== undefined && lowCreationDiag.severity >= 54) ||
+      (midDiag !== undefined && midDiag.severity >= 52));
 
   if (hasStructuralTrigger) {
-    const activeAll = ownTeam.players.filter((p) => p.onPitch && !p.sentOff);
-    const currentProfile = describeFormation(tactics.formation);
+    const currentProfile = describeFormation(obs.formation);
+    // Uses observed opponent width (NOT leaked tactics!)
     const wideExposure =
       defPressDiag !== undefined &&
-      defPressDiag.severity >= 48 &&
-      snapshot.opponentTeam.tactics.width === 'larga';
+      defPressDiag.severity >= 50 &&
+      obs.opponentSignals.perceivedWidth === 'larga';
 
     for (const targetKey of AVAILABLE_FORMATIONS) {
-      if (targetKey === tactics.formation) continue;
-
-      const targetProfile = describeFormation(targetKey);
-      const squadFit = estimateFormationCompatibility(activeAll, targetKey);
-      // Do not propose a shape that severely mismatches available on-pitch players
-      if (squadFit < 0.78) continue;
-
-      let rawScore = 18;
-      const reasonParts: string[] = [];
-
-      // Trailing or low chance creation -> favor more attacking structure
-      if (
-        (scoreDiff < 0 && minute >= 50) ||
-        (lowCreationDiag && lowCreationDiag.severity >= 52 && scoreDiff <= 0)
-      ) {
-        const atkGain = targetProfile.attackBias - currentProfile.attackBias;
-        if (atkGain > 0) {
-          rawScore += atkGain * 14 + (scoreDiff < 0 ? 12 : 4);
-          reasonParts.push('mais presença ofensiva');
-        } else if (atkGain < 0) {
-          rawScore -= 12;
-        }
-      }
-
-      // Protecting a lead or facing heavy defensive pressure -> favor defensive solidity
-      if ((scoreDiff > 0 && minute >= 65) || (defPressDiag && defPressDiag.severity >= 52)) {
-        const defGain = targetProfile.defenseBias - currentProfile.defenseBias;
-        if (defGain > 0) {
-          rawScore += defGain * 11 + (scoreDiff > 0 ? 10 : 5);
-          reasonParts.push('maior proteção defensiva');
-        } else if (defGain < 0 && scoreDiff > 0) {
-          rawScore -= 14;
-        }
-      }
-
-      // Losing midfield control -> favor midfield density
-      if (midDiag && midDiag.severity >= 50) {
-        const midGain = targetProfile.midfieldBias - currentProfile.midfieldBias;
-        if (midGain > 0) {
-          rawScore += midGain * 14 + midDiag.severity * 0.22;
-          reasonParts.push('equilíbrio numérico no meio-campo');
-        }
-      }
-
-      // Corridor exposure -> favor flank cover
-      if (wideExposure) {
-        const wingGain = targetProfile.wingCover - currentProfile.wingCover;
-        if (wingGain > 0) {
-          rawScore += wingGain * 8;
-          reasonParts.push('melhor cobertura nos corredores');
-        }
-      }
-
-      // Squad compatibility & coach preferred formation
-      rawScore += (squadFit - 0.85) * 65;
-      if (targetKey === profile.preferredFormation) {
-        rawScore += 7;
-      }
-
-      // Style alignment (flexible preference, never a rigid rule)
-      if (profile.style === 'Ofensivo') {
-        rawScore += (targetProfile.attackBias - currentProfile.attackBias) * 4;
-      } else if (profile.style === 'Defesa Sólida') {
-        rawScore += (targetProfile.defenseBias - currentProfile.defenseBias) * 4;
-      } else if (profile.style === 'Posse & Base') {
-        rawScore += (targetProfile.midfieldBias - currentProfile.midfieldBias) * 4;
-      }
-
-      if (reasonParts.length === 0) continue;
+      if (targetKey === obs.formation) continue;
 
       const decision: CoachDecision = {
         type: 'formation_change',
         decisionId,
         newFormation: targetKey,
-        // Omit slotAssignments so matchSimulationEngine derives the globally optimal
-        // DP assignment directly against live on-pitch players at execution time.
-        reason: `Mudança de formação para ${targetKey} buscando ${reasonParts.join(' e ')}.`,
-        confidence: round2(clamp(0.55 + (squadFit - 0.8) * 1.1, 0.4, 0.92)),
+        reason: '',
+        confidence: 0.65,
       };
+      if (wasRecentlyProposed(previousRecords, decision, minute, traits.patience)) {
+        continue; // Hard cooldown enforced at judgment time too
+      }
 
-      const repeatPenalty = wasRecentlyProposed(previousRecords, decision, minute) ? 45 : 0;
-      const finalCandScore = rawScore - repeatPenalty;
-      if (finalCandScore <= 15) continue;
+      const targetProfile = describeFormation(targetKey);
+      const squadFit = estimateFormationCompatibility(obs.onPitchPlayers, targetKey);
+      if (squadFit < 0.79) continue;
+
+      let benefit = 18;
+      const reasonParts: string[] = [];
+
+      if ((scoreDiff < 0 && minute >= 50) || (lowCreationDiag && lowCreationDiag.severity >= 54 && scoreDiff <= 0)) {
+        const atkGain = targetProfile.attackBias - currentProfile.attackBias;
+        if (atkGain > 0) {
+          benefit += atkGain * 14 + (scoreDiff < 0 ? 12 : 4);
+          reasonParts.push('mais presença ofensiva');
+        } else if (atkGain < 0) {
+          benefit -= 14;
+        }
+      }
+
+      if ((scoreDiff > 0 && minute >= 65) || (defPressDiag && defPressDiag.severity >= 54)) {
+        const defGain = targetProfile.defenseBias - currentProfile.defenseBias;
+        if (defGain > 0) {
+          benefit += defGain * 12 + (scoreDiff > 0 ? 9 : 4);
+          reasonParts.push('maior proteção defensiva');
+        } else if (defGain < 0 && scoreDiff > 0) {
+          benefit -= 14;
+        }
+      }
+
+      if (midDiag && midDiag.severity >= 52) {
+        const midGain = targetProfile.midfieldBias - currentProfile.midfieldBias;
+        if (midGain > 0) {
+          benefit += midGain * 13 + midDiag.severity * 0.2;
+          reasonParts.push('equilíbrio numérico no meio-campo');
+        }
+      }
+
+      if (wideExposure) {
+        const wingGain = targetProfile.wingCover - currentProfile.wingCover;
+        if (wingGain > 0) {
+          benefit += wingGain * 8;
+          reasonParts.push('melhor cobertura nos corredores');
+        }
+      }
+
+      if (reasonParts.length === 0) continue;
+
+      benefit += (squadFit - 0.85) * 60;
+      let styleAlign = getStyleBias(profile.style, traits, 'formation_change', scoreDiff, minute);
+      if (targetKey === profile.preferredFormation) styleAlign += 6;
+      if (profile.style === 'Ofensivo') {
+        styleAlign += (targetProfile.attackBias - currentProfile.attackBias) * 4;
+      } else if (profile.style === 'Defesa Sólida') {
+        styleAlign += (targetProfile.defenseBias - currentProfile.defenseBias) * 4;
+      } else if (profile.style === 'Posse & Base') {
+        styleAlign += (targetProfile.midfieldBias - currentProfile.midfieldBias) * 4;
+      }
+
+      const disruptionCost =
+        10 + (obs.tacticalTransitionInProgress ? 8 : 0) + (squadFit < 0.86 ? (0.86 - squadFit) * 110 : 0);
+      decision.reason = `Mudança de formação para ${targetKey} buscando ${reasonParts.join(' e ')}.`;
+      decision.confidence = round2(clamp(0.54 + (squadFit - 0.8) * 1.1, 0.4, 0.92));
 
       candidates.push({
         decision,
-        score: finalCandScore,
+        expectedBenefit: benefit,
+        disruptionCost,
+        opportunityCost: formationChangesUsed >= 1 ? 8 : 0,
+        styleAlignment: styleAlign,
+        historyAdjustment: computeHistoryConsequenceAdjustment(previousRecords, decision, normJudgment),
         rationale: `${decision.reason} (compatibilidade estimada ${(squadFit * 100).toFixed(0)}%)`,
         confidence: decision.confidence,
         tag: 'formation_change',
@@ -1139,24 +1655,15 @@ export function judgeMatchDecision(
     }
   }
 
-  // Phase 3E.2: Individual improvisation / role_or_position_adjustment candidates (max 3).
-  // Driven strictly by real tactical need, player profile, familiarity, and history.
-  const MAX_IMPROVISATION_CANDIDATES = 3;
-  const needAttackRole =
-    (scoreDiff < 0 && minute >= 40) ||
-    (lowCreationDiag !== undefined && lowCreationDiag.severity >= 45);
-  const needDefenseRole =
-    (scoreDiff > 0 && minute >= 58) ||
-    (defPressDiag !== undefined && defPressDiag.severity >= 45);
-  const needMidfieldRole = midDiag !== undefined && midDiag.severity >= 42;
+  // Individual role/position adjustments (max 3 candidates)
+  const needAttackRole = (scoreDiff < 0 && minute >= 40) || (lowCreationDiag !== undefined && lowCreationDiag.severity >= 48);
+  const needDefenseRole = (scoreDiff > 0 && minute >= 58) || (defPressDiag !== undefined && defPressDiag.severity >= 48);
+  const needMidfieldRole = midDiag !== undefined && midDiag.severity >= 45;
 
   if (needAttackRole || needDefenseRole || needMidfieldRole) {
-    const improvisationCandidates: CandidateDecision[] = [];
+    const improvs: CandidateDecision[] = [];
 
-    const getProfileRoleBonus = (
-      p: DeepReadonly<CoachPlayerSnapshot>,
-      role: PlayerRole,
-    ): number => {
+    const getProfileRoleBonus = (p: CoachPerceivedPlayer, role: PlayerRole): number => {
       const prof = p.playingProfile;
       if (!prof) return 0;
       if (role === 'Armador Avançado' && prof === 'Armador') return 8;
@@ -1171,33 +1678,27 @@ export function judgeMatchDecision(
       return 0;
     };
 
-    const getFamiliarityBonus = (
-      p: DeepReadonly<CoachPlayerSnapshot>,
-      targetPos: Position,
-    ): number => {
-      if (p.naturalPosition === targetPos) return 8;
-      const explicitFam = p.positionFamiliarity?.[targetPos];
-      if (typeof explicitFam === 'number') {
-        return explicitFam >= 75 ? 6 : explicitFam >= 60 ? 3 : -4;
-      }
-      if (p.secondaryPositions.includes(targetPos)) return 5;
-      return -2;
-    };
-
     const tryPushRoleAdjust = (
-      p: DeepReadonly<CoachPlayerSnapshot>,
+      p: CoachPerceivedPlayer,
       targetPos: Position,
       targetRole: PlayerRole,
-      baseScore: number,
+      baseBenefit: number,
       reason: string,
       confidence: number,
     ) => {
-      if (p.slotIndex === null || p.naturalPosition === 'GOL' || p.matchPosition === 'GOL') {
-        return;
-      }
-      if (targetPos === 'GOL') return;
+      if (p.naturalPosition === 'GOL' || p.matchPosition === 'GOL' || targetPos === 'GOL') return;
       if (!isRoleCompatibleWithPosition(targetRole, targetPos)) return;
       if (p.matchPosition === targetPos && p.assignedRole === targetRole) return;
+
+      const fitRes = evaluatePositionalFit(
+        {
+          position: p.naturalPosition,
+          secondaryPositions: p.secondaryPositions,
+          positionFamiliarity: p.positionFamiliarity,
+        },
+        targetPos,
+      );
+      if (fitRes.fitFactor < 0.72) return;
 
       const decision: CoachDecision = {
         type: 'role_or_position_adjustment',
@@ -1210,36 +1711,28 @@ export function judgeMatchDecision(
         confidence: round2(clamp(confidence, 0.35, 0.92)),
       };
 
-      const styleBonus =
+      const styleAlign =
         profile.style === 'Ofensivo' &&
-        (targetRole === 'Lateral Ofensivo' ||
-          targetRole === 'Armador Avançado' ||
-          targetRole === 'Ponta Invertido')
+        (targetRole === 'Lateral Ofensivo' || targetRole === 'Armador Avançado' || targetRole === 'Ponta Invertido')
           ? 6
           : profile.style === 'Defesa Sólida' &&
-              (targetRole === 'Volante Primeiro' ||
-                targetRole === 'Ala Invertido' ||
-                targetRole === 'Extremo Clássico')
+              (targetRole === 'Volante Primeiro' || targetRole === 'Ala Invertido' || targetRole === 'Extremo Clássico')
             ? 6
             : profile.style === 'Posse & Base' &&
-                (targetRole === 'Armador Avançado' ||
-                  targetRole === 'Falso 9' ||
-                  targetRole === 'Box-to-Box')
+                (targetRole === 'Armador Avançado' || targetRole === 'Falso 9' || targetRole === 'Box-to-Box')
               ? 6
               : 0;
 
-      const repeatPenalty = wasRecentlyProposed(previousRecords, decision, minute) ? 40 : 0;
-      const score =
-        baseScore +
-        getProfileRoleBonus(p, targetRole) +
-        getFamiliarityBonus(p, targetPos) +
-        styleBonus -
-        repeatPenalty;
+      const repeatPenalty = wasRecentlyProposed(previousRecords, decision, minute, traits.patience) ? 38 : 0;
+      const famBonus = (fitRes.fitFactor - 0.84) * 35;
 
-      if (score <= 15) return;
-      improvisationCandidates.push({
+      improvs.push({
         decision,
-        score,
+        expectedBenefit: baseBenefit + getProfileRoleBonus(p, targetRole) + famBonus,
+        disruptionCost: 12 + (targetPos !== p.matchPosition ? 4 : 0),
+        opportunityCost: repeatPenalty,
+        styleAlignment: styleAlign,
+        historyAdjustment: computeHistoryConsequenceAdjustment(previousRecords, decision, normJudgment),
         rationale: reason,
         confidence: decision.confidence,
         tag: 'role_or_position_adjustment',
@@ -1247,13 +1740,10 @@ export function judgeMatchDecision(
     };
 
     for (const p of activeOutfield) {
-      if (p.slotIndex === null || p.minutesPlayed < 15) continue;
-
       if (needAttackRole) {
         if (p.matchPosition === 'VOL' && p.assignedRole === 'Volante Primeiro') {
           const canPushToMei =
-            p.secondaryPositions.includes('MEI') ||
-            (p.positionFamiliarity?.MEI ?? 0) >= 65;
+            p.secondaryPositions.includes('MEI') || (p.positionFamiliarity?.MEI ?? 0) >= 65;
           if (canPushToMei) {
             tryPushRoleAdjust(
               p,
@@ -1282,12 +1772,12 @@ export function judgeMatchDecision(
             `Ajustar função de ${p.name} para Armador Avançado em busca de passes decisivos.`,
             0.69,
           );
-        } else if (p.matchPosition === 'ATA' && p.assignedRole === 'Centroavante Fixo' && lowCreationDiag && lowCreationDiag.severity >= 50) {
+        } else if (p.matchPosition === 'ATA' && p.assignedRole === 'Centroavante Fixo' && lowCreationDiag && lowCreationDiag.severity >= 52) {
           tryPushRoleAdjust(
             p,
             'ATA',
             'Falso 9',
-            35 + lowCreationDiag.severity * 0.28,
+            36 + lowCreationDiag.severity * 0.26,
             `Recuar ${p.name} para função de Falso 9 para conectar o meio ao ataque.`,
             0.66,
           );
@@ -1322,7 +1812,7 @@ export function judgeMatchDecision(
             `Fixar ${p.name} como Volante Primeiro para proteger a entrada da área.`,
             0.7,
           );
-        } else if ((p.matchPosition === 'PE' || p.matchPosition === 'PD') && p.assignedRole === 'Ponta Invertido' && (defPressDiag?.severity ?? 0) >= 50) {
+        } else if ((p.matchPosition === 'PE' || p.matchPosition === 'PD') && p.assignedRole === 'Ponta Invertido' && (defPressDiag?.severity ?? 0) >= 52) {
           tryPushRoleAdjust(
             p,
             p.matchPosition,
@@ -1334,31 +1824,32 @@ export function judgeMatchDecision(
         }
       }
 
-      if (needMidfieldRole) {
-        if (p.matchPosition === 'MC' && p.assignedRole === 'Volante Primeiro') {
-          tryPushRoleAdjust(
-            p,
-            'MC',
-            'Box-to-Box',
-            36 + (midDiag?.severity ?? 0) * 0.25,
-            `Dar mobilidade a ${p.name} como Box-to-Box para retomar o controle do meio-campo.`,
-            0.67,
-          );
-        }
+      if (needMidfieldRole && p.matchPosition === 'MC' && p.assignedRole === 'Volante Primeiro') {
+        tryPushRoleAdjust(
+          p,
+          'MC',
+          'Box-to-Box',
+          36 + (midDiag?.severity ?? 0) * 0.25,
+          `Dar mobilidade a ${p.name} como Box-to-Box para retomar o controle do meio-campo.`,
+          0.67,
+        );
       }
     }
 
-    improvisationCandidates.sort((a, b) => b.score - a.score);
-    for (let i = 0; i < Math.min(MAX_IMPROVISATION_CANDIDATES, improvisationCandidates.length); i++) {
-      candidates.push(improvisationCandidates[i]);
+    improvs.sort(
+      (a, b) =>
+        b.expectedBenefit - b.disruptionCost - b.opportunityCost -
+        (a.expectedBenefit - a.disruptionCost - a.opportunityCost),
+    );
+    for (let i = 0; i < Math.min(3, improvs.length); i++) {
+      candidates.push(improvs[i]);
     }
   }
 
-  // Apply judgment competency noise deterministically
-  // Higher judgment selects the best-scoring coherent option.
-  // Lower judgment can swap close options or under-react/over-react plausibly.
-  const normJudgment = clamp((judgment - 45) / 54, 0, 1); // 0..1
-  const jitterSpread = (1 - normJudgment) * 26;
+  // Evaluate net utility: low judgment UNDER-WEIGHTS disruption & opportunity costs
+  // (tending to over-react / pick suboptimal trade-offs) and has modest residual uncertainty.
+  const costAccuracy = 0.45 + normJudgment * 0.55; // 0.45 (poor) .. 1.0 (elite)
+  const residualSpread = (1 - normJudgment) * 14; // much tighter than legacy ±26 blind jitter
 
   if (entropy.judgmentRolls.length < candidates.length) {
     throw new Error(
@@ -1369,8 +1860,15 @@ export function judgeMatchDecision(
   const ranked = candidates
     .map((c, idx) => {
       const jRoll = safeRoll(entropy.judgmentRolls, idx, 'judgmentRolls');
-      const jitter = (jRoll - 0.5) * jitterSpread;
-      return { ...c, finalScore: c.score + jitter };
+      const netUtility =
+        c.expectedBenefit -
+        c.disruptionCost * costAccuracy -
+        c.opportunityCost * (0.55 + normJudgment * 0.45) +
+        c.styleAlignment +
+        c.historyAdjustment;
+      // Low judgment can misjudge consequences symmetrically
+      const residualNoise = (jRoll - 0.5) * residualSpread;
+      return { ...c, finalScore: netUtility + residualNoise };
     })
     .sort((a, b) => b.finalScore - a.finalScore);
 
@@ -1383,16 +1881,52 @@ export function judgeMatchDecision(
 }
 
 /**
+ * STAGE B (Public backward-compatible wrapper): JUDGMENT
+ */
+export function judgeMatchDecision(
+  snapshot: DeepReadonly<CoachMatchSnapshot>,
+  profile: DeepReadonly<CoachMatchProfile>,
+  analysis: DeepReadonly<CoachMatchAnalysis>,
+  previousRecords: readonly DeepReadonly<CoachDecisionRecord>[],
+  entropy: CoachDecisionEntropy,
+): CoachJudgmentResult {
+  const obs = buildPerceivedObservation(snapshot, profile, previousRecords, entropy);
+  return evaluateAndSelectDecision(
+    obs,
+    {
+      fixtureId: snapshot.fixtureId,
+      ownSide: snapshot.ownSide,
+      evaluationIndex: snapshot.evaluationIndex,
+    },
+    profile,
+    analysis,
+    previousRecords,
+    entropy,
+  );
+}
+
+/**
  * STAGE C: ORCHESTRATION (No Execution)
- * Runs perception and judgment for a single coach evaluation checkpoint.
+ * Runs imperfect observation -> diagnosis -> trade-off evaluation -> choice.
  * Never mutates match state or invokes applyCoachDecision().
  */
 export function evaluateCoachDecision(
   input: CoachEvaluationInput,
 ): CoachEvaluationResult {
-  const analysis = perceiveMatchSnapshot(input.snapshot, input.profile, input.entropy);
-  const judgment = judgeMatchDecision(
+  const obs = buildPerceivedObservation(
     input.snapshot,
+    input.profile,
+    input.previousRecords,
+    input.entropy,
+  );
+  const analysis = diagnoseMatchFromObservation(obs, input.profile, input.entropy);
+  const judgment = evaluateAndSelectDecision(
+    obs,
+    {
+      fixtureId: input.snapshot.fixtureId,
+      ownSide: input.snapshot.ownSide,
+      evaluationIndex: input.snapshot.evaluationIndex,
+    },
     input.profile,
     analysis,
     input.previousRecords,
@@ -1403,5 +1937,6 @@ export function evaluateCoachDecision(
     decision: judgment.decision,
     rationale: judgment.rationale,
     confidence: judgment.confidence,
+    observation: obs,
   };
 }

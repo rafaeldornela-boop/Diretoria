@@ -141,12 +141,15 @@ test('coach RNG streams are independent from main match RNG and match outcomes a
   const state = createNewGameState('fla', undefined, { ownerName: 'Presidente Teste' });
   const fx = state.fixtures.find((f) => f.round === state.currentRound)!;
 
-  const homeProfile = buildCoachMatchProfile(state.owner.coach, {
-    clubId: fx.homeClubId,
-    side: 'home',
-    season: state.season,
-    isUserClub: fx.homeClubId === state.userClubId,
-  });
+  const homeProfile = buildCoachMatchProfile(
+    buildDeterministicOpponentCoach(state.clubs[fx.homeClubId], state.season, state.worldSeed),
+    {
+      clubId: fx.homeClubId,
+      side: 'home',
+      season: state.season,
+      isUserClub: fx.homeClubId === state.userClubId,
+    },
+  );
   const awayProfile = buildCoachMatchProfile(
     buildDeterministicOpponentCoach(state.clubs[fx.awayClubId], state.season, state.worldSeed),
     {

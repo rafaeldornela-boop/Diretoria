@@ -11,6 +11,7 @@ import {
   Position,
   PotentialBand,
 } from '../types/game';
+import { ensurePlayerPhysicalProfile } from './injuryEngine';
 
 export type AttributeKey = keyof PlayerAttributes;
 
@@ -1240,6 +1241,13 @@ export function ensurePlayerIdentity(
     personality,
     specialTraits,
     ambition,
+    physicalProfile: ensurePlayerPhysicalProfile({
+      id: player.id,
+      age: player.age,
+      position: player.position,
+      specialTraits,
+      physicalProfile: player.physicalProfile,
+    }),
     trait: specialTraits[0] || player.trait || 'Profissional exemplar',
   };
 }

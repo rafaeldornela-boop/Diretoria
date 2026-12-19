@@ -108,21 +108,54 @@ export function buildCoachPersonalityProfile(coach: ClubStaffCoach): CharacterPe
 
   const profile = styleMap[coach.style];
   const trust = coach.trust ?? 75;
+  const pt = coach.personalityTraits;
+
+  const traits: Record<string, string | number> = {
+    estiloTatico: coach.style,
+    esquemaPreferido: coach.preferredFormation,
+    nivelTecnico: coach.rating,
+    confiancaDiretoria: describeTraitLevel(trust, 'Desgastada', 'Profissional', 'Alinhada'),
+  };
+
+  const motivations = [...profile.motivations];
+  const sensitivities = [...profile.sensitivities];
+  let communicationStyle = profile.communicationStyle;
+
+  if (pt) {
+    traits.apetiteRisco = describeTraitLevel(pt.riskAppetite, 'Conservador', 'Calculado', 'Ousado');
+    traits.paciencia = describeTraitLevel(pt.patience, 'Reativo/Impaciente', 'Ponderado', 'Paciente');
+    traits.adaptabilidade = describeTraitLevel(pt.adaptability, 'Dogmático', 'Flexível', 'Pragmático');
+    traits.nivelExigencia = describeTraitLevel(pt.demandingness, 'Tolerante', 'Firme', 'Altamente exigente');
+
+    if (pt.riskAppetite >= 70) {
+      motivations.push('Assumir riscos calculados para buscar a vitória');
+    } else if (pt.riskAppetite <= 36) {
+      motivations.push('Proteger a organização coletiva antes de se expor');
+    }
+
+    if (pt.adaptability >= 70) {
+      motivations.push('Ajustar o plano ao cenário real da partida e do adversário');
+    } else if (pt.adaptability <= 36) {
+      sensitivities.push('Pressão para abandonar sua convicção tática');
+    }
+
+    if (pt.demandingness >= 72) {
+      sensitivities.push('Queda de intensidade ou falta de comprometimento em campo');
+      communicationStyle = `${communicationStyle} Cobrança alta por intensidade e disciplina tática.`;
+    } else if (pt.patience <= 38) {
+      communicationStyle = `${communicationStyle} Tende a reagir rapidamente quando o plano não funciona.`;
+    }
+  }
 
   return {
     role: 'coach',
     entityId: 'coach',
     displayName: coach.name,
     archetypeLabel: `Técnico · ${coach.style}`,
-    traits: {
-      estiloTatico: coach.style,
-      esquemaPreferido: coach.preferredFormation,
-      nivelTecnico: coach.rating,
-      confiancaDiretoria: describeTraitLevel(trust, 'Desgastada', 'Profissional', 'Alinhada'),
-    },
-    communicationStyle: profile.communicationStyle,
-    motivations: profile.motivations,
-    sensitivities: profile.sensitivities,
+    traits,
+    communicationStyle,
+    motivations,
+    sensitivities,
   };
 }
 

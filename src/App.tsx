@@ -82,7 +82,11 @@ import {
   hireClubStaffMember,
   refreshStaffMarket,
 } from './engine/staffMarketEngine';
-import { ensureCoachCompetencies } from './engine/coachDecisionInfrastructure';
+import {
+  ensureCoachCompetencies,
+  ensureCoachPersonalityTraits,
+} from './engine/coachDecisionInfrastructure';
+import { migrateInjurySystemState } from './engine/injuryEngine';
 import {
   COACH_CONTACT_ID,
   createInitialConversations,
@@ -259,7 +263,9 @@ function migrateParsedSave(parsed: GameState | null | undefined): GameState | nu
         if (parsed.owner.coach.trust === undefined) {
           parsed.owner.coach.trust = 76;
         }
-        parsed.owner.coach = ensureCoachCompetencies(parsed.owner.coach);
+        parsed.owner.coach = ensureCoachPersonalityTraits(
+          ensureCoachCompetencies(parsed.owner.coach),
+        );
       }
       if (!parsed.playerTrust) {
         parsed.playerTrust = {};
@@ -285,7 +291,9 @@ function migrateParsedSave(parsed: GameState | null | undefined): GameState | nu
                               migrateFootballEcosystemState(
                                 migrateYouthDevelopmentState(
                                   migrateCaptureNetworkState(
-                                    migrateYouthAcademyState(migrateGameStateIdentity(parsed)),
+                                    migrateYouthAcademyState(
+                                      migrateInjurySystemState(migrateGameStateIdentity(parsed)),
+                                    ),
                                   ),
                                 ),
                               ),

@@ -2,11 +2,14 @@ import {
   Club,
   Fixture,
   FormationKey,
+  InjuryFamily,
+  InjurySeverity,
   MatchControversy,
   MatchControversyType,
   MatchEvent,
   MatchEventType,
   MatchPlayPhase,
+  MatchPlayerInjuryDetail,
   MatchPlayerPerformance,
   MatchPlayerRatingBreakdown,
   MatchReport,
@@ -27,6 +30,7 @@ import {
   FormationSlot,
   autoPickBestLineup,
   computeTacticalMetrics,
+  evaluatePositionalFit,
   getAdjustedSlotCoordinates,
   getPositionFitFactor,
   isRoleCompatibleWithPosition,
@@ -40,6 +44,7 @@ import type {
   CoachMatchSnapshot,
   CoachPlayerSnapshot,
   CoachTeamSnapshot,
+  OpponentObservedSignals,
   ReadonlyCoachMatchSnapshot,
 } from '../types/coachDecision';
 import {
@@ -53,9 +58,17 @@ import {
   createCoachRecordId,
   createCoachRngStream,
   createEmptyCoachMatchMemory,
+  deriveInjuryStreamSeed,
+  deriveSubDayFormSeed,
   recordCoachEvaluation,
   sampleCoachDecisionEntropy,
 } from './coachDecisionInfrastructure';
+import {
+  evaluateContactContusion,
+  evaluateLigamentJointInjury,
+  evaluateMuscularInjury,
+  isPlayerUnavailableDueToInjury,
+} from './injuryEngine';
 import { evaluateCoachDecision } from './coachDecisionEngine';
 import { createMatchRng, deriveMatchSeed } from './matchSeed';
 
@@ -80,6 +93,7 @@ export interface PlayerMatchStatSummary {
   endFitness?: number;
   injured?: boolean;
   injuryRounds?: number;
+  injuryDetail?: MatchPlayerInjuryDetail;
 }
 
 export interface MatchSimulationContext {
@@ -135,6 +149,10 @@ interface SimPlayerState {
   sentOff: boolean;
   injured: boolean;
   injuryRounds: number;
+  injuryFamily?: InjuryFamily;
+  injurySeverity?: InjurySeverity;
+  incapacitated?: boolean;
+  injuryDetail?: MatchPlayerInjuryDetail;
   enteredMinute: number;
   exitedMinute: number;
   fitness: number;
@@ -519,6 +537,11 @@ interface TeamRuntime {
   lineup: SimPlayerState[]; // all players who started or came on
   bench: Player[];
   subsUsed: number;
+  subWindowsUsed: number;
+  lastSubWindowMinute: number | null;
+  lastFormationChangeMinute: number | null;
+  formationChangesUsed: number;
+  fixtureId?: string;
   stats: MatchTeamStats;
   possessionUnits: number;
   corridorCounts: { left: number; center: number; right: number };
@@ -649,7 +672,15 @@ function getCurrentEffectiveness(
   if (pMod && (isBigMatch || isClutchMinute)) {
     traitMult += pMod.resilienceMod;
   }
-  return p.fitFactor * p.dayFormFactor * fitnessFactor * traitMult;
+  const injuryPenalty =
+    p.incapacitated
+      ? 0.0
+      : p.injurySeverity === 'monitoring'
+        ? 0.88
+        : p.injurySeverity === 'discomfort'
+          ? 0.94
+          : 1.0;
+  return p.fitFactor * p.dayFormFactor * fitnessFactor * traitMult * injuryPenalty;
 }
 
 function buildTeamRuntime(
@@ -661,21 +692,29 @@ function buildTeamRuntime(
   leagueSize?: number,
   isKnockout?: boolean,
   behavioral?: MatchBehavioralModifiers,
+  fixtureId?: string,
 ): TeamRuntime {
   const tactics = club.tactics;
   const formation: FormationKey = FORMATION_SLOTS[tactics.formation] ? tactics.formation : '4-3-3';
   const slots = FORMATION_SLOTS[formation];
-  const clubSeniorSquad = Object.values(players).filter(
+  const allSeniorSquad = Object.values(players).filter(
     (p) => p.clubId === club.id && isSeniorSquadPlayer(p),
   );
+  const healthySenior = allSeniorSquad.filter((p) => !isPlayerUnavailableDueToInjury(p));
+  const clubSeniorSquad = healthySenior.length >= 11 ? healthySenior : allSeniorSquad;
 
-  // Resolve valid 11 starters, falling back cleanly if legacy tactics have missing/retired IDs
+  // Resolve valid 11 starters, falling back cleanly if legacy tactics have missing/retired/injured IDs
   const resolvedStarters: Player[] = [];
   const usedIds = new Set<string>();
   for (let i = 0; i < slots.length; i++) {
     const id = tactics.starterIds?.[i];
     const p = id ? players[id] : undefined;
-    if (p && p.careerStatus !== 'retired' && !usedIds.has(p.id)) {
+    if (
+      p &&
+      p.careerStatus !== 'retired' &&
+      !isPlayerUnavailableDueToInjury(p) &&
+      !usedIds.has(p.id)
+    ) {
       resolvedStarters.push(p);
       usedIds.add(p.id);
     } else {
@@ -690,7 +729,8 @@ function buildTeamRuntime(
         const fallbackId = auto.starterIds[i];
         const candidate =
           (fallbackId && !usedIds.has(fallbackId) ? players[fallbackId] : undefined) ||
-          clubSeniorSquad.find((p) => !usedIds.has(p.id));
+          clubSeniorSquad.find((p) => !usedIds.has(p.id)) ||
+          allSeniorSquad.find((p) => !usedIds.has(p.id) && p.careerStatus !== 'retired');
         if (candidate) {
           resolvedStarters[i] = candidate;
           usedIds.add(candidate.id);
@@ -703,7 +743,12 @@ function buildTeamRuntime(
   const bench: Player[] = [];
   for (const id of tactics.benchIds || []) {
     const p = players[id];
-    if (p && p.careerStatus !== 'retired' && !usedIds.has(p.id)) {
+    if (
+      p &&
+      p.careerStatus !== 'retired' &&
+      !isPlayerUnavailableDueToInjury(p) &&
+      !usedIds.has(p.id)
+    ) {
       bench.push(p);
       usedIds.add(p.id);
     }
@@ -802,6 +847,11 @@ function buildTeamRuntime(
     lineup,
     bench,
     subsUsed: 0,
+    subWindowsUsed: 0,
+    lastSubWindowMinute: null,
+    lastFormationChangeMinute: null,
+    formationChangesUsed: 0,
+    fixtureId,
     stats: {
       possessionPct: 50,
       shots: 0,
@@ -833,11 +883,13 @@ function buildTeamRuntime(
 }
 
 function getActivePlayers(rt: TeamRuntime): SimPlayerState[] {
-  return rt.lineup.filter((p) => p.onPitch && !p.sentOff);
+  return rt.lineup.filter((p) => p.onPitch && !p.sentOff && !p.incapacitated);
 }
 
 function getActiveOutfield(rt: TeamRuntime): SimPlayerState[] {
-  return rt.lineup.filter((p) => p.onPitch && !p.sentOff && p.slotPos !== 'GOL');
+  return rt.lineup.filter(
+    (p) => p.onPitch && !p.sentOff && !p.incapacitated && p.slotPos !== 'GOL',
+  );
 }
 
 function getActiveGoalkeeper(rt: TeamRuntime): SimPlayerState | undefined {
@@ -1149,77 +1201,56 @@ function applyFitnessDrain(
   }
 }
 
-function maybeMakeSubstitution(
-  rt: TeamRuntime,
-  minute: number,
-  events: MatchEvent[],
-  rng: () => number,
-  forcePlayer?: SimPlayerState,
-): void {
-  if (rt.subsUsed >= 5 || rt.bench.length === 0) return;
-
-  const activeOutfield = getActiveOutfield(rt);
-  if (activeOutfield.length === 0) return;
-
-  let subOut: SimPlayerState | undefined = forcePlayer;
-  if (!subOut) {
-    // Score candidates by fatigue, yellow card risk, and performance
-    let bestNeed = 0;
-    for (const p of activeOutfield) {
-      if (minute - p.enteredMinute < 18) continue;
-      let need = Math.max(0, 79 - p.fitness) * 1.3;
-      if (p.yellowCards > 0) need += 9;
-      if (p.duelsLost > p.duelsWon + 2) need += 4;
-      if (p.goals > 0) need -= 6;
-      if (need > bestNeed) {
-        bestNeed = need;
-        subOut = p;
-      }
-    }
-    if (!subOut || (bestNeed < 7 && minute < 74)) return;
-  }
-
-  // Pick best positional replacement from bench (avoid outfielder -> GK unless forced)
-  const benchCandidates = rt.bench.filter((b) =>
-    subOut!.slotPos === 'GOL' ? b.position === 'GOL' : b.position !== 'GOL',
-  );
-  if (benchCandidates.length === 0) return;
-
-  let bestSubIn = benchCandidates[0];
-  let bestScore = -1;
-  for (const cand of benchCandidates) {
-    const fit = getPositionFitFactor(cand, subOut.slotPos);
-    const score = cand.overall * fit * (0.88 + (cand.fitness / 100) * 0.12);
-    if (score > bestScore) {
-      bestScore = score;
-      bestSubIn = cand;
-    }
-  }
-
-  rt.bench = rt.bench.filter((b) => b.id !== bestSubIn.id);
-  subOut.onPitch = false;
-  subOut.exitedMinute = minute;
-
+/**
+ * Single unified substitution committer for both voluntary coach substitutions
+ * and forced injury replacements.
+ * - Updates rt.tactics.starterIds, benchIds, and rt.hasLeader
+ * - Recalculates effective tactical metrics so the incoming player's attributes take effect
+ * - Tracks 3 substitution windows (halftime minute === 45 is exempt; forced injury subs
+ *   respect the 5-sub cap and do not break already-used windows if same minute)
+ * - Uses deterministic event-scoped seed for dayFormFactor so coachCtx.rng is never mutated
+ */
+function commitSubstitution(params: {
+  rt: TeamRuntime;
+  outPlayer: SimPlayerState;
+  inPlayer: Player;
+  minute: number;
+  players: Record<string, Player>;
+  events: MatchEvent[];
+  isForced: boolean;
+  execution?: number;
+}): void {
+  const { rt, outPlayer, inPlayer, minute, players, events, isForced, execution } = params;
+  const slotIndex = outPlayer.slotIndex;
   const slots = FORMATION_SLOTS[rt.tactics.formation];
-  const slot = slots[subOut.slotIndex] || slots[slots.length - 1];
-  const role = subOut.role;
+  const slot = slots[slotIndex] || slots[slots.length - 1];
+  const targetPos = outPlayer.slotPos;
+  const targetRole = outPlayer.role;
+
+  rt.bench = rt.bench.filter((b) => b.id !== inPlayer.id);
+  outPlayer.onPitch = false;
+  outPlayer.exitedMinute = minute;
+
   const coord = computeEffectiveRoleAdjustedCoord(
     slot,
-    role,
+    targetRole,
     rt.tactics,
     rt.tacticalBlend,
     rt.side,
   );
+  const subDayRng = createMatchRng(
+    deriveSubDayFormSeed(rt.fixtureId || rt.club.id, rt.side, inPlayer.id, minute),
+  );
   const subInState: SimPlayerState = {
-    player: bestSubIn,
+    player: inPlayer,
     team: rt.side,
-    slotIndex: subOut.slotIndex,
-    slotPos: subOut.slotPos,
-    role,
+    slotIndex,
+    slotPos: targetPos,
+    role: targetRole,
     baseX: coord.x,
     baseY: coord.y,
-    fitFactor: getPositionFitFactor(bestSubIn, subOut.slotPos),
-    dayFormFactor: getPlayerDayFactor(bestSubIn, rng, rt.behavioral),
+    fitFactor: evaluatePositionalFit(inPlayer, targetPos).fitFactor,
+    dayFormFactor: getPlayerDayFactor(inPlayer, subDayRng, rt.behavioral),
     onPitch: true,
     started: false,
     sentOff: false,
@@ -1227,7 +1258,7 @@ function maybeMakeSubstitution(
     injuryRounds: 0,
     enteredMinute: minute,
     exitedMinute: 90,
-    fitness: clamp(bestSubIn.fitness ?? 92, 65, 100),
+    fitness: clamp(inPlayer.fitness ?? 92, 65, 100),
     goals: 0,
     assists: 0,
     xg: 0,
@@ -1261,11 +1292,51 @@ function maybeMakeSubstitution(
   rt.subsUsed++;
   rt.stats.substitutionsUsed = rt.subsUsed;
 
+  // Track 3 live substitution windows (halftime minute === 45 is exempt)
+  if (minute !== 45 && rt.lastSubWindowMinute !== minute) {
+    rt.subWindowsUsed = Math.min(3, rt.subWindowsUsed + 1);
+    rt.lastSubWindowMinute = minute;
+  }
+
+  // Keep tactical starterIds/benchIds and leadership synchronized
+  const nextStarterIds = [...rt.tactics.starterIds];
+  while (nextStarterIds.length < slots.length) nextStarterIds.push('');
+  nextStarterIds[slotIndex] = inPlayer.id;
+  rt.tactics = {
+    ...rt.tactics,
+    starterIds: nextStarterIds,
+    benchIds: rt.bench.map((b) => b.id),
+  };
+  rt.hasLeader = getActivePlayers(rt).some((p) =>
+    p.player.specialTraits?.includes('Líder nato'),
+  );
+
+  // Recalculate effective tactical metrics so the substitute's attributes actually count
+  const effectiveMetrics = computeEffectiveTacticalMetrics(
+    rt.tactics,
+    rt.tacticalBlend,
+    players,
+  );
+  rt.attackPower = effectiveMetrics.attackPower;
+  rt.midfieldControl = effectiveMetrics.midfieldControl;
+  rt.defenseSolidity = effectiveMetrics.defenseSolidity;
+  rt.pressingIntensity = effectiveMetrics.pressingIntensity;
+  rt.compactness = effectiveMetrics.compactness;
+  rt.widthSpread = effectiveMetrics.widthSpread;
+
+  // Mild execution-scaled adaptation cost on voluntary substitutions
+  if (!isForced && typeof execution === 'number') {
+    const execFactor = computeTacticalExecutionFactor(execution);
+    const subCohesion = 1 - (1 - execFactor) * 0.035; // 0.986..1.000
+    rt.formationCohesionFactor = Math.min(rt.formationCohesionFactor, subCohesion);
+  }
+
   const isEarlySubFriction = Boolean(
-    !forcePlayer?.injured &&
-      subOut.started &&
+    !isForced &&
+      !outPlayer.injured &&
+      outPlayer.started &&
       minute <= 64 &&
-      rt.behavioral?.playerModifiers[subOut.player.id]?.subFrictionSensitive,
+      rt.behavioral?.playerModifiers[outPlayer.player.id]?.subFrictionSensitive,
   );
 
   events.push({
@@ -1273,17 +1344,91 @@ function maybeMakeSubstitution(
     minute,
     team: rt.side,
     type: 'substitution',
-    playerId: bestSubIn.id,
-    playerName: bestSubIn.name,
-    secondaryPlayerId: subOut.player.id,
-    secondaryPlayerName: subOut.player.name,
-    description: forcePlayer?.injured
-      ? `Substituição forçada no ${rt.club.shortName}: entra ${bestSubIn.name} no lugar do lesionado ${subOut.player.name}.`
+    playerId: inPlayer.id,
+    playerName: inPlayer.name,
+    secondaryPlayerId: outPlayer.player.id,
+    secondaryPlayerName: outPlayer.player.name,
+    forcedExit: isForced || undefined,
+    description: isForced
+      ? `Substituição forçada no ${rt.club.shortName}: entra ${inPlayer.name} no lugar do lesionado ${outPlayer.player.name}.`
       : isEarlySubFriction
-        ? `Substituição no ${rt.club.shortName}: entra ${bestSubIn.name} no lugar de ${subOut.player.name}, que deixou o campo visivelmente contrariado.`
-        : `Substituição no ${rt.club.shortName}: entra ${bestSubIn.name} no lugar de ${subOut.player.name}.`,
+        ? `Substituição no ${rt.club.shortName}: entra ${inPlayer.name} no lugar de ${outPlayer.player.name}, que deixou o campo visivelmente contrariado.`
+        : `Substituição no ${rt.club.shortName}: entra ${inPlayer.name} no lugar de ${outPlayer.player.name}.`,
     x: coord.x,
     y: coord.y,
+  });
+}
+
+/**
+ * Mandatory exit handler for incapacitating or long-term injuries.
+ * NEVER depends on coach perception/judgment.
+ * The incapacitated player ALWAYS leaves the pitch immediately.
+ * If a legal substitution & eligible bench player are available, commits a forced replacement;
+ * otherwise the team continues with one fewer active player.
+ */
+function handleIncapacitatingInjury(
+  rt: TeamRuntime,
+  injuredPlayer: SimPlayerState,
+  minute: number,
+  players: Record<string, Player>,
+  events: MatchEvent[],
+): void {
+  injuredPlayer.onPitch = false;
+  injuredPlayer.exitedMinute = minute;
+  injuredPlayer.incapacitated = true;
+  injuredPlayer.injured = true;
+  rt.hasLeader = getActivePlayers(rt).some((p) =>
+    p.player.specialTraits?.includes('Líder nato'),
+  );
+
+  const canSub =
+    rt.subsUsed < 5 &&
+    (minute === 45 || rt.lastSubWindowMinute === minute || rt.subWindowsUsed < 3) &&
+    rt.bench.length > 0;
+
+  if (!canSub) {
+    events.push({
+      id: `ev_inj_out_${rt.side}_${minute}_${injuredPlayer.player.id}`,
+      minute,
+      team: rt.side,
+      type: 'injury',
+      playerId: injuredPlayer.player.id,
+      playerName: injuredPlayer.player.name,
+      injuryFamily: injuredPlayer.injuryFamily,
+      injurySeverity: injuredPlayer.injurySeverity,
+      forcedExit: true,
+      description: `${injuredPlayer.player.name} não tem condições de continuar e deixa o campo sem reposição; o ${rt.club.shortName} segue com um jogador a menos.`,
+      x: round1(injuredPlayer.baseX),
+      y: round1(injuredPlayer.baseY),
+    });
+    return;
+  }
+
+  // Prefer natural/compatible positional match; allow emergency GK<->outfield fallback only if zero same-group players exist
+  const sameGroup = rt.bench.filter((b) =>
+    injuredPlayer.slotPos === 'GOL' ? b.position === 'GOL' : b.position !== 'GOL',
+  );
+  const pool = sameGroup.length > 0 ? sameGroup : rt.bench;
+  let bestSubIn = pool[0];
+  let bestScore = -1;
+  for (const cand of pool) {
+    const fitRes = evaluatePositionalFit(cand, injuredPlayer.slotPos);
+    if (!fitRes.allowedForForcedSub) continue;
+    const score = cand.overall * fitRes.fitFactor * (0.88 + ((cand.fitness ?? 90) / 100) * 0.12);
+    if (score > bestScore) {
+      bestScore = score;
+      bestSubIn = cand;
+    }
+  }
+
+  commitSubstitution({
+    rt,
+    outPlayer: injuredPlayer,
+    inPlayer: bestSubIn,
+    minute,
+    players,
+    events,
+    isForced: true,
   });
 }
 
@@ -1589,7 +1734,7 @@ function buildCoachTeamSnapshot(
       : 0;
 
   const lineupSnapshots: CoachPlayerSnapshot[] = rt.lineup.map((p) => {
-    const isStillActive = p.onPitch && !p.sentOff;
+    const isStillActive = p.onPitch && !p.sentOff && !p.incapacitated;
     const effectiveEnd = isStillActive ? minute : p.exitedMinute;
     const pPassAcc =
       p.passesAttempted > 0 ? Math.round((p.passesCompleted / p.passesAttempted) * 100) : 0;
@@ -1607,11 +1752,14 @@ function buildCoachTeamSnapshot(
       assignedRole: p.role,
       positionalCompatibility: round2(p.fitFactor),
       slotIndex: p.slotIndex,
-      status: p.sentOff ? 'sent_off' : p.onPitch ? 'on_pitch' : 'subbed_off',
+      status: p.sentOff ? 'sent_off' : isStillActive ? 'on_pitch' : 'subbed_off',
       onPitch: p.onPitch,
       started: p.started,
       sentOff: p.sentOff,
       injured: p.injured,
+      injuryFamily: p.injuryFamily,
+      injurySeverity: p.injurySeverity,
+      incapacitated: p.incapacitated,
       enteredMinute: p.enteredMinute,
       exitedMinute: isStillActive ? null : p.exitedMinute,
       minutesPlayed: Math.max(0, effectiveEnd - p.enteredMinute),
@@ -1666,7 +1814,9 @@ function buildCoachTeamSnapshot(
     minutesPlayed: 0,
     fitness: round1(clamp(b.fitness ?? 92, 65, 100)),
     overall: b.overall,
-    availableForSubstitution: rt.subsUsed < 5,
+    availableForSubstitution:
+      rt.subsUsed < 5 &&
+      (minute === 45 || rt.lastSubWindowMinute === minute || rt.subWindowsUsed < 3),
     livePerformanceScore: 6.0,
     stats: {
       goals: 0,
@@ -1712,8 +1862,25 @@ function buildCoachTeamSnapshot(
     score: teamGoals,
     formation: rt.tactics.formation,
     tactics: tacticsCopy,
+    effectiveTactics: {
+      attackPower: rt.attackPower,
+      midfieldControl: rt.midfieldControl,
+      defenseSolidity: rt.defenseSolidity,
+      pressingIntensity: rt.pressingIntensity,
+      compactness: rt.compactness,
+      widthSpread: rt.widthSpread,
+      tacticalFit: Math.round(
+        (activePlayers.reduce((s, p) => s + p.fitFactor, 0) / Math.max(1, activePlayers.length)) *
+          100,
+      ),
+      expectedPossession: possessionPct,
+      zoneControl: { defensiveThird: 33, middleThird: 34, attackingThird: 33 },
+      passingLinks: [],
+    },
     substitutionsUsed: rt.subsUsed,
     substitutionsRemaining: Math.max(0, 5 - rt.subsUsed),
+    subWindowsUsed: rt.subWindowsUsed,
+    subWindowsRemaining: Math.max(0, 3 - rt.subWindowsUsed),
     activePlayerCount: activePlayers.length,
     averageFitness,
     momentaryStats: {
@@ -1739,6 +1906,80 @@ function buildCoachTeamSnapshot(
       setPieces: rt.stats.setPieces,
     },
     players: [...lineupSnapshots, ...benchSnapshots],
+  };
+}
+
+/**
+ * Infers observable opponent tendencies strictly from public match signals
+ * (corridor attack counts, tackles/passes ratio, shots, counters, possession, active count).
+ * NEVER reads `oppRt.tactics`, opponent fitness, or opponent hidden ratings.
+ */
+function buildOpponentObservedSignals(
+  ownRt: TeamRuntime,
+  oppRt: TeamRuntime,
+): OpponentObservedSignals {
+  const { left, center, right } = oppRt.corridorCounts;
+  const totalCorridor = left + center + right;
+  const flankShare = totalCorridor > 0 ? (left + right) / totalCorridor : 0.5;
+  let dominantAttackCorridor: OpponentObservedSignals['dominantAttackCorridor'] = 'balanced';
+  if (totalCorridor >= 5) {
+    if (left > center * 1.25 && left >= right * 1.15) dominantAttackCorridor = 'left';
+    else if (right > center * 1.25 && right >= left * 1.15) dominantAttackCorridor = 'right';
+    else if (center > left * 1.35 && center > right * 1.35) dominantAttackCorridor = 'center';
+  }
+  const perceivedWidth: OpponentObservedSignals['perceivedWidth'] =
+    flankShare >= 0.62 || oppRt.stats.corners >= 5
+      ? 'larga'
+      : flankShare <= 0.36
+        ? 'estreita'
+        : 'equilibrada';
+
+  const pressRatio =
+    ownRt.stats.passesAttempted > 0
+      ? oppRt.stats.tackles / ownRt.stats.passesAttempted
+      : 0.1;
+  const perceivedPressing: OpponentObservedSignals['perceivedPressing'] =
+    pressRatio >= 0.2 ? 'gegenpress' : pressRatio <= 0.08 ? 'contencao' : 'padrao';
+
+  const totalPossUnits = ownRt.possessionUnits + oppRt.possessionUnits;
+  const oppPoss =
+    totalPossUnits > 0
+      ? clamp(Math.round((oppRt.possessionUnits / totalPossUnits) * 100), 25, 75)
+      : 50;
+
+  const perceivedTempo: OpponentObservedSignals['perceivedTempo'] =
+    oppRt.stats.counterAttacks >= 3 || oppRt.stats.shots >= 10
+      ? 'veloz'
+      : oppPoss >= 57 && oppRt.stats.shots <= 4
+        ? 'lento'
+        : 'padrao';
+  const perceivedMentality: OpponentObservedSignals['perceivedMentality'] =
+    oppRt.stats.xg >= 1.5 || oppRt.stats.shots >= 11
+      ? 'ofensiva'
+      : oppRt.stats.shots <= 2 && oppPoss <= 42
+        ? 'defensiva'
+        : 'equilibrada';
+
+  const dangerousPlayerIds = getActivePlayers(oppRt)
+    .filter((p) => p.goals > 0 || p.shotsOnTarget >= 2 || p.keyPasses >= 2)
+    .sort((a, b) => b.goals * 3 + b.shotsOnTarget + b.keyPasses - (a.goals * 3 + a.shotsOnTarget + a.keyPasses))
+    .slice(0, 2)
+    .map((p) => p.player.id);
+
+  return {
+    dominantAttackCorridor,
+    perceivedWidth,
+    perceivedPressing,
+    perceivedTempo,
+    perceivedMentality,
+    xgEstimate: round2(oppRt.stats.xg),
+    shotsObserved: oppRt.stats.shots,
+    shotsOnTargetObserved: oppRt.stats.shotsOnTarget,
+    possessionPctObserved: oppPoss,
+    counterAttacksObserved: oppRt.stats.counterAttacks,
+    dangerousPlayerIds,
+    activePlayerCount: getActivePlayers(oppRt).length,
+    formationObserved: oppRt.tactics.formation,
   };
 }
 
@@ -1768,6 +2009,7 @@ function buildCoachMatchSnapshot(params: {
     params.ownGoals,
     params.minute,
   );
+  const opponentObserved = buildOpponentObservedSignals(params.ownRt, params.oppRt);
   const scoreDiff = params.ownGoals - params.oppGoals;
   const deltaFromPrevious = computePerformanceDelta(
     {
@@ -1795,6 +2037,7 @@ function buildCoachMatchSnapshot(params: {
     scoreDiff,
     ownTeam,
     opponentTeam,
+    opponentObserved,
     deltaFromPrevious,
   };
 }
@@ -1984,14 +2227,6 @@ export function computeOptimalFormationAssignments(
   return result.sort((a, b) => a.slotIndex - b.slotIndex);
 }
 
-function isCompatibleBenchPlayer(player: Player, targetPos: Position): boolean {
-  if (player.position === targetPos) return true;
-  if (Array.isArray(player.secondaryPositions) && player.secondaryPositions.includes(targetPos)) {
-    return true;
-  }
-  return false;
-}
-
 function updatePendingCoachConsequences(
   memory: CoachMatchMemory,
   observedAt: {
@@ -2026,6 +2261,7 @@ export function validateCoachDecision(
   decision: CoachDecision,
   rt: TeamRuntime,
   coachCtx: CoachExecutionContext,
+  minute?: number,
 ): { accepted: boolean; rejectionReason?: string } {
   if (coachCtx.side !== rt.side || coachCtx.profile.clubId !== rt.club.id) {
     return {
@@ -2047,6 +2283,17 @@ export function validateCoachDecision(
       if (rt.subsUsed >= 5) {
         return { accepted: false, rejectionReason: 'Limite de 5 substituições atingido.' };
       }
+      if (
+        minute !== undefined &&
+        minute !== 45 &&
+        rt.lastSubWindowMinute !== minute &&
+        rt.subWindowsUsed >= 3
+      ) {
+        return {
+          accepted: false,
+          rejectionReason: 'Limite de 3 janelas de substituição atingido.',
+        };
+      }
       if (!decision.outPlayerId || !decision.inPlayerId || decision.outPlayerId === decision.inPlayerId) {
         return {
           accepted: false,
@@ -2054,7 +2301,7 @@ export function validateCoachDecision(
         };
       }
       const outPlayer = rt.lineup.find((p) => p.player.id === decision.outPlayerId);
-      if (!outPlayer || !outPlayer.onPitch || outPlayer.sentOff || outPlayer.injured) {
+      if (!outPlayer || !outPlayer.onPitch || outPlayer.sentOff || outPlayer.incapacitated) {
         return {
           accepted: false,
           rejectionReason: 'Jogador indicado para sair não está ativo em campo.',
@@ -2083,7 +2330,7 @@ export function validateCoachDecision(
           rejectionReason: 'Posição de destino não corresponde à posição do jogador substituído.',
         };
       }
-      if (!isCompatibleBenchPlayer(inPlayer, outPlayer.slotPos)) {
+      if (!evaluatePositionalFit(inPlayer, outPlayer.slotPos).allowedForVoluntarySub) {
         return {
           accepted: false,
           rejectionReason: 'Reserva incompatível com a posição do jogador substituído.',
@@ -2131,6 +2378,22 @@ export function validateCoachDecision(
         return {
           accepted: false,
           rejectionReason: 'A equipe já está atuando na formação solicitada.',
+        };
+      }
+      if (rt.formationChangesUsed >= 2) {
+        return {
+          accepted: false,
+          rejectionReason: 'Limite estrutural de mudanças de formação nesta partida atingido.',
+        };
+      }
+      if (
+        minute !== undefined &&
+        rt.lastFormationChangeMinute !== null &&
+        minute - rt.lastFormationChangeMinute < 30
+      ) {
+        return {
+          accepted: false,
+          rejectionReason: 'Intervalo mínimo de reorganização entre mudanças de formação ainda em curso.',
         };
       }
       const targetSlots = FORMATION_SLOTS[decision.newFormation];
@@ -2208,7 +2471,7 @@ export function validateCoachDecision(
         return { accepted: false, rejectionReason: 'Identificador do jogador inválido.' };
       }
       const playerState = rt.lineup.find((p) => p.player.id === decision.playerId);
-      if (!playerState || !playerState.onPitch || playerState.sentOff) {
+      if (!playerState || !playerState.onPitch || playerState.sentOff || playerState.incapacitated) {
         return {
           accepted: false,
           rejectionReason: 'Jogador indicado para ajuste não está ativo em campo.',
@@ -2324,7 +2587,7 @@ function applyCoachDecision(
   minute: number,
   events: MatchEvent[],
 ): { accepted: boolean; rejectionReason?: string; executed: boolean } {
-  const validation = validateCoachDecision(decision, rt, coachCtx);
+  const validation = validateCoachDecision(decision, rt, coachCtx, minute);
   if (!validation.accepted) {
     return {
       accepted: false,
@@ -2495,20 +2758,18 @@ function applyCoachDecision(
       slotRoles: nextSlotRoles,
     };
 
-    // Preserve rt.tacticalBlend untouched; recalculate derived metrics ONCE if slots changed
-    if (isMovingSlot) {
-      const effectiveMetrics = computeEffectiveTacticalMetrics(
-        rt.tactics,
-        rt.tacticalBlend,
-        players,
-      );
-      rt.attackPower = effectiveMetrics.attackPower;
-      rt.midfieldControl = effectiveMetrics.midfieldControl;
-      rt.defenseSolidity = effectiveMetrics.defenseSolidity;
-      rt.pressingIntensity = effectiveMetrics.pressingIntensity;
-      rt.compactness = effectiveMetrics.compactness;
-      rt.widthSpread = effectiveMetrics.widthSpread;
-    }
+    // Preserve rt.tacticalBlend untouched; ALWAYS recalculate derived metrics so in-place role/position changes take effect
+    const effectiveMetrics = computeEffectiveTacticalMetrics(
+      rt.tactics,
+      rt.tacticalBlend,
+      players,
+    );
+    rt.attackPower = effectiveMetrics.attackPower;
+    rt.midfieldControl = effectiveMetrics.midfieldControl;
+    rt.defenseSolidity = effectiveMetrics.defenseSolidity;
+    rt.pressingIntensity = effectiveMetrics.pressingIntensity;
+    rt.compactness = effectiveMetrics.compactness;
+    rt.widthSpread = effectiveMetrics.widthSpread;
 
     // Mild deterministic cohesion adjustment scaled by coach execution (0.980..1.000)
     const indFactor = computeIndividualAdjustmentFactor(
@@ -2579,6 +2840,8 @@ function applyCoachDecision(
     }
 
     rt.tactics = tacticsWithNewFormation;
+    rt.formationChangesUsed++;
+    rt.lastFormationChangeMinute = minute;
 
     // Preserve rt.tacticalBlend untouched; recalculate derived metrics ONCE.
     const effectiveMetrics = computeEffectiveTacticalMetrics(
@@ -2603,89 +2866,18 @@ function applyCoachDecision(
     return { accepted: true, executed: true };
   }
 
-  // Substitution (uses coachCtx.rng, never main simulation rng)
+  // Voluntary substitution via unified committer (deterministic dayForm seed; never mutates coachCtx.rng)
   const outPlayer = rt.lineup.find((p) => p.player.id === decision.outPlayerId)!;
   const inPlayer = rt.bench.find((b) => b.id === decision.inPlayerId)!;
-  const slotIndex = outPlayer.slotIndex;
-  const slots = FORMATION_SLOTS[rt.tactics.formation];
-  const slot = slots[slotIndex] || slots[slots.length - 1];
-  const targetPos = outPlayer.slotPos;
-  const targetRole = outPlayer.role;
-
-  rt.bench = rt.bench.filter((b) => b.id !== inPlayer.id);
-  outPlayer.onPitch = false;
-  outPlayer.exitedMinute = minute;
-
-  const coord = computeEffectiveRoleAdjustedCoord(
-    slot,
-    targetRole,
-    rt.tactics,
-    rt.tacticalBlend,
-    rt.side,
-  );
-  const subInState: SimPlayerState = {
-    player: inPlayer,
-    team: rt.side,
-    slotIndex,
-    slotPos: targetPos,
-    role: targetRole,
-    baseX: coord.x,
-    baseY: coord.y,
-    fitFactor: getPositionFitFactor(inPlayer, targetPos),
-    dayFormFactor: getPlayerDayFactor(inPlayer, coachCtx.rng, rt.behavioral),
-    onPitch: true,
-    started: false,
-    sentOff: false,
-    injured: false,
-    injuryRounds: 0,
-    enteredMinute: minute,
-    exitedMinute: 90,
-    fitness: clamp(inPlayer.fitness ?? 92, 65, 100),
-    goals: 0,
-    assists: 0,
-    xg: 0,
-    xa: 0,
-    shots: 0,
-    shotsOnTarget: 0,
-    bigChancesMissed: 0,
-    keyPasses: 0,
-    passesAttempted: 0,
-    passesCompleted: 0,
-    dribblesWon: 0,
-    duelsWon: 0,
-    duelsLost: 0,
-    tackles: 0,
-    interceptions: 0,
-    foulsCommitted: 0,
-    saves: 0,
-    goalsConceded: 0,
-    yellowCards: 0,
-    redCards: 0,
-    offensiveActions: 0,
-    defensiveActions: 0,
-    sumX: 0,
-    sumY: 0,
-    posSamples: 0,
-    heatmap: new Array(24).fill(0),
-  };
-
-  addSpatialSample(subInState, rt, coord.x, coord.y, 1.2);
-  rt.lineup.push(subInState);
-  rt.subsUsed++;
-  rt.stats.substitutionsUsed = rt.subsUsed;
-
-  events.push({
-    id: `ev_sub_${rt.side}_${minute}_${rt.subsUsed}`,
+  commitSubstitution({
+    rt,
+    outPlayer,
+    inPlayer,
     minute,
-    team: rt.side,
-    type: 'substitution',
-    playerId: inPlayer.id,
-    playerName: inPlayer.name,
-    secondaryPlayerId: outPlayer.player.id,
-    secondaryPlayerName: outPlayer.player.name,
-    description: `Substituição no ${rt.club.shortName}: entra ${inPlayer.name} no lugar de ${outPlayer.player.name}.`,
-    x: coord.x,
-    y: coord.y,
+    players,
+    events,
+    isForced: false,
+    execution: coachCtx.profile.competencies.execution,
   });
 
   return { accepted: true, executed: true };
@@ -2753,6 +2945,8 @@ export function simulateMatch(
     executedDecisionIds: new Set<string>(),
   };
   let nextEvaluationIdx = 0;
+  const injuryRng = createMatchRng(deriveInjuryStreamSeed(seed));
+  const injuryRound = fixture.round ?? 1;
 
   const homeRt = buildTeamRuntime(
     'home',
@@ -2763,6 +2957,7 @@ export function simulateMatch(
     context.leagueSize,
     fixture.isKnockout,
     context.homeBehavioral,
+    fixture.id,
   );
   const awayRt = buildTeamRuntime(
     'away',
@@ -2773,6 +2968,7 @@ export function simulateMatch(
     context.leagueSize,
     fixture.isKnockout,
     context.awayBehavioral,
+    fixture.id,
   );
 
   // Seed baseline off-the-ball structural positioning samples reflecting real tactical setup
@@ -3203,37 +3399,90 @@ export function simulateMatch(
       prevMinute = minute;
     }
 
-    // Occasional minor match injury (rare ~4% per match total, higher for injury-prone fatigued players)
-    // Forced injury substitutions remain independent of coach voluntary decisions.
+    // Gradual deterministic reorganization recovery (+0.0012/seq ≈ 15-25 min depending on execution)
     if (homeRt.formationCohesionFactor < 1.0) {
-      homeRt.formationCohesionFactor = Math.min(1.0, homeRt.formationCohesionFactor + 0.002);
+      homeRt.formationCohesionFactor = Math.min(1.0, homeRt.formationCohesionFactor + 0.0012);
     }
     if (awayRt.formationCohesionFactor < 1.0) {
-      awayRt.formationCohesionFactor = Math.min(1.0, awayRt.formationCohesionFactor + 0.002);
+      awayRt.formationCohesionFactor = Math.min(1.0, awayRt.formationCohesionFactor + 0.0012);
     }
-    if (minute >= 25 && minute <= 82 && seq % 19 === 11) {
-      const checkRt = rng() < 0.5 ? homeRt : awayRt;
-      const candidates = getActiveOutfield(checkRt);
-      const injuredCandidate = candidates.find(
-        (p) =>
-          (p.player.attributes.stamina < 66 && p.fitness < 75 && rng() < 0.035) ||
-          (p.fitness < 62 && rng() < 0.012),
-      );
-      if (injuredCandidate) {
-        injuredCandidate.injured = true;
-        injuredCandidate.injuryRounds = 1 + Math.floor(rng() * 2);
-        events.push({
-          id: nextEvId('inj'),
-          minute,
-          team: checkRt.side,
-          type: 'injury',
-          playerId: injuredCandidate.player.id,
-          playerName: injuredCandidate.player.name,
-          description: `${injuredCandidate.player.name} sente lesão muscular e preocupa o departamento médico do ${checkRt.club.shortName}.`,
-          x: round1(injuredCandidate.baseX),
-          y: round1(injuredCandidate.baseY),
+
+    const applyMatchInjury = (
+      rt: TeamRuntime,
+      target: SimPlayerState,
+      detail: MatchPlayerInjuryDetail,
+    ) => {
+      target.injured = true;
+      target.injuryFamily = detail.family;
+      target.injurySeverity = detail.severity;
+      target.injuryRounds = detail.rounds;
+      target.injuryDetail = detail;
+
+      events.push({
+        id: nextEvId('inj'),
+        minute,
+        team: rt.side,
+        type: 'injury',
+        playerId: target.player.id,
+        playerName: target.player.name,
+        injuryFamily: detail.family,
+        injurySeverity: detail.severity,
+        forcedExit: detail.forcedExit || undefined,
+        description: `${target.player.name}: ${detail.label} (${rt.club.shortName}).`,
+        x: round1(target.baseX),
+        y: round1(target.baseY),
+      });
+
+      if (detail.forcedExit) {
+        handleIncapacitatingInjury(rt, target, minute, players, events);
+      }
+    };
+
+    // 1. Muscular injury check (fatigue, tactical intensity, proneness, muscleRecovery, discomfort aggravation, recurrence)
+    if (minute >= 18 && minute <= 86 && seq % 15 === 9) {
+      const checkRt = injuryRng() < 0.5 ? homeRt : awayRt;
+      const activePool = getActivePlayers(checkRt);
+      if (activePool.length > 0) {
+        const target = activePool[Math.floor(injuryRng() * activePool.length) % activePool.length];
+        const intensityFactor =
+          1.0 +
+          evalTacticalNumber(checkRt, 'pressing', (p) => (p === 'gegenpress' ? 0.25 : p === 'contencao' ? -0.1 : 0)) +
+          evalTacticalNumber(checkRt, 'tempo', (t) => (t === 'veloz' ? 0.14 : t === 'lento' ? -0.06 : 0));
+        const detail = evaluateMuscularInjury({
+          player: target.player,
+          fitness: target.fitness,
+          intensityFactor,
+          season,
+          round: injuryRound,
+          rng: injuryRng,
+          existingSeverity: target.injurySeverity,
         });
-        maybeMakeSubstitution(checkRt, minute, events, rng, injuredCandidate);
+        if (detail) {
+          applyMatchInjury(checkRt, target, detail);
+        }
+      }
+    }
+
+    // 2. Ligament / joint injury check (duels, sharp turns, goalkeeper dives, proneness, recurrence)
+    if (minute >= 15 && minute <= 86 && seq % 23 === 7) {
+      const checkRt = injuryRng() < 0.5 ? homeRt : awayRt;
+      const activePool = getActivePlayers(checkRt);
+      if (activePool.length > 0) {
+        const target = activePool[Math.floor(injuryRng() * activePool.length) % activePool.length];
+        const isKeeperDive = target.slotPos === 'GOL';
+        const detail = evaluateLigamentJointInjury({
+          player: target.player,
+          fitness: target.fitness,
+          isDuel: !isKeeperDive && injuryRng() < 0.55,
+          isSharpTurn: !isKeeperDive && injuryRng() < 0.45,
+          isKeeperDive,
+          season,
+          round: injuryRound,
+          rng: injuryRng,
+        });
+        if (detail) {
+          applyMatchInjury(checkRt, target, detail);
+        }
       }
     }
 
@@ -3590,7 +3839,24 @@ export function simulateMatch(
           0.3,
         );
 
-        if (rng() < cardRisk && defRt.stats.yellowCards < 6) {
+        const isCardRoll = rng() < cardRisk && defRt.stats.yellowCards < 6;
+        // 3. Contact contusion check on the fouled player (independent of fatigue)
+        if (progressor.onPitch && !progressor.incapacitated) {
+          const contusion = evaluateContactContusion({
+            player: progressor.player,
+            tackleHardness: isCardRoll ? 0.78 : 0.42,
+            isCard: isCardRoll,
+            isAerial: injuryRng() < 0.28,
+            season,
+            round: injuryRound,
+            rng: injuryRng,
+          });
+          if (contusion) {
+            applyMatchInjury(attRt, progressor, contusion);
+          }
+        }
+
+        if (isCardRoll) {
           // Check rare controversial straight red card
           if (
             controversyEligible &&
@@ -3847,6 +4113,20 @@ export function simulateMatch(
         attRt.stats.setPieces++;
         boxDefender.foulsCommitted++;
         defRt.stats.fouls++;
+        if (creator.onPitch && !creator.incapacitated) {
+          const penContusion = evaluateContactContusion({
+            player: creator.player,
+            tackleHardness: 0.72,
+            isCard: false,
+            isAerial: false,
+            season,
+            round: injuryRound,
+            rng: injuryRng,
+          });
+          if (penContusion) {
+            applyMatchInjury(attRt, creator, penContusion);
+          }
+        }
         const penTaker = pickShooter(attRt, null, false, rng);
 
         let isContestedPen = false;
@@ -4091,6 +4371,7 @@ export function simulateMatch(
             : undefined,
         injured: p.injured || undefined,
         injuryRounds: p.injured ? p.injuryRounds : undefined,
+        injuryDetail: p.injuryDetail,
         goals: p.goals,
         assists: p.assists,
         xg: round2(p.xg),
@@ -4140,6 +4421,7 @@ export function simulateMatch(
         endFitness: Math.round(p.fitness),
         injured: p.injured || undefined,
         injuryRounds: p.injured ? p.injuryRounds : undefined,
+        injuryDetail: p.injuryDetail,
       };
     }
   }

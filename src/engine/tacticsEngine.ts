@@ -7,6 +7,7 @@ import {
   TacticsConfig,
 } from '../types/game';
 import { isSeniorSquadPlayer } from './worldPopulationEngine';
+import { isPlayerUnavailableDueToInjury } from './injuryEngine';
 
 export interface FormationSlot {
   slotIndex: number;
@@ -129,29 +130,110 @@ export function isRoleCompatibleWithPosition(role: PlayerRole, position: Positio
   return Array.isArray(allowed) && allowed.includes(role);
 }
 
+export interface PositionalFitProfile {
+  position: Position;
+  secondaryPositions?: readonly Position[];
+  positionFamiliarity?: Partial<Record<Position, number>>;
+}
+
+export type PositionalFitTier =
+  | 'natural'
+  | 'familiar'
+  | 'secondary'
+  | 'adjacent'
+  | 'improvised'
+  | 'incompatible_gk';
+
+export interface PositionalFitResult {
+  fitFactor: number;
+  tier: PositionalFitTier;
+  allowedForVoluntarySub: boolean;
+  allowedForForcedSub: boolean;
+}
+
+/**
+ * Single source of truth for positional compatibility across coach perception/judgment,
+ * formation changes, and match engine substitution validation/execution.
+ */
+export function evaluatePositionalFit(
+  playerOrPos: Position | PositionalFitProfile,
+  slotPos: Position,
+): PositionalFitResult {
+  const playerPos: Position = typeof playerOrPos === 'string' ? playerOrPos : playerOrPos.position;
+  const isGkMismatch = (playerPos === 'GOL') !== (slotPos === 'GOL');
+
+  if (playerPos === slotPos) {
+    return {
+      fitFactor: 1.0,
+      tier: 'natural',
+      allowedForVoluntarySub: true,
+      allowedForForcedSub: true,
+    };
+  }
+
+  if (isGkMismatch) {
+    return {
+      fitFactor: 0.45,
+      tier: 'incompatible_gk',
+      allowedForVoluntarySub: false,
+      // Allowed strictly as last-resort emergency fallback in forced injury replacement
+      allowedForForcedSub: true,
+    };
+  }
+
+  if (typeof playerOrPos !== 'string') {
+    const explicitFam = playerOrPos.positionFamiliarity?.[slotPos];
+    if (typeof explicitFam === 'number') {
+      // 60-92 familiarity maps smoothly to 0.84-0.97 fit
+      const fitFactor = Math.max(0.75, Math.min(0.98, 0.62 + (explicitFam / 100) * 0.37));
+      return {
+        fitFactor,
+        tier: explicitFam >= 60 ? 'familiar' : 'improvised',
+        allowedForVoluntarySub: fitFactor >= 0.84,
+        allowedForForcedSub: true,
+      };
+    }
+    if (playerOrPos.secondaryPositions?.includes(slotPos)) {
+      return {
+        fitFactor: 0.92,
+        tier: 'secondary',
+        allowedForVoluntarySub: true,
+        allowedForForcedSub: true,
+      };
+    }
+  }
+
+  const compat = POSITION_COMPATIBILITY[slotPos] || [];
+  const idx = compat.indexOf(playerPos);
+  if (idx === 1) {
+    return {
+      fitFactor: 0.92,
+      tier: 'adjacent',
+      allowedForVoluntarySub: true,
+      allowedForForcedSub: true,
+    };
+  }
+  if (idx > 1) {
+    return {
+      fitFactor: 0.84,
+      tier: 'adjacent',
+      allowedForVoluntarySub: true,
+      allowedForForcedSub: true,
+    };
+  }
+  return {
+    fitFactor: 0.72,
+    tier: 'improvised',
+    allowedForVoluntarySub: false,
+    allowedForForcedSub: true,
+  };
+}
+
 export function getPositionFitFactor(
   playerOrPos: Position | Player,
   slotPos: Position,
 ): number {
-  if (typeof playerOrPos !== 'string') {
-    const player = playerOrPos;
-    if (player.position === slotPos) return 1.0;
-    const explicitFam = player.positionFamiliarity?.[slotPos];
-    if (typeof explicitFam === 'number') {
-      // 60-92 familiarity maps smoothly to 0.84-0.97 fit
-      return Math.max(0.75, Math.min(0.98, 0.62 + (explicitFam / 100) * 0.37));
-    }
-    if (player.secondaryPositions?.includes(slotPos)) return 0.92;
-    return getPositionFitFactor(player.position, slotPos);
-  }
-  const playerPos = playerOrPos;
-  if (playerPos === slotPos) return 1.0;
-  const compat = POSITION_COMPATIBILITY[slotPos] || [];
-  const idx = compat.indexOf(playerPos);
-  if (idx === 1) return 0.92;
-  if (idx > 1) return 0.84;
-  if (slotPos === 'GOL' || playerPos === 'GOL') return 0.45;
-  return 0.72;
+  return evaluatePositionalFit(playerOrPos, slotPos).fitFactor;
 }
 
 export function getAdjustedSlotCoordinates(
@@ -189,9 +271,11 @@ export function autoPickBestLineup(
   formation: FormationKey,
 ): { starterIds: string[]; benchIds: string[] } {
   const slots = FORMATION_SLOTS[formation];
-  const available = squadPlayers
+  const senior = squadPlayers
     .filter((p) => isSeniorSquadPlayer(p))
     .sort((a, b) => b.overall - a.overall);
+  const healthy = senior.filter((p) => !isPlayerUnavailableDueToInjury(p));
+  const available = healthy.length >= 11 ? healthy : senior;
   const used = new Set<string>();
   const starterIds: string[] = new Array(11);
 
@@ -245,12 +329,18 @@ export function computeTacticalMetrics(
   let defCount = 0;
   let fitSum = 0;
   let paceSum = 0;
+  let roleAtkMod = 0;
+  let roleMidMod = 0;
+  let roleDefMod = 0;
+  let rolePressMod = 0;
+  let roleWidthMod = 0;
 
   const coords: Array<{ x: number; y: number }> = [];
 
   slots.forEach((slot, idx) => {
     const pid = tactics.starterIds[idx];
     const player = pid ? playersMap[pid] : undefined;
+    const assignedRole = tactics.slotRoles?.[idx] || slot.defaultRole;
     const adj = getAdjustedSlotCoordinates(slot, tactics);
     coords.push(adj);
 
@@ -263,6 +353,58 @@ export function computeTacticalMetrics(
     const leadershipBoost = player.specialTraits?.includes('Líder nato') ? 1.015 : 1.0;
     const effOvr = player.overall * fit * moraleFactor * fitnessFactor * leadershipBoost;
     paceSum += player.attributes.pace;
+
+    // Incorporate individual tactical role effects so role adjustments update live metrics
+    switch (assignedRole) {
+      case 'Lateral Ofensivo':
+        roleAtkMod += 0.9;
+        roleDefMod -= 0.7;
+        roleWidthMod += 1.2;
+        break;
+      case 'Ala Invertido':
+        roleMidMod += 0.9;
+        roleDefMod += 0.8;
+        roleWidthMod -= 1.0;
+        break;
+      case 'Volante Primeiro':
+        roleDefMod += 1.1;
+        roleAtkMod -= 0.5;
+        break;
+      case 'Box-to-Box':
+        roleMidMod += 0.9;
+        roleAtkMod += 0.5;
+        rolePressMod += 0.9;
+        break;
+      case 'Armador Avançado':
+        roleMidMod += 1.2;
+        roleAtkMod += 1.0;
+        roleDefMod -= 0.5;
+        break;
+      case 'Falso 9':
+        roleMidMod += 1.3;
+        roleAtkMod -= 0.3;
+        break;
+      case 'Centroavante Fixo':
+        roleAtkMod += 1.0;
+        roleMidMod -= 0.3;
+        break;
+      case 'Ponta Invertido':
+        roleAtkMod += 0.9;
+        roleWidthMod -= 0.8;
+        break;
+      case 'Extremo Clássico':
+        roleWidthMod += 1.3;
+        roleDefMod += 0.4;
+        break;
+      case 'Zagueiro Construtor':
+        roleMidMod += 0.6;
+        break;
+      case 'Zagueiro Rebatedor':
+        roleDefMod += 0.6;
+        break;
+      default:
+        break;
+    }
 
     const prof = player.playingProfile;
     const atkProfileBonus =
@@ -329,7 +471,8 @@ export function computeTacticalMetrics(
       Math.round(
         (tactics.pressing === 'gegenpress' ? 86 : tactics.pressing === 'padrao' ? 64 : 44) +
           (tactics.defensiveLine === 'alta' ? 7 : tactics.defensiveLine === 'baixa' ? -8 : 0) +
-          (paceSum / 11 - 70) * 0.25,
+          (paceSum / 11 - 70) * 0.25 +
+          rolePressMod,
       ),
     ),
   );
@@ -339,20 +482,27 @@ export function computeTacticalMetrics(
   const spreadX = Math.max(...outfieldX) - Math.min(...outfieldX);
   const compactness = Math.min(98, Math.max(40, Math.round(115 - spreadX * 0.75)));
 
-  const widthSpread =
-    tactics.width === 'larga' ? 88 : tactics.width === 'estreita' ? 54 : 71;
+  const widthSpread = Math.min(
+    96,
+    Math.max(
+      42,
+      Math.round(
+        (tactics.width === 'larga' ? 88 : tactics.width === 'estreita' ? 54 : 71) + roleWidthMod,
+      ),
+    ),
+  );
 
   const attackPower = Math.min(
     99,
-    Math.max(40, Math.round((atkCount ? atkSum / atkCount : 68) + mentalityAtkMod)),
+    Math.max(40, Math.round((atkCount ? atkSum / atkCount : 68) + mentalityAtkMod + roleAtkMod)),
   );
   const midfieldControl = Math.min(
     99,
-    Math.max(40, Math.round((midCount ? midSum / midCount : 68) + passingMidMod)),
+    Math.max(40, Math.round((midCount ? midSum / midCount : 68) + passingMidMod + roleMidMod)),
   );
   const defenseSolidity = Math.min(
     99,
-    Math.max(40, Math.round((defCount ? defSum / defCount : 68) + mentalityDefMod)),
+    Math.max(40, Math.round((defCount ? defSum / defCount : 68) + mentalityDefMod + roleDefMod)),
   );
 
   const tacticalFit = Math.round(fitSum / 11);

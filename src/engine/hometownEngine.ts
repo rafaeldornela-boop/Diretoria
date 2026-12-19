@@ -70,7 +70,9 @@ import {
 } from './staffMarketEngine';
 import {
   deriveCoachCompetencies,
+  deriveCoachPersonalityTraits,
   ensureCoachCompetencies,
+  ensureCoachPersonalityTraits,
 } from './coachDecisionInfrastructure';
 
 export const TOWN_TIER_LABELS: Record<TownState['tier'], string> = {
@@ -174,7 +176,18 @@ export const AVAILABLE_COACHES: ClubStaffCoach[] = [
     rating: 82,
     preferredFormation: '4-2-3-1',
     weeklyWage: 58_000,
-    competencies: deriveCoachCompetencies(82, 'Posse & Base', false),
+    competencies: deriveCoachCompetencies({
+      name: 'Rafael Guanaes',
+      style: 'Posse & Base',
+      rating: 82,
+      isInterim: false,
+    }),
+    personalityTraits: deriveCoachPersonalityTraits({
+      name: 'Rafael Guanaes',
+      style: 'Posse & Base',
+      rating: 82,
+      isInterim: false,
+    }),
   },
   {
     name: 'Rogério Ceni',
@@ -182,7 +195,18 @@ export const AVAILABLE_COACHES: ClubStaffCoach[] = [
     rating: 84,
     preferredFormation: '4-3-3',
     weeklyWage: 85_000,
-    competencies: deriveCoachCompetencies(84, 'Ofensivo', false),
+    competencies: deriveCoachCompetencies({
+      name: 'Rogério Ceni',
+      style: 'Ofensivo',
+      rating: 84,
+      isInterim: false,
+    }),
+    personalityTraits: deriveCoachPersonalityTraits({
+      name: 'Rogério Ceni',
+      style: 'Ofensivo',
+      rating: 84,
+      isInterim: false,
+    }),
   },
   {
     name: 'Filipe Luís',
@@ -190,7 +214,18 @@ export const AVAILABLE_COACHES: ClubStaffCoach[] = [
     rating: 86,
     preferredFormation: '4-2-3-1',
     weeklyWage: 110_000,
-    competencies: deriveCoachCompetencies(86, 'Ofensivo', false),
+    competencies: deriveCoachCompetencies({
+      name: 'Filipe Luís',
+      style: 'Ofensivo',
+      rating: 86,
+      isInterim: false,
+    }),
+    personalityTraits: deriveCoachPersonalityTraits({
+      name: 'Filipe Luís',
+      style: 'Ofensivo',
+      rating: 86,
+      isInterim: false,
+    }),
   },
   {
     name: 'Léo Condé',
@@ -198,7 +233,18 @@ export const AVAILABLE_COACHES: ClubStaffCoach[] = [
     rating: 76,
     preferredFormation: '4-4-2',
     weeklyWage: 32_000,
-    competencies: deriveCoachCompetencies(76, 'Equilibrado', false),
+    competencies: deriveCoachCompetencies({
+      name: 'Léo Condé',
+      style: 'Equilibrado',
+      rating: 76,
+      isInterim: false,
+    }),
+    personalityTraits: deriveCoachPersonalityTraits({
+      name: 'Léo Condé',
+      style: 'Equilibrado',
+      rating: 76,
+      isInterim: false,
+    }),
   },
   {
     name: 'Itamar Schülle',
@@ -206,7 +252,18 @@ export const AVAILABLE_COACHES: ClubStaffCoach[] = [
     rating: 72,
     preferredFormation: '5-3-2',
     weeklyWage: 18_000,
-    competencies: deriveCoachCompetencies(72, 'Defesa Sólida', false),
+    competencies: deriveCoachCompetencies({
+      name: 'Itamar Schülle',
+      style: 'Defesa Sólida',
+      rating: 72,
+      isInterim: false,
+    }),
+    personalityTraits: deriveCoachPersonalityTraits({
+      name: 'Itamar Schülle',
+      style: 'Defesa Sólida',
+      rating: 72,
+      isInterim: false,
+    }),
   },
 ];
 
@@ -1123,7 +1180,7 @@ export function hireClubCoach(
     (p) => p.clubId === club.id && isSeniorSquadPlayer(p),
   );
   const { starterIds, benchIds } = autoPickBestLineup(squad, coach.preferredFormation);
-  const normalizedCoach = ensureCoachCompetencies(coach);
+  const normalizedCoach = ensureCoachPersonalityTraits(ensureCoachCompetencies(coach));
   const hiredCoach: ClubStaffCoach = {
     name: normalizedCoach.name,
     style: normalizedCoach.style,
@@ -1133,6 +1190,7 @@ export function hireClubCoach(
     trust: 78,
     isInterim: false,
     competencies: { ...normalizedCoach.competencies! },
+    personalityTraits: { ...normalizedCoach.personalityTraits! },
   };
 
   const nextFinances = [...auditedState.finances];

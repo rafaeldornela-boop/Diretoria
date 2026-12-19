@@ -3,6 +3,7 @@ import type {
   Club,
   ClubStaffCoach,
   CoachCompetencies,
+  CoachPersonalityTraits,
   FormationKey,
 } from '../types/game';
 import type {
@@ -27,6 +28,10 @@ function isValidCompetencyValue(val: unknown): val is number {
   return typeof val === 'number' && Number.isFinite(val) && val >= 1 && val <= 100;
 }
 
+function isValidTraitValue(val: unknown): val is number {
+  return typeof val === 'number' && Number.isFinite(val) && val >= 1 && val <= 100;
+}
+
 const STYLE_COMPETENCY_OFFSETS: Record<
   ClubStaffCoach['style'],
   { perception: number; judgment: number; execution: number }
@@ -37,15 +42,68 @@ const STYLE_COMPETENCY_OFFSETS: Record<
   'Defesa Sólida': { perception: 1, judgment: 2, execution: 2 },
 };
 
+const STYLE_PERSONALITY_BASELINES: Record<
+  ClubStaffCoach['style'],
+  CoachPersonalityTraits
+> = {
+  Ofensivo: { riskAppetite: 66, patience: 45, adaptability: 52, demandingness: 58 },
+  Equilibrado: { riskAppetite: 50, patience: 52, adaptability: 54, demandingness: 50 },
+  'Posse & Base': { riskAppetite: 52, patience: 68, adaptability: 56, demandingness: 52 },
+  'Defesa Sólida': { riskAppetite: 34, patience: 64, adaptability: 48, demandingness: 60 },
+};
+
+const AXIS_PERMUTATIONS: ReadonlyArray<readonly [number, number, number]> = [
+  [0, 1, 2],
+  [0, 2, 1],
+  [1, 0, 2],
+  [1, 2, 0],
+  [2, 0, 1],
+  [2, 1, 0],
+];
+
 /**
  * Derives coherent numeric competencies (perception, judgment, execution)
  * from the coach's overall rating, tactical style, and interim status.
+ *
+ * Supports both the legacy positional signature `(rating, style, isInterim?, seedKey?)`
+ * and the object signature `(coach, seedKey?)`. When a `seedKey` (or coach object)
+ * is provided for non-interim coaches, applies deterministic zero-sum asymmetry
+ * (±4..±9) so coaches with the same overall rating exhibit distinct profiles while
+ * keeping their mean aligned with `rating`.
  */
 export function deriveCoachCompetencies(
   rating: number,
   style: ClubStaffCoach['style'],
-  isInterim = false,
+  isInterim?: boolean,
+  seedKey?: string,
+): CoachCompetencies;
+export function deriveCoachCompetencies(
+  coach: Pick<ClubStaffCoach, 'style' | 'rating' | 'isInterim' | 'name'>,
+  seedKey?: string,
+): CoachCompetencies;
+export function deriveCoachCompetencies(
+  ratingOrCoach: number | Pick<ClubStaffCoach, 'style' | 'rating' | 'isInterim' | 'name'>,
+  styleOrSeedKey?: ClubStaffCoach['style'] | string,
+  isInterimArg = false,
+  seedKeyArg?: string,
 ): CoachCompetencies {
+  let rating: number;
+  let style: ClubStaffCoach['style'];
+  let isInterim: boolean;
+  let resolvedSeedKey: string | undefined;
+
+  if (typeof ratingOrCoach === 'object' && ratingOrCoach !== null) {
+    rating = ratingOrCoach.rating;
+    style = ratingOrCoach.style;
+    isInterim = Boolean(ratingOrCoach.isInterim);
+    resolvedSeedKey = typeof styleOrSeedKey === 'string' ? styleOrSeedKey : ratingOrCoach.name;
+  } else {
+    rating = ratingOrCoach;
+    style = (styleOrSeedKey as ClubStaffCoach['style']) ?? 'Equilibrado';
+    isInterim = Boolean(isInterimArg);
+    resolvedSeedKey = seedKeyArg;
+  }
+
   const safeRating = Number.isFinite(rating) ? rating : 70;
   const base = clampInt(safeRating, 50, 99);
   const offsets = STYLE_COMPETENCY_OFFSETS[style] ?? STYLE_COMPETENCY_OFFSETS.Equilibrado;
@@ -55,6 +113,21 @@ export function deriveCoachCompetencies(
       perception: clampInt(base - 3 + offsets.perception, 45, 76),
       judgment: clampInt(base - 2 + offsets.judgment, 45, 76),
       execution: clampInt(base - 4 + offsets.execution, 45, 76),
+    };
+  }
+
+  if (resolvedSeedKey) {
+    const rng = createMatchRng(deriveMatchSeed(`coach_comp:${resolvedSeedKey}:${style}`, base, 2026));
+    const major = 4 + Math.floor(rng() * 6); // 4..9
+    const minorA = Math.round(major * 0.45); // 2..4
+    const minorB = major - minorA; // 2..5
+    const sign = rng() < 0.5 ? 1 : -1;
+    const rawDeltas = [sign * major, -sign * minorA, -sign * minorB];
+    const perm = AXIS_PERMUTATIONS[Math.floor(rng() * AXIS_PERMUTATIONS.length) % AXIS_PERMUTATIONS.length];
+    return {
+      perception: clampInt(base + offsets.perception + rawDeltas[perm[0]], 45, 99),
+      judgment: clampInt(base + offsets.judgment + rawDeltas[perm[1]], 45, 99),
+      execution: clampInt(base + offsets.execution + rawDeltas[perm[2]], 45, 99),
     };
   }
 
@@ -93,6 +166,92 @@ export function ensureCoachCompetencies<T extends ClubStaffCoach>(coach: T): T {
       execution: isValidCompetencyValue(existing?.execution)
         ? Math.round(existing.execution)
         : derived.execution,
+    },
+  };
+}
+
+/**
+ * Derives deterministic behavioral personality traits (1..100) for a coach
+ * from their name, tactical style, and rating.
+ */
+export function deriveCoachPersonalityTraits(
+  coach: Pick<ClubStaffCoach, 'name' | 'style' | 'rating' | 'isInterim'>,
+): CoachPersonalityTraits {
+  const safeRating = Number.isFinite(coach.rating) ? coach.rating : 70;
+  const baseline = STYLE_PERSONALITY_BASELINES[coach.style] ?? STYLE_PERSONALITY_BASELINES.Equilibrado;
+  const rng = createMatchRng(
+    deriveMatchSeed(`coach_pers:${coach.name}:${coach.style}`, Math.round(safeRating), 2026),
+  );
+  const spread = coach.style === 'Equilibrado' ? 16 : 14;
+  const jitter = () => Math.round((rng() * 2 - 1) * spread);
+  const ratingDemandShift = Math.round((safeRating - 72) * 0.25);
+  const interimRiskShift = coach.isInterim ? -6 : 0;
+  const interimDemandShift = coach.isInterim ? -8 : 0;
+
+  return {
+    riskAppetite: clampInt(baseline.riskAppetite + jitter() + interimRiskShift, 1, 100),
+    patience: clampInt(baseline.patience + jitter(), 1, 100),
+    adaptability: clampInt(baseline.adaptability + jitter(), 1, 100),
+    demandingness: clampInt(
+      baseline.demandingness + jitter() + ratingDemandShift + interimDemandShift,
+      1,
+      100,
+    ),
+  };
+}
+
+/**
+ * Idempotent migration helper: ensures a coach has valid `personalityTraits` (1..100)
+ * without overwriting valid existing values.
+ */
+export function ensureCoachPersonalityTraits<T extends ClubStaffCoach>(coach: T): T {
+  const existing = coach.personalityTraits;
+  if (
+    existing &&
+    isValidTraitValue(existing.riskAppetite) &&
+    isValidTraitValue(existing.patience) &&
+    isValidTraitValue(existing.adaptability) &&
+    isValidTraitValue(existing.demandingness)
+  ) {
+    const roundedRisk = clampInt(existing.riskAppetite, 1, 100);
+    const roundedPat = clampInt(existing.patience, 1, 100);
+    const roundedAdapt = clampInt(existing.adaptability, 1, 100);
+    const roundedDemand = clampInt(existing.demandingness, 1, 100);
+    if (
+      existing.riskAppetite === roundedRisk &&
+      existing.patience === roundedPat &&
+      existing.adaptability === roundedAdapt &&
+      existing.demandingness === roundedDemand
+    ) {
+      return coach;
+    }
+    return {
+      ...coach,
+      personalityTraits: {
+        riskAppetite: roundedRisk,
+        patience: roundedPat,
+        adaptability: roundedAdapt,
+        demandingness: roundedDemand,
+      },
+    };
+  }
+
+  const derived = deriveCoachPersonalityTraits(coach);
+  return {
+    ...coach,
+    personalityTraits: {
+      riskAppetite: isValidTraitValue(existing?.riskAppetite)
+        ? clampInt(existing.riskAppetite, 1, 100)
+        : derived.riskAppetite,
+      patience: isValidTraitValue(existing?.patience)
+        ? clampInt(existing.patience, 1, 100)
+        : derived.patience,
+      adaptability: isValidTraitValue(existing?.adaptability)
+        ? clampInt(existing.adaptability, 1, 100)
+        : derived.adaptability,
+      demandingness: isValidTraitValue(existing?.demandingness)
+        ? clampInt(existing.demandingness, 1, 100)
+        : derived.demandingness,
     },
   };
 }
@@ -185,7 +344,11 @@ export function buildDeterministicOpponentCoach(
   const ratingOffset = Math.floor(rng() * 5) - 2;
   const rating = clampInt(62 + (club.reputation - 55) * 0.55 + ratingOffset, 62, 90);
   const preferredFormation: FormationKey = club.tactics.formation;
-  const baseComp = deriveCoachCompetencies(rating, style, false);
+  const name = `${firstName} ${lastName}`;
+  const baseComp = deriveCoachCompetencies(
+    { name, style, rating, isInterim: false },
+    `opp:${club.id}:s${season}:w${worldSeed}`,
+  );
 
   const competencies: CoachCompetencies = {
     perception: clampInt(baseComp.perception + Math.floor(rng() * 5) - 2, 45, 99),
@@ -193,8 +356,15 @@ export function buildDeterministicOpponentCoach(
     execution: clampInt(baseComp.execution + Math.floor(rng() * 5) - 2, 45, 99),
   };
 
+  const personalityTraits = deriveCoachPersonalityTraits({
+    name,
+    style,
+    rating,
+    isInterim: false,
+  });
+
   return {
-    name: `${firstName} ${lastName}`,
+    name,
     style,
     rating,
     preferredFormation,
@@ -202,6 +372,7 @@ export function buildDeterministicOpponentCoach(
     trust: 75,
     isInterim: false,
     competencies,
+    personalityTraits,
   };
 }
 
@@ -218,7 +389,7 @@ export function buildCoachMatchProfile(
     isUserClub: boolean;
   },
 ): CoachMatchProfile {
-  const normalized = ensureCoachCompetencies(coach);
+  const normalized = ensureCoachPersonalityTraits(ensureCoachCompetencies(coach));
   const personality = buildCoachPersonalityProfile(normalized);
   const coachId = options.isUserClub
     ? `user_coach_${options.clubId}`
@@ -233,6 +404,7 @@ export function buildCoachMatchProfile(
     rating: normalized.rating,
     preferredFormation: normalized.preferredFormation,
     competencies: { ...normalized.competencies! },
+    personalityTraits: { ...normalized.personalityTraits! },
     personality,
     isInterim: Boolean(normalized.isInterim),
     isUserClub: options.isUserClub,
@@ -245,6 +417,27 @@ export function buildCoachMatchProfile(
  */
 export function deriveCoachStreamSeed(matchSeed: number, side: 'home' | 'away'): number {
   return deriveMatchSeed(`coach_stream:${side}`, 1, matchSeed);
+}
+
+/**
+ * Derives an independent deterministic RNG seed for in-match injury evaluations
+ * so injury mechanics never perturb the main match RNG or coach decision streams.
+ */
+export function deriveInjuryStreamSeed(matchSeed: number): number {
+  return deriveMatchSeed('injury_stream', 1, matchSeed);
+}
+
+/**
+ * Derives a deterministic seed for a substitute's match day-form factor so
+ * voluntary substitutions do not consume rolls from the coach decision RNG stream.
+ */
+export function deriveSubDayFormSeed(
+  fixtureId: string,
+  side: 'home' | 'away',
+  playerId: string,
+  minute: number,
+): number {
+  return deriveMatchSeed(`sub_day_form:${fixtureId}:${side}:${playerId}`, minute, 2026);
 }
 
 /**

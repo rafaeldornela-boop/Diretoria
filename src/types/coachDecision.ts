@@ -2,20 +2,24 @@ import type { CharacterPersonalityProfile } from '../ai/types';
 import type {
   ClubStaffCoach,
   CoachCompetencies,
+  CoachPersonalityTraits,
   DefensiveLine,
   FormationKey,
+  InjuryFamily,
+  InjurySeverity,
   Mentality,
   PassingStyle,
   PlayerRole,
   PlayingProfile,
   Position,
   PressingStyle,
+  TacticalMetrics,
   TacticsConfig,
   TempoStyle,
   WidthStyle,
 } from './game';
 
-export type { CoachCompetencies };
+export type { CoachCompetencies, CoachPersonalityTraits };
 
 export type DeepReadonly<T> = T extends (...args: unknown[]) => unknown
   ? T
@@ -36,6 +40,7 @@ export interface CoachMatchProfile {
   rating: number;
   preferredFormation: FormationKey;
   competencies: CoachCompetencies;
+  personalityTraits?: CoachPersonalityTraits;
   personality: CharacterPersonalityProfile;
   isInterim: boolean;
   isUserClub: boolean;
@@ -83,6 +88,9 @@ export interface CoachPlayerSnapshot {
   started: boolean;
   sentOff: boolean;
   injured: boolean;
+  injuryFamily?: InjuryFamily;
+  injurySeverity?: InjurySeverity;
+  incapacitated?: boolean;
   enteredMinute: number;
   exitedMinute: number | null;
   minutesPlayed: number;
@@ -122,12 +130,99 @@ export interface CoachTeamSnapshot {
   score: number;
   formation: FormationKey;
   tactics: TacticsConfig;
+  effectiveTactics?: TacticalMetrics;
   substitutionsUsed: number;
   substitutionsRemaining: number;
+  subWindowsUsed?: number;
+  subWindowsRemaining?: number;
   activePlayerCount: number;
   averageFitness: number;
   momentaryStats: CoachTeamMomentaryStats;
   players: CoachPlayerSnapshot[];
+}
+
+export interface OpponentObservedSignals {
+  dominantAttackCorridor: 'left' | 'center' | 'right' | 'balanced';
+  perceivedWidth: WidthStyle;
+  perceivedPressing: PressingStyle;
+  perceivedTempo: TempoStyle;
+  perceivedMentality: Mentality;
+  xgEstimate: number;
+  shotsObserved: number;
+  shotsOnTargetObserved: number;
+  possessionPctObserved: number;
+  counterAttacksObserved: number;
+  dangerousPlayerIds: string[];
+  activePlayerCount: number;
+  formationObserved: FormationKey;
+}
+
+export interface CoachPerceivedPlayer {
+  playerId: string;
+  name: string;
+  perceivedFitness: number;
+  perceivedFormScore: number;
+  perceivedFormDelta: number;
+  perceivedInjuryAlert?: {
+    family: InjuryFamily;
+    severity: InjurySeverity;
+  };
+  positionalCompatibility: number;
+  matchPosition: Position;
+  assignedRole: PlayerRole;
+  slotIndex: number;
+  yellowCards: number;
+  goals: number;
+  assists: number;
+  shots: number;
+  passesAttempted: number;
+  duelsWon: number;
+  duelsLost: number;
+  foulsCommitted: number;
+  overall: number;
+  naturalPosition: Position;
+  secondaryPositions: Position[];
+  positionFamiliarity?: Partial<Record<Position, number>>;
+  playingProfile?: PlayingProfile;
+  injured: boolean;
+  incapacitated?: boolean;
+}
+
+export interface CoachPerceivedObservation {
+  evaluationId: string;
+  minute: number;
+  scoreDiff: number;
+  isKnockout: boolean;
+  formation: FormationKey;
+  intendedTactics: TacticsConfig;
+  perceivedEffectiveTactics: TacticalMetrics | null;
+  perceivedAvgFitness: number;
+  perceivedPossessionPct: number;
+  perceivedIntervalPossessionPct: number | null;
+  perceivedXgFor: number;
+  perceivedXgAgainst: number;
+  perceivedXgForDelta: number;
+  perceivedXgAgainstDelta: number;
+  perceivedShotsFor: number;
+  perceivedShotsAgainst: number;
+  perceivedShotsForDelta: number;
+  perceivedShotsAgainstDelta: number;
+  perceivedPassAccuracyPct: number;
+  perceivedTacklesDelta: number;
+  perceivedInterceptionsDelta: number;
+  opponentSignals: OpponentObservedSignals;
+  onPitchPlayers: CoachPerceivedPlayer[];
+  benchPlayers: CoachPlayerSnapshot[];
+  substitutionsUsed: number;
+  substitutionsRemaining: number;
+  subWindowsUsed: number;
+  subWindowsRemaining: number;
+  activePlayerCount: number;
+  opponentActiveCount: number;
+  perceptionAccuracy: number; // 0..1 effective fidelity used
+  missedSignalCount: number;
+  falsePositiveCount: number;
+  tacticalTransitionInProgress: boolean;
 }
 
 export interface CoachPerformanceDelta {
@@ -164,6 +259,7 @@ export interface CoachMatchSnapshot {
   scoreDiff: number;
   ownTeam: CoachTeamSnapshot;
   opponentTeam: CoachTeamSnapshot;
+  opponentObserved?: OpponentObservedSignals;
   deltaFromPrevious: CoachPerformanceDelta | null;
 }
 
