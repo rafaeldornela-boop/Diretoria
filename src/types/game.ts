@@ -1920,6 +1920,7 @@ export type WorkspaceTab =
   | 'news'
   | 'conversations'
   | 'hometown'
+  | 'infrastructure'
   | 'tactics'
   | 'transfers'
   | 'scouting'

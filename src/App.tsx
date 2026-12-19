@@ -9,6 +9,7 @@ import {
   DollarSign,
   GraduationCap,
   Home,
+  Landmark,
   LayoutDashboard,
   Menu,
   MessageSquare,
@@ -209,6 +210,7 @@ import { PostMatchReportView } from './components/PostMatchReportView';
 import { TransfersView } from './components/TransfersView';
 import { ScoutingView } from './components/ScoutingView';
 import { FinancesView } from './components/FinancesView';
+import { InfrastructureView } from './components/InfrastructureView';
 import { StatsAndLeaguesView } from './components/StatsAndLeaguesView';
 import { PlayerDetailModal } from './components/PlayerDetailModal';
 import { TransferNegotiationModal } from './components/TransferNegotiationModal';
@@ -1659,6 +1661,15 @@ export default function App() {
       badge: gameState.proposals.length,
     },
     {
+      id: 'infrastructure',
+      label: 'Infraestrutura',
+      group: 'Governança & Clube',
+      icon: Landmark,
+      badge: (gameState.governance?.projects || []).filter(
+        (p) => p.status === 'aguardando_aprovacao' || p.status === 'proposto',
+      ).length,
+    },
+    {
       id: 'conversations',
       label: 'Conversas',
       group: 'Governança & Clube',
@@ -2154,6 +2165,18 @@ export default function App() {
               />
             )}
 
+            {activeTab === 'infrastructure' && (
+              <InfrastructureView
+                state={gameState}
+                club={userClub}
+                onUpgradeFacility={handleUpgradeFacility}
+                onProposeStrategicProject={handleProposeStrategicProject}
+                onSubmitProjectForApproval={handleSubmitProjectForApproval}
+                onApproveStrategicProject={handleApproveStrategicProject}
+                onCancelStrategicProject={handleCancelStrategicProject}
+              />
+            )}
+
             {activeTab === 'finances' && (
               <FinancesView
                 state={gameState}
@@ -2167,13 +2190,7 @@ export default function App() {
                 negotiations={gameState.negotiations}
                 youthWeeklyCost={youthWeeklyCost}
                 onReallocateBudget={handleReallocateBudget}
-                onUpgradeFacility={handleUpgradeFacility}
                 onUpdateFinancialPolicy={handleUpdateFinancialPolicy}
-                onProposeStrategicProject={handleProposeStrategicProject}
-                onSubmitProjectForApproval={handleSubmitProjectForApproval}
-                onApproveStrategicProject={handleApproveStrategicProject}
-                onCancelStrategicProject={handleCancelStrategicProject}
-                onExecuteRoutineMaintenance={handleExecuteRoutineMaintenance}
                 onUpsertObjective={handleUpsertObjective}
                 onRemoveObjective={handleRemoveObjective}
               />

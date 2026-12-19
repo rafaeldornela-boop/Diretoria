@@ -79,6 +79,7 @@ const WORKSPACE_TAB_LABELS: Record<WorkspaceTab, string> = {
   scouting: 'Olheiros',
   finances: 'Finanças',
   hometown: 'Mesa do CEO',
+  infrastructure: 'Infraestrutura',
   conversations: 'Conversas',
   news: 'Imprensa',
   match_report: 'Relatório',

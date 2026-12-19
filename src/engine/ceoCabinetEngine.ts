@@ -383,8 +383,8 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
       supportsDirectResolve: isViable || proj.cfoViabilityStatus === 'atencao',
       supportsAdjustments: true,
       projectId: proj.id,
-      targetTab: 'finances',
-      actionLabel: 'Revisar em Finanças',
+      targetTab: 'infrastructure',
+      actionLabel: 'Revisar em Infraestrutura',
     });
   }
 
@@ -916,7 +916,7 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
         tag: `Conclusão S${proj.expectedCompletionRound}`,
         title: `Entrega próxima: ${proj.name}`,
         detail: proj.expectedBenefits,
-        targetTab: 'finances',
+        targetTab: 'infrastructure',
       });
     }
   }

@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Club,
-  ClubFacilities,
   FinancialPolicy,
   FinancialRecord,
   FootballEcosystemState,
@@ -11,22 +10,17 @@ import {
   NegotiationSystemState,
   Player,
   Scout,
-  StrategicProjectStatus,
 } from '../types/game';
 import {
   computeFinancialProjections,
   ensureFinancialGovernanceFields,
   getCFOMemberName,
-  getSuggestedStrategicProjects,
-  type proposeStrategicProject,
   type upsertInstitutionalObjective,
 } from '../engine/financialGovernanceEngine';
 import { computeClubEffectiveWeeklyWages } from '../engine/footballEcosystemEngine';
-import { getYouthFacilityUpgradeCost } from '../engine/youthAcademyEngine';
 import { formatMoney } from '../utils/format';
 import {
   AlertTriangle,
-  Building2,
   CheckCircle2,
   FileSignature,
   GraduationCap,
@@ -35,7 +29,6 @@ import {
   TrendingDown,
   TrendingUp,
   Wallet,
-  Wrench,
 } from 'lucide-react';
 
 interface FinancesViewProps {
@@ -54,31 +47,10 @@ interface FinancesViewProps {
     newWageBudget: number,
     ceoApproved?: boolean,
   ) => void;
-  onUpgradeFacility: (key: keyof ClubFacilities, cost: number, ceoApproved?: boolean) => void;
   onUpdateFinancialPolicy?: (policy: Partial<FinancialPolicy>) => void;
-  onProposeStrategicProject?: (input: Parameters<typeof proposeStrategicProject>[1]) => void;
-  onSubmitProjectForApproval?: (projectId: string) => void;
-  onApproveStrategicProject?: (projectId: string) => void;
-  onCancelStrategicProject?: (projectId: string) => void;
-  onExecuteRoutineMaintenance?: (facilityKey: keyof ClubFacilities) => void;
   onUpsertObjective?: (input: Parameters<typeof upsertInstitutionalObjective>[1]) => void;
   onRemoveObjective?: (objectiveId: string) => void;
 }
-
-const PROJECT_STATUS_META: Record<
-  StrategicProjectStatus,
-  { label: string; className: string }
-> = {
-  proposto: { label: 'Proposto', className: 'bg-slate-100 text-slate-700' },
-  aguardando_aprovacao: {
-    label: 'Aguardando Aprovação (CEO)',
-    className: 'bg-amber-100 text-amber-800',
-  },
-  aprovado: { label: 'Aprovado', className: 'bg-sky-100 text-sky-800' },
-  em_execucao: { label: 'Em Execução', className: 'bg-emerald-100 text-emerald-800' },
-  concluido: { label: 'Concluído', className: 'bg-emerald-700 text-white' },
-  cancelado: { label: 'Cancelado', className: 'bg-rose-100 text-rose-700' },
-};
 
 const OBJECTIVE_CATEGORY_LABELS: Record<InstitutionalObjectiveCategory, string> = {
   esportivo: 'Esportivo',
@@ -100,13 +72,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
   negotiations,
   youthWeeklyCost = 0,
   onReallocateBudget,
-  onUpgradeFacility,
   onUpdateFinancialPolicy,
-  onProposeStrategicProject,
-  onSubmitProjectForApproval,
-  onApproveStrategicProject,
-  onCancelStrategicProject,
-  onExecuteRoutineMaintenance,
   onUpsertObjective,
   onRemoveObjective,
 }) => {
@@ -116,10 +82,6 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
   );
   const projections = useMemo(
     () => (govState ? computeFinancialProjections(govState) : null),
-    [govState],
-  );
-  const suggestedProjects = useMemo(
-    () => (govState ? getSuggestedStrategicProjects(govState) : []),
     [govState],
   );
   const governance = govState?.governance;
@@ -185,7 +147,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
     }
   }, [financialPolicy]);
 
-  const [financeTab, setFinanceTab] = useState<'overview' | 'infra' | 'governance' | 'ledger'>(
+  const [financeTab, setFinanceTab] = useState<'overview' | 'governance' | 'ledger'>(
     'overview',
   );
 
@@ -195,28 +157,6 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
   const [objMetric, setObjMetric] = useState<InstitutionalObjectiveMetricKey>('league_position');
   const [objTarget, setObjTarget] = useState<number>(4);
 
-  const facilityMeta: Array<{
-    key: keyof ClubFacilities;
-    name: string;
-    effect: string;
-  }> = [
-    {
-      key: 'training',
-      name: 'Centro de Treinamento',
-      effect: 'Acelera a evolução técnica dos atletas ao fim da temporada.',
-    },
-    {
-      key: 'youth',
-      name: 'Academia de Base',
-      effect: 'Aumenta a qualidade dos jovens talentos gerados pelo clube.',
-    },
-    {
-      key: 'analytics',
-      name: 'Centro de Análise Tática',
-      effect: 'Melhora projeções de desempenho e precisão das contratações.',
-    },
-  ];
-
   const incomeTotal = records
     .filter((r) => r.amount > 0)
     .reduce((s, r) => s + r.amount, 0);
@@ -225,9 +165,6 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
   );
   const maxBar = Math.max(1, incomeTotal, expenseTotal);
 
-  const pendingProjectsCount = (governance?.projects || []).filter(
-    (p) => p.status === 'aguardando_aprovacao' || p.status === 'proposto',
-  ).length;
   const cfoAlertsCount = projections?.cfoAlerts.length ?? 0;
 
   const tabs = [
@@ -237,14 +174,6 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
       mobileLabel: 'Resumo',
       icon: Wallet,
       count: cfoAlertsCount > 0 ? cfoAlertsCount : undefined,
-      countTone: 'amber' as const,
-    },
-    {
-      id: 'infra' as const,
-      label: 'Infra & Projetos',
-      mobileLabel: 'Infraestrutura',
-      icon: Building2,
-      count: pendingProjectsCount > 0 ? pendingProjectsCount : undefined,
       countTone: 'amber' as const,
     },
     ...(governance
@@ -274,10 +203,10 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
       {/* Header */}
       <div className="min-w-0">
         <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 leading-tight text-balance">
-          Gestão Financeira & Infraestrutura
+          Gestão Financeira
         </h1>
         <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
-          Controle fluxo de caixa, orçamento, diretrizes do CEO e investimentos nas instalações do clube.
+          Controle fluxo de caixa, orçamento, diretrizes do CEO, extrato e compromissos contratuais.
         </p>
       </div>
 
@@ -349,7 +278,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
         role="tablist"
         aria-label="Seções de finanças"
         className={`bg-[#E9EFEA] border border-[#DCE5DF] rounded-xl p-1 grid ${
-          tabs.length === 4 ? 'grid-cols-2' : 'grid-cols-3'
+          tabs.length === 3 ? 'grid-cols-3' : 'grid-cols-2'
         } sm:inline-flex items-center gap-1 w-full sm:w-auto`}
       >
         {tabs.map((tab) => {
@@ -601,219 +530,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
       )}
 
       {/* ============================================================
-          TAB 2: INFRAESTRUTURA & PROJETOS ESTRATÉGICOS
-         ============================================================ */}
-      {financeTab === 'infra' && (
-        <div className="space-y-4 sm:space-y-6">
-          {/* Facilities Upgrades */}
-          <div className="bg-white border border-[#E2E8E5] rounded-xl p-4 sm:p-5 space-y-3">
-            <h2 className="font-display text-sm sm:text-base font-bold text-slate-900 flex items-center gap-2">
-              <Building2 className="w-4 h-4 text-emerald-700 shrink-0" />
-              Infraestrutura do Clube
-            </h2>
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
-              {facilityMeta.map((f) => {
-                const level = club.facilities[f.key];
-                const cost = f.key === 'youth' ? getYouthFacilityUpgradeCost(club) : level * 1_800_000;
-                const maxed = level >= 5;
-                return (
-                  <div
-                    key={f.key}
-                    className="flex flex-col justify-between gap-3 bg-[#F4F7F5] border border-[#E2E8E5] rounded-xl p-3.5"
-                  >
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold text-slate-900">{f.name}</span>
-                        <span className="font-mono text-xs font-bold text-emerald-700 tabular-nums shrink-0">
-                          Nv. {level}/5
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-1 pt-0.5">
-                        {[1, 2, 3, 4, 5].map((step) => (
-                          <span
-                            key={step}
-                            className={`h-1.5 flex-1 rounded-full ${
-                              step <= level ? 'bg-[#0F764A]' : 'bg-[#D6E0DA]'
-                            }`}
-                          />
-                        ))}
-                      </div>
-                      <p className="text-[11px] text-slate-600 leading-relaxed pt-1">{f.effect}</p>
-                    </div>
-
-                    <button
-                      type="button"
-                      disabled={maxed || club.balance < cost}
-                      onClick={() => onUpgradeFacility(f.key, cost)}
-                      className="w-full min-h-[42px] sm:min-h-[36px] px-3.5 py-2 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] disabled:bg-[#E2E8E5] disabled:text-slate-500 text-white text-xs font-semibold font-mono tabular-nums cursor-pointer whitespace-nowrap transition-colors"
-                    >
-                      {maxed ? 'Nível Máximo' : `Expandir (${formatMoney(cost)})`}
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Strategic Projects Lifecycle & Routine Maintenance */}
-          {governance && (
-            <div className="bg-white border border-[#E2E8E5] rounded-xl p-4 sm:p-5 space-y-4 sm:space-y-5">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <h2 className="font-display text-sm sm:text-base font-bold text-slate-900 flex items-center gap-2">
-                    <Building2 className="w-4 h-4 text-emerald-700 shrink-0" />
-                    Projetos Estratégicos & Manutenção
-                  </h2>
-                  <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
-                    Propostas passam pela análise do CFO e aprovação do CEO antes da execução.
-                  </p>
-                </div>
-                {onExecuteRoutineMaintenance && (
-                  <button
-                    type="button"
-                    onClick={() => onExecuteRoutineMaintenance('training')}
-                    className="w-full sm:w-auto min-h-[42px] sm:min-h-[36px] px-3.5 py-2 rounded-lg border border-[#CBD5D0] bg-[#F4F7F5] hover:bg-[#E2E8E5] text-slate-800 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-                  >
-                    <Wrench className="w-3.5 h-3.5 text-slate-600 shrink-0" />
-                    Manutenção Rotineira CT (CFO)
-                  </button>
-                )}
-              </div>
-
-              {onProposeStrategicProject && suggestedProjects.length > 0 && (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  {suggestedProjects.map((sp) => (
-                    <div
-                      key={sp.key}
-                      className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-xl p-3.5 flex flex-col justify-between gap-3"
-                    >
-                      <div className="space-y-1">
-                        <div className="flex items-start justify-between gap-2">
-                          <span className="text-xs font-bold text-slate-900 leading-snug">
-                            {sp.name}
-                          </span>
-                          <span className="text-[11px] font-mono font-bold text-emerald-700 tabular-nums shrink-0">
-                            {formatMoney(sp.estimatedCost)} · {sp.durationRounds}s
-                          </span>
-                        </div>
-                        <div className="text-[11px] text-slate-500">
-                          {sp.proposerName} ({sp.proposerRole})
-                        </div>
-                        <p className="text-[11px] text-slate-600 leading-relaxed">
-                          {sp.expectedBenefits}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        disabled={Boolean(sp.disabledReason)}
-                        onClick={() =>
-                          onProposeStrategicProject({
-                            name: sp.name,
-                            description: sp.description,
-                            proposerName: sp.proposerName,
-                            proposerRole: sp.proposerRole,
-                            area: sp.area,
-                            estimatedCost: sp.estimatedCost,
-                            durationRounds: sp.durationRounds,
-                            expectedBenefits: sp.expectedBenefits,
-                            targetEffect: sp.targetEffect,
-                            submitImmediately: false,
-                          })
-                        }
-                        className="w-full sm:w-auto sm:self-end min-h-[42px] sm:min-h-[34px] px-3.5 py-2 sm:py-1.5 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] disabled:bg-[#E2E8E5] disabled:text-slate-500 text-white text-xs font-semibold cursor-pointer"
-                      >
-                        {sp.disabledReason || 'Propor Projeto'}
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {(governance.projects || []).length > 0 ? (
-                <div className="space-y-2.5">
-                  {(governance.projects || []).map((proj) => {
-                    const statusMeta = PROJECT_STATUS_META[proj.status];
-                    return (
-                      <div
-                        key={proj.id}
-                        className="border border-[#E2E8E5] rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                      >
-                        <div className="space-y-1 min-w-0">
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
-                            <span className="font-semibold text-slate-700">{statusMeta.label}</span>
-                            <span className="text-slate-400" aria-hidden="true">·</span>
-                            <span className="font-mono tabular-nums text-emerald-700 font-semibold">
-                              {formatMoney(proj.estimatedCost)} · {proj.durationRounds} sem.
-                            </span>
-                          </div>
-                          <div className="text-xs font-bold text-slate-900">{proj.name}</div>
-                          <div className="text-[11px] text-slate-500 leading-relaxed">
-                            {proj.proposerName} ({proj.proposerRole}) · {proj.expectedBenefits}
-                          </div>
-                          <div className="text-[11px] text-slate-700 leading-relaxed">
-                            CFO ({proj.cfoViabilityStatus}): {proj.cfoViabilityNote}
-                          </div>
-                          {proj.status === 'em_execucao' && (
-                            <div className="text-[11px] font-mono tabular-nums text-emerald-700">
-                              T{proj.startSeason}·S{proj.startRound} → Prev. T
-                              {proj.expectedCompletionSeason}·S{proj.expectedCompletionRound} (Deb.:{' '}
-                              {formatMoney(proj.chargedCost)})
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
-                          {proj.status === 'proposto' && onSubmitProjectForApproval && (
-                            <button
-                              type="button"
-                              onClick={() => onSubmitProjectForApproval(proj.id)}
-                              className="min-h-[42px] sm:min-h-[34px] px-3 py-2 sm:py-1.5 rounded-lg bg-sky-700 hover:bg-sky-800 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
-                            >
-                              Enviar ao CEO
-                            </button>
-                          )}
-                          {(proj.status === 'proposto' ||
-                            proj.status === 'aguardando_aprovacao' ||
-                            proj.status === 'aprovado') &&
-                            onApproveStrategicProject && (
-                              <button
-                                type="button"
-                                disabled={club.balance < proj.estimatedCost}
-                                onClick={() => onApproveStrategicProject(proj.id)}
-                                className="min-h-[42px] sm:min-h-[34px] px-3 py-2 sm:py-1.5 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] disabled:bg-[#E2E8E5] disabled:text-slate-500 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
-                              >
-                                Aprovar & Executar
-                              </button>
-                            )}
-                          {(proj.status === 'proposto' ||
-                            proj.status === 'aguardando_aprovacao' ||
-                            proj.status === 'aprovado') &&
-                            onCancelStrategicProject && (
-                              <button
-                                type="button"
-                                onClick={() => onCancelStrategicProject(proj.id)}
-                                className="min-h-[42px] sm:min-h-[34px] px-3 py-2 sm:py-1.5 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 text-xs font-semibold cursor-pointer whitespace-nowrap"
-                              >
-                                Cancelar
-                              </button>
-                            )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : (
-                <p className="text-xs text-slate-500">
-                  Nenhum projeto estratégico em carteira nesta temporada. Proponha um projeto acima para análise do CFO.
-                </p>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* ============================================================
-          TAB 3: DIRETRIZES DO CEO & OBJETIVOS INSTITUCIONAIS
+          TAB 2: DIRETRIZES DO CEO & OBJETIVOS INSTITUCIONAIS
          ============================================================ */}
       {financeTab === 'governance' && governance && (
         <div className="space-y-4 sm:space-y-6">
