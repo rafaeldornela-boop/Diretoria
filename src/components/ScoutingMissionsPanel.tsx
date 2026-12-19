@@ -691,25 +691,38 @@ export const ScoutingMissionsPanel: React.FC<ScoutingMissionsPanelProps> = ({
       )}
 
       {/* Status Filter Tabs */}
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="grid grid-cols-3 sm:inline-flex items-center gap-1 p-1 bg-[#E9EFEA] border border-[#DCE5DF] rounded-xl w-full sm:w-auto">
         {(
           [
-            { id: 'ativas', label: `Missões Ativas (${activeMissions.length})` },
-            { id: 'concluidas', label: `Concluídas (${completedMissions.length})` },
-            { id: 'canceladas', label: `Canceladas (${canceledMissions.length})` },
+            {
+              id: 'ativas',
+              label: `Missões Ativas (${activeMissions.length})`,
+              mobileLabel: `Ativas (${activeMissions.length})`,
+            },
+            {
+              id: 'concluidas',
+              label: `Concluídas (${completedMissions.length})`,
+              mobileLabel: `Concluídas (${completedMissions.length})`,
+            },
+            {
+              id: 'canceladas',
+              label: `Canceladas (${canceledMissions.length})`,
+              mobileLabel: `Canceladas (${canceledMissions.length})`,
+            },
           ] as const
         ).map((tab) => (
           <button
             key={tab.id}
             type="button"
             onClick={() => setStatusFilter(tab.id)}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer transition-colors ${
+            className={`min-h-[42px] sm:min-h-[34px] px-2 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors inline-flex items-center justify-center whitespace-nowrap truncate ${
               statusFilter === tab.id
-                ? 'bg-[#EDF2EF] border-emerald-500/60 text-slate-900'
-                : 'bg-white border-[#E2E8E5] text-slate-500 hover:text-slate-900'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
             }`}
           >
-            {tab.label}
+            <span className="sm:hidden truncate">{tab.mobileLabel}</span>
+            <span className="hidden sm:inline">{tab.label}</span>
           </button>
         ))}
       </div>

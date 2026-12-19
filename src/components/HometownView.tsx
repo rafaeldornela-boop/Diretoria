@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Binoculars,
   Building2,
   Check,
   Crown,
@@ -58,6 +59,8 @@ interface Props {
   onDismissCoach: () => void;
   onDismissStaffMember: (staffId: string) => void;
   onHireStaffMember: (candidate: StaffCandidate) => void;
+  onHireScout: (scoutId: string) => void;
+  onDismissScout: (scoutId: string) => void;
   onRefreshStaffMarket: () => void;
   onToggleDelegateCoach: () => void;
   onPromoteHeir: (heirId: string) => void;
@@ -77,6 +80,8 @@ export const HometownView: React.FC<Props> = ({
   onDismissCoach,
   onDismissStaffMember,
   onHireStaffMember,
+  onHireScout,
+  onDismissScout,
   onRefreshStaffMarket,
   onToggleDelegateCoach,
   onPromoteHeir,
@@ -86,7 +91,7 @@ export const HometownView: React.FC<Props> = ({
 }) => {
   const [subTab, setSubTab] = useState<HometownSubTab>(initialSubTab || 'town');
   const [feedback, setFeedback] = useState<string | null>(null);
-  const [marketTab, setMarketTab] = useState<'staff' | 'coaches'>('staff');
+  const [marketTab, setMarketTab] = useState<'staff' | 'coaches' | 'scouts'>('staff');
   const [selectedRoleFilter, setSelectedRoleFilter] = useState<'ALL' | ClubEmployeeRole>('ALL');
   const [confirmDismissId, setConfirmDismissId] = useState<string | null>(null);
   const marketSectionRef = useRef<HTMLDivElement | null>(null);
@@ -112,6 +117,8 @@ export const HometownView: React.FC<Props> = ({
           experienceLabel: 'Mercado Nacional',
         }));
   const staffCandidates: StaffCandidate[] = staffMarket?.employees || [];
+  const hiredScouts = state.scouts.filter((s) => s.hired);
+  const availableScouts = state.scouts.filter((s) => !s.hired);
   const vacantRoleCount = ALL_STAFF_ROLES.filter(
     (role) => !owner.staff.some((e) => e.role === role),
   ).length;
@@ -885,35 +892,97 @@ export const HometownView: React.FC<Props> = ({
             </div>
           </div>
 
-          {/* Dynamic Market Section: Staff + Coaches */}
+          {/* Current Scouts Roster + Direct Jump to Hire Scouts */}
+          <div className="bg-[#F8FAF9] border border-[#E2E8E5] rounded-xl p-4 sm:p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-bold uppercase tracking-wider text-emerald-700 flex items-center gap-1.5">
+                  <Binoculars className="w-3.5 h-3.5" />
+                  Equipe de Olheiros ({hiredScouts.length}/{state.scouts.length})
+                </div>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Contrate novos olheiros ou dispense profissionais da rede de observação.
+                </p>
+              </div>
+              {availableScouts.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMarketTab('scouts');
+                    marketSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }}
+                  className="min-h-[38px] px-3 py-1.5 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  Contratar Olheiros ({availableScouts.length})
+                </button>
+              )}
+            </div>
+
+            {hiredScouts.length === 0 ? (
+              <div className="text-xs text-slate-500 bg-white border border-[#E2E8E5] rounded-lg p-3">
+                Nenhum olheiro contratado no momento.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+                {hiredScouts.map((s) => (
+                  <div
+                    key={s.id}
+                    className="bg-white border border-[#E2E8E5] rounded-lg p-3 flex items-center justify-between gap-2.5 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-900 truncate">{s.name}</div>
+                      <div className="text-[11px] text-slate-500 truncate">
+                        {s.specialtyRegion} · Téc {s.judgingAbility}/20 · Teto {s.judgingPotential}/20
+                      </div>
+                      <div className="text-[11px] font-mono tabular-nums text-slate-600 mt-0.5">
+                        {formatMoney(s.weeklyWage, false)}/sem
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onDismissScout(s.id)}
+                      className="min-h-[36px] px-2.5 py-1.5 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                    >
+                      <UserMinus className="w-3 h-3" />
+                      Dispensar
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Dynamic Market Section: Staff + Coaches + Scouts */}
           <div ref={marketSectionRef} className="space-y-4 pt-2 border-t border-[#E2E8E5]">
-            <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h3 className="text-base font-bold text-slate-900">
                   Mercado de Profissionais Disponíveis
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Profissionais livres gerados para esta carreira. Contrate para preencher vagas ou substituir membros atuais.
+                  Profissionais livres gerados para esta carreira. Contrate para preencher vagas, reforçar os olheiros ou substituir membros atuais.
                 </p>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="inline-flex rounded-lg border border-[#E2E8E5] bg-[#F4F7F5] p-0.5">
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full sm:w-auto">
+                <div className="grid grid-cols-3 sm:inline-flex rounded-lg border border-[#E2E8E5] bg-[#F4F7F5] p-0.5 gap-0.5">
                   <button
                     type="button"
                     onClick={() => setMarketTab('staff')}
-                    className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                    className={`min-h-[40px] sm:min-h-0 px-2.5 sm:px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap truncate ${
                       marketTab === 'staff'
                         ? 'bg-white text-emerald-700 shadow-xs'
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
-                    Diretoria & Staff ({staffCandidates.length})
+                    <span className="sm:hidden">Staff ({staffCandidates.length})</span>
+                    <span className="hidden sm:inline">Diretoria & Staff ({staffCandidates.length})</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setMarketTab('coaches')}
-                    className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                    className={`min-h-[40px] sm:min-h-0 px-2.5 sm:px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap truncate ${
                       marketTab === 'coaches'
                         ? 'bg-white text-emerald-700 shadow-xs'
                         : 'text-slate-600 hover:text-slate-900'
@@ -921,19 +990,32 @@ export const HometownView: React.FC<Props> = ({
                   >
                     Técnicos ({coachCandidates.length})
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setMarketTab('scouts')}
+                    className={`min-h-[40px] sm:min-h-0 px-2.5 sm:px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap truncate ${
+                      marketTab === 'scouts'
+                        ? 'bg-white text-emerald-700 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Olheiros ({availableScouts.length})
+                  </button>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    onRefreshStaffMarket();
-                    flash('Nova lista de profissionais livres mapeada no mercado!');
-                  }}
-                  className="px-3 py-1.5 rounded-lg border border-[#CBD5D0] bg-white hover:bg-[#EDF2EF] text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <RefreshCw className="w-3.5 h-3.5 text-emerald-700" />
-                  Buscar Novos Candidatos
-                </button>
+                {marketTab !== 'scouts' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onRefreshStaffMarket();
+                      flash('Nova lista de profissionais livres mapeada no mercado!');
+                    }}
+                    className="min-h-[40px] sm:min-h-0 px-3 py-1.5 rounded-lg border border-[#CBD5D0] bg-white hover:bg-[#EDF2EF] text-slate-700 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5 text-emerald-700" />
+                    Buscar Novos Candidatos
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1179,6 +1261,71 @@ export const HometownView: React.FC<Props> = ({
                     </div>
                   );
                 })}
+              </div>
+            )}
+
+            {marketTab === 'scouts' && (
+              <div className="space-y-3">
+                {availableScouts.length === 0 ? (
+                  <div className="bg-[#F8FAF9] border border-[#E2E8E5] rounded-xl p-6 text-center text-sm text-slate-600">
+                    Todos os olheiros disponíveis já fazem parte da equipe do clube.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                    {availableScouts.map((s) => (
+                      <div
+                        key={s.id}
+                        className="bg-[#F8FAF9] border border-[#E2E8E5] rounded-xl p-4 flex flex-col justify-between gap-3.5"
+                      >
+                        <div className="space-y-2">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">
+                                Olheiro · {s.specialtyRegion}
+                              </div>
+                              <h4 className="text-sm font-bold text-slate-900 truncate mt-0.5">
+                                {s.name}
+                              </h4>
+                              <div className="text-[11px] text-slate-500">
+                                {s.nationality}
+                              </div>
+                            </div>
+                            <span className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-xs font-mono font-bold text-emerald-700 tabular-nums shrink-0">
+                              {s.judgingAbility}/{s.judgingPotential}
+                            </span>
+                          </div>
+
+                          <div className="text-[11px] text-slate-600 bg-white border border-[#EDF2EF] rounded-lg p-2.5 space-y-1 font-mono tabular-nums">
+                            <div className="flex justify-between">
+                              <span className="font-sans text-slate-500">Avaliação Téc / Teto</span>
+                              <span className="font-semibold text-slate-900">
+                                {s.judgingAbility}/20 · {s.judgingPotential}/20
+                              </span>
+                            </div>
+                            <div className="flex justify-between">
+                              <span className="font-sans text-slate-500">Salário</span>
+                              <span className="font-semibold text-slate-900">
+                                {formatMoney(s.weeklyWage, false)}/sem
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onHireScout(s.id);
+                            flash(`${s.name} contratado para a equipe de olheiros!`);
+                          }}
+                          className="w-full min-h-[42px] sm:min-h-[36px] py-2 px-3 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] text-white text-xs font-bold transition-colors cursor-pointer flex items-center justify-center gap-1.5"
+                        >
+                          <UserPlus className="w-3.5 h-3.5" />
+                          Contratar Olheiro
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>

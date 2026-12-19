@@ -303,12 +303,44 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
     setCounterSellOn(Math.min(20, Math.max(offer.sellOnPct, 10)));
   };
 
+  const windowProgress = useMemo(() => {
+    const safeRound = Math.max(1, Math.min(state.totalRounds || 32, state.currentRound));
+    if (windowStatus.isOpen && windowStatus.activeWindow) {
+      const totalWeeks = Math.max(
+        1,
+        windowStatus.activeWindow.endRound - windowStatus.activeWindow.startRound + 1,
+      );
+      const remainingWeeks = windowStatus.roundsRemaining + 1;
+      const pct = Math.max(10, Math.min(100, Math.round((remainingWeeks / totalWeeks) * 100)));
+      const label =
+        windowStatus.roundsRemaining === 0
+          ? 'Última semana'
+          : `Faltam ${windowStatus.roundsRemaining} ${
+              windowStatus.roundsRemaining === 1 ? 'semana' : 'semanas'
+            }`;
+      return {
+        pct,
+        label,
+        isLastWeek: windowStatus.roundsRemaining === 0,
+      };
+    }
+
+    const wait = Math.max(1, windowStatus.roundsUntilNext);
+    const closedSpan = safeRound < 16 ? 9 : 11;
+    const pct = Math.max(10, Math.min(100, Math.round((wait / closedSpan) * 100)));
+    return {
+      pct,
+      label: `Abre em ${wait} ${wait === 1 ? 'semana' : 'semanas'}`,
+      isLastWeek: false,
+    };
+  }, [state.currentRound, state.totalRounds, windowStatus]);
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-4 sm:space-y-5">
       {/* Header & Budget Summary */}
-      <div className="flex flex-wrap items-start justify-between gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-3 sm:gap-4">
         <div>
-          <h1 className="font-display text-2xl font-bold text-slate-900">
+          <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900">
             Central do Mercado
           </h1>
           <p className="text-xs text-slate-600 mt-0.5">
@@ -332,77 +364,101 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
 
       {/* Transfer Window Status Banner */}
       <div
-        className={`rounded-xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 ${
+        className={`rounded-xl border px-3.5 sm:px-4 py-3 space-y-2.5 ${
           windowStatus.isOpen
             ? 'bg-[#E9F7F0] border-[#B8E6CF] text-slate-900'
             : 'bg-white border-[#E2E8E5] text-slate-800'
         }`}
       >
-        <div className="flex items-start sm:items-center gap-2.5 min-w-0">
-          <CalendarClock
-            className={`w-4 h-4 shrink-0 mt-0.5 sm:mt-0 ${
-              windowStatus.isOpen ? 'text-[#0F764A]' : 'text-slate-500'
-            }`}
-          />
-          <div className="min-w-0">
-            <div className="text-xs font-bold flex flex-wrap items-center gap-2">
-              <span
-                className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wide ${
-                  windowStatus.isOpen
-                    ? 'bg-[#0F764A] text-white'
-                    : 'bg-slate-200 text-slate-700'
-                }`}
+        <div className="flex items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2 min-w-0">
+            <CalendarClock
+              className={`w-4 h-4 shrink-0 ${
+                windowStatus.isOpen ? 'text-[#0F764A]' : 'text-slate-500'
+              }`}
+            />
+            <span className="text-xs sm:text-sm font-bold text-slate-900 truncate">
+              {windowStatus.isOpen ? 'Janela Aberta' : 'Janela Fechada'}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            <span
+              className={`text-[11px] font-mono font-semibold tabular-nums ${
+                windowProgress.isLastWeek
+                  ? 'text-amber-700'
+                  : windowStatus.isOpen
+                    ? 'text-[#0F764A]'
+                    : 'text-slate-600'
+              }`}
+            >
+              {windowProgress.label}
+            </span>
+            {!windowStatus.isOpen && (
+              <button
+                type="button"
+                onClick={() => {
+                  setLeagueFilter('FREE');
+                  setSubTab('explore');
+                }}
+                className="px-2.5 py-1 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap"
               >
-                {windowStatus.isOpen ? 'Janela Aberta' : 'Janela Fechada'}
-              </span>
-              <span className="truncate">{windowStatus.summaryLabel}</span>
-            </div>
-            <div className="text-[11px] text-slate-600 mt-0.5">
-              Janelas da Temporada {state.season}: <strong>Janela 1 (S1–S6)</strong> e{' '}
-              <strong>Janela 2 (S16–S21)</strong> · Semana atual: S{state.currentRound}/{state.totalRounds}
-            </div>
+                Ver Livres
+              </button>
+            )}
           </div>
         </div>
-        {!windowStatus.isOpen && (
-          <button
-            type="button"
-            onClick={() => {
-              setLeagueFilter('FREE');
-              setSubTab('explore');
-            }}
-            className="px-3 py-1.5 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
-          >
-            Ver Jogadores Livres
-          </button>
-        )}
+
+        <div
+          className={`h-2 w-full rounded-full overflow-hidden ${
+            windowStatus.isOpen ? 'bg-[#0F764A]/15' : 'bg-slate-200'
+          }`}
+          role="progressbar"
+          aria-valuenow={windowProgress.pct}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-label={windowProgress.label}
+        >
+          <div
+            className={`h-full rounded-full transition-all duration-300 ${
+              windowStatus.isOpen
+                ? windowProgress.isLastWeek
+                  ? 'bg-amber-500'
+                  : 'bg-[#0F764A]'
+                : 'bg-slate-400'
+            }`}
+            style={{ width: `${windowProgress.pct}%` }}
+          />
+        </div>
       </div>
 
       {/* Clean Market Sub-Navigation */}
       <div
         role="tablist"
         aria-label="Seções do mercado"
-        className="bg-white border border-[#E2E8E5] rounded-xl p-1.5 inline-flex flex-wrap items-center gap-1"
+        className="bg-[#E9EFEA] border border-[#DCE5DF] rounded-xl p-1 grid grid-cols-3 sm:inline-flex items-center gap-1 w-full sm:w-auto"
       >
         <button
           type="button"
           role="tab"
           aria-selected={subTab === 'hub'}
           onClick={() => setSubTab('hub')}
-          className={`px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+          className={`min-h-[44px] sm:min-h-[38px] px-2 sm:px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
             subTab === 'hub'
-              ? 'bg-[#0F764A] text-white'
-              : 'text-slate-700 hover:bg-[#F4F7F5]'
+              ? 'bg-[#0F764A] text-white shadow-xs'
+              : 'text-slate-700 hover:bg-white/70'
           }`}
         >
-          <Inbox className="w-3.5 h-3.5" />
-          <span>Painel & Decisões</span>
+          <Inbox className="w-3.5 h-3.5 shrink-0" />
+          <span className="sm:hidden">Decisões</span>
+          <span className="hidden sm:inline">Painel & Decisões</span>
           {urgentDecisionsCount > 0 && (
             <span
-              className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold ${
-                subTab === 'hub' ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-800'
+              className={`font-mono tabular-nums text-[11px] font-bold ${
+                subTab === 'hub' ? 'text-amber-200' : 'text-amber-700'
               }`}
             >
-              {urgentDecisionsCount}
+              ({urgentDecisionsCount})
             </span>
           )}
         </button>
@@ -412,14 +468,15 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
           role="tab"
           aria-selected={subTab === 'explore'}
           onClick={() => setSubTab('explore')}
-          className={`px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+          className={`min-h-[44px] sm:min-h-[38px] px-2 sm:px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
             subTab === 'explore'
-              ? 'bg-[#0F764A] text-white'
-              : 'text-slate-700 hover:bg-[#F4F7F5]'
+              ? 'bg-[#0F764A] text-white shadow-xs'
+              : 'text-slate-700 hover:bg-white/70'
           }`}
         >
-          <Search className="w-3.5 h-3.5" />
-          <span>Explorar & Livres</span>
+          <Search className="w-3.5 h-3.5 shrink-0" />
+          <span className="sm:hidden">Explorar</span>
+          <span className="hidden sm:inline">Explorar & Livres</span>
         </button>
 
         <button
@@ -427,21 +484,22 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
           role="tab"
           aria-selected={subTab === 'world'}
           onClick={() => setSubTab('world')}
-          className={`px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+          className={`min-h-[44px] sm:min-h-[38px] px-2 sm:px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
             subTab === 'world'
-              ? 'bg-[#0F764A] text-white'
-              : 'text-slate-700 hover:bg-[#F4F7F5]'
+              ? 'bg-[#0F764A] text-white shadow-xs'
+              : 'text-slate-700 hover:bg-white/70'
           }`}
         >
-          <Globe className="w-3.5 h-3.5" />
-          <span>Movimentações do Mundo</span>
+          <Globe className="w-3.5 h-3.5 shrink-0" />
+          <span className="sm:hidden">Mundo</span>
+          <span className="hidden sm:inline">Movimentações do Mundo</span>
           {(market?.moves.length || 0) > 0 && (
             <span
-              className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold ${
-                subTab === 'world' ? 'bg-white/20 text-white' : 'bg-[#EDF2EF] text-slate-700'
+              className={`font-mono tabular-nums text-[11px] font-bold ${
+                subTab === 'world' ? 'text-emerald-100' : 'text-slate-500'
               }`}
             >
-              {market?.moves.length}
+              ({market?.moves.length})
             </span>
           )}
         </button>
@@ -451,17 +509,14 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
           TAB 1: PAINEL & DECISÕES (Incoming offers, agent pitches, active negotiations & loans)
          ============================================================ */}
       {subTab === 'hub' && (
-        <div className="space-y-5">
+        <div className="space-y-4 sm:space-y-5">
           {/* Incoming Offers from AI Clubs */}
-          <section className="bg-white border border-[#E2E8E5] rounded-xl p-4 sm:p-5 space-y-3 shadow-[var(--shadow-card)]">
+          <section className="bg-white border border-[#E2E8E5] rounded-xl p-3.5 sm:p-5 space-y-3 shadow-[var(--shadow-card)]">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-display font-bold text-slate-900 flex items-center gap-2">
-                <Inbox className="w-4 h-4 text-[#0F764A]" />
+                <Inbox className="w-4 h-4 text-[#0F764A] shrink-0" />
                 Propostas Recebidas ({activeIncomingOffers.length})
               </h2>
-              <span className="text-[11px] text-slate-500">
-                Clubes interessados nos seus atletas — mesmo se você aceitar, o jogador decide
-              </span>
             </div>
 
             {activeIncomingOffers.length === 0 ? (
@@ -479,34 +534,55 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                   return (
                     <div
                       key={offer.id}
-                      className="bg-[#F8FAF9] border border-[#CBD5D0] rounded-xl p-4 space-y-3"
+                      className="bg-[#F8FAF9] border border-[#D4DDD8] rounded-xl p-3.5 sm:p-4 space-y-3"
                     >
-                      <div className="flex flex-wrap items-start justify-between gap-3">
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span
-                              className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                                offer.kind === 'emprestimo'
-                                  ? 'bg-amber-100 text-amber-800'
-                                  : 'bg-emerald-100 text-emerald-800'
-                              }`}
-                            >
-                              {offer.kind === 'emprestimo' ? 'Empréstimo' : 'Compra Definitiva'}
-                            </span>
-                            <span className="text-sm font-display font-bold text-slate-900">
-                              {offer.buyingClubName} quer {offer.playerName} ({offer.playerPosition})
+                      {/* Card Header: Type, Expiry & Inspect link */}
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            className={`font-bold ${
+                              offer.kind === 'emprestimo' ? 'text-amber-700' : 'text-[#0F764A]'
+                            }`}
+                          >
+                            {offer.kind === 'emprestimo' ? 'Empréstimo' : 'Compra Definitiva'}
+                          </span>
+                          <span className="text-slate-400" aria-hidden="true">·</span>
+                          <span className="font-mono tabular-nums text-slate-500">
+                            Expira S{offer.expiresRound}
+                          </span>
+                        </div>
+                        {targetPlayer && (
+                          <button
+                            type="button"
+                            onClick={() => onInspectPlayer(targetPlayer)}
+                            className="text-[#0F764A] hover:underline font-semibold cursor-pointer shrink-0 py-1 px-1.5 -my-1 -mr-1.5"
+                          >
+                            Ver ficha
+                          </button>
+                        )}
+                      </div>
+
+                      {/* Main Title & Offer Value */}
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                        <div className="min-w-0 space-y-1">
+                          <div className="text-sm sm:text-[15px] font-display font-bold text-slate-900 leading-snug">
+                            {offer.buyingClubName}{' '}
+                            <span className="font-normal text-slate-500">por</span>{' '}
+                            {offer.playerName}{' '}
+                            <span className="font-mono text-xs font-semibold text-slate-500">
+                              ({offer.playerPosition})
                             </span>
                           </div>
-                          <p className="text-xs text-slate-600 mt-1">{offer.rationale}</p>
+                          <p className="text-xs text-slate-600 leading-relaxed">{offer.rationale}</p>
                         </div>
 
-                        <div className="text-left sm:text-right font-mono tabular-nums shrink-0">
+                        <div className="bg-white border border-[#E2E8E5] rounded-lg px-3 py-2.5 sm:text-right font-mono tabular-nums shrink-0 flex sm:flex-col items-baseline sm:items-end justify-between gap-2 sm:gap-0.5">
                           {offer.kind === 'emprestimo' && offer.loanTerms ? (
                             <>
-                              <div className="text-sm font-bold text-amber-700">
+                              <div className="text-sm sm:text-base font-bold text-amber-700">
                                 {Math.round(offer.loanTerms.wageSharePct * 100)}% salários
                               </div>
-                              <div className="text-[11px] text-slate-500">
+                              <div className="text-[11px] text-slate-500 text-right">
                                 {offer.loanTerms.loanFee > 0
                                   ? `Taxa ${formatMoney(offer.loanTerms.loanFee)}`
                                   : 'Sem taxa'}
@@ -520,12 +596,15 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                               <div className="text-base font-bold text-[#0F764A]">
                                 {formatMoney(totalOffer)}
                               </div>
-                              <div className="text-[11px] text-slate-500">
+                              <div className="text-[11px] text-slate-500 text-right leading-snug">
                                 {formatMoney(offer.upfrontFee)} à vista
                                 {offer.installmentsTotal > 0
                                   ? ` + ${formatMoney(offer.installmentsTotal)} (${offer.installmentSeasons}x)`
                                   : ''}
-                                {offer.sellOnPct > 0 ? ` · ${offer.sellOnPct}% revenda` : ''}
+                                {offer.sellOnPct > 0 ? ` · ${offer.sellOnPct}% rev.` : ''}
+                                {offer.performanceAddOns > 0
+                                  ? ` · +${formatMoney(offer.performanceAddOns)} metas`
+                                  : ''}
                               </div>
                             </>
                           )}
@@ -533,15 +612,15 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                       </div>
 
                       {offer.lastCounterNote && (
-                        <div className="text-xs text-sky-800 bg-sky-50 border border-sky-200 rounded-lg px-3 py-2">
+                        <div className="text-xs text-sky-800 bg-sky-50 border border-sky-200 rounded-lg px-3 py-2 leading-relaxed">
                           {offer.lastCounterNote}
                         </div>
                       )}
 
                       {isEditingCounter && offer.kind === 'transferencia' && (
-                        <div className="bg-white border border-[#E2E8E5] rounded-lg p-3 space-y-2.5">
+                        <div className="bg-white border border-[#E2E8E5] rounded-lg p-3 space-y-3">
                           <div className="text-xs font-semibold text-slate-800">
-                            Montar Contraproposta ao {offer.buyingClubShortName}
+                            Contraproposta ao {offer.buyingClubShortName}
                           </div>
                           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
                             <label className="space-y-1">
@@ -552,7 +631,7 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                                 min={0}
                                 value={counterUpfront}
                                 onChange={(e) => setCounterUpfront(Math.max(0, Number(e.target.value)))}
-                                className="w-full bg-[#F4F7F5] border border-[#CBD5D0] rounded-lg px-2.5 py-1.5 font-mono text-slate-900"
+                                className="w-full min-h-[42px] sm:min-h-0 bg-[#F4F7F5] border border-[#CBD5D0] rounded-lg px-2.5 py-2 font-mono text-slate-900"
                               />
                             </label>
                             <label className="space-y-1">
@@ -565,7 +644,7 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                                 onChange={(e) =>
                                   setCounterInstallments(Math.max(0, Number(e.target.value)))
                                 }
-                                className="w-full bg-[#F4F7F5] border border-[#CBD5D0] rounded-lg px-2.5 py-1.5 font-mono text-slate-900"
+                                className="w-full min-h-[42px] sm:min-h-0 bg-[#F4F7F5] border border-[#CBD5D0] rounded-lg px-2.5 py-2 font-mono text-slate-900"
                               />
                             </label>
                             <label className="space-y-1">
@@ -578,15 +657,15 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                                 onChange={(e) =>
                                   setCounterSellOn(Math.min(25, Math.max(0, Number(e.target.value))))
                                 }
-                                className="w-full bg-[#F4F7F5] border border-[#CBD5D0] rounded-lg px-2.5 py-1.5 font-mono text-slate-900"
+                                className="w-full min-h-[42px] sm:min-h-0 bg-[#F4F7F5] border border-[#CBD5D0] rounded-lg px-2.5 py-2 font-mono text-slate-900"
                               />
                             </label>
                           </div>
-                          <div className="flex items-center justify-end gap-2">
+                          <div className="grid grid-cols-2 sm:flex sm:items-center sm:justify-end gap-2">
                             <button
                               type="button"
                               onClick={() => setCounterOfferId(null)}
-                              className="px-3 py-1.5 rounded-lg bg-[#EDF2EF] text-slate-700 text-xs font-semibold cursor-pointer"
+                              className="min-h-[42px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-lg bg-[#EDF2EF] text-slate-700 text-xs font-semibold cursor-pointer"
                             >
                               Cancelar
                             </button>
@@ -600,7 +679,7 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                                 });
                                 setCounterOfferId(null);
                               }}
-                              className="px-3 py-1.5 rounded-lg bg-sky-700 hover:bg-sky-800 text-white text-xs font-semibold cursor-pointer"
+                              className="min-h-[42px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-lg bg-sky-700 hover:bg-sky-800 text-white text-xs font-semibold cursor-pointer"
                             >
                               Enviar Contraproposta
                             </button>
@@ -608,49 +687,41 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                         </div>
                       )}
 
-                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                        <div className="text-[11px] text-slate-500">
-                          Expira na S{offer.expiresRound}
-                          {offer.performanceAddOns > 0
-                            ? ` · +${formatMoney(offer.performanceAddOns)} em metas`
-                            : ''}
-                          {targetPlayer ? (
-                            <button
-                              type="button"
-                              onClick={() => onInspectPlayer(targetPlayer)}
-                              className="ml-2 text-[#0F764A] hover:underline font-semibold cursor-pointer"
-                            >
-                              Ver ficha
-                            </button>
-                          ) : null}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2">
+                      {/* Responsive Action Buttons: Full-width primary CTA on mobile */}
+                      <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 pt-0.5">
+                        <div
+                          className={`grid gap-2 sm:flex sm:items-center ${
+                            offer.kind === 'transferencia' && !isEditingCounter
+                              ? 'grid-cols-2'
+                              : 'grid-cols-1'
+                          }`}
+                        >
                           <button
                             type="button"
                             onClick={() => onRespondIncomingOffer?.(offer.id, 'reject')}
-                            className="px-3 py-1.5 rounded-lg bg-white hover:bg-rose-50 border border-[#CBD5D0] text-slate-700 hover:text-rose-700 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            className="min-h-[42px] sm:min-h-[34px] px-3 py-2 sm:py-1.5 rounded-lg bg-white hover:bg-rose-50 border border-[#CBD5D0] text-slate-700 hover:text-rose-700 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
                           >
-                            <X className="w-3.5 h-3.5" />
+                            <X className="w-3.5 h-3.5 shrink-0" />
                             Recusar
                           </button>
                           {offer.kind === 'transferencia' && !isEditingCounter && (
                             <button
                               type="button"
                               onClick={() => openCounterEditor(offer)}
-                              className="px-3 py-1.5 rounded-lg bg-[#EDF2EF] hover:bg-[#E2E8E5] border border-[#CBD5D0] text-slate-800 text-xs font-semibold cursor-pointer"
+                              className="min-h-[42px] sm:min-h-[34px] px-3 py-2 sm:py-1.5 rounded-lg bg-[#EDF2EF] hover:bg-[#E2E8E5] border border-[#CBD5D0] text-slate-800 text-xs font-semibold inline-flex items-center justify-center cursor-pointer whitespace-nowrap"
                             >
                               Contrapropor
                             </button>
                           )}
-                          <button
-                            type="button"
-                            onClick={() => onRespondIncomingOffer?.(offer.id, 'accept')}
-                            className="px-3.5 py-1.5 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <Check className="w-3.5 h-3.5" />
-                            Aceitar Proposta
-                          </button>
                         </div>
+                        <button
+                          type="button"
+                          onClick={() => onRespondIncomingOffer?.(offer.id, 'accept')}
+                          className="w-full sm:w-auto min-h-[44px] sm:min-h-[34px] px-4 py-2.5 sm:py-1.5 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                        >
+                          <Check className="w-3.5 h-3.5 shrink-0" />
+                          Aceitar Proposta
+                        </button>
                       </div>
                     </div>
                   );
@@ -941,7 +1012,7 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
       {subTab === 'explore' && (
         <div className="space-y-4">
           {/* Quick Presets */}
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap sm:items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={() => {
@@ -949,10 +1020,10 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                 setOnlyListed(false);
                 setIntelFilter('ALL');
               }}
-              className={`px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${
+              className={`min-h-[42px] sm:min-h-[34px] px-3 py-2 sm:py-1.5 rounded-lg border text-xs font-semibold cursor-pointer inline-flex items-center justify-center whitespace-nowrap truncate transition-colors ${
                 leagueFilter === 'ALL' && !onlyListed && intelFilter === 'ALL'
-                  ? 'bg-[#E9F7F0] border-[#B8E6CF] text-[#0F764A]'
-                  : 'bg-white border-[#E2E8E5] text-slate-700'
+                  ? 'bg-[#E9F7F0] border-[#B8E6CF] text-[#0F764A] shadow-2xs'
+                  : 'bg-white border-[#E2E8E5] text-slate-700 hover:bg-[#F4F7F5]'
               }`}
             >
               Todos
@@ -963,13 +1034,14 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                 setLeagueFilter('FREE');
                 setOnlyListed(false);
               }}
-              className={`px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${
+              className={`min-h-[42px] sm:min-h-[34px] px-3 py-2 sm:py-1.5 rounded-lg border text-xs font-semibold cursor-pointer inline-flex items-center justify-center whitespace-nowrap truncate transition-colors ${
                 leagueFilter === 'FREE'
-                  ? 'bg-[#E9F7F0] border-[#B8E6CF] text-[#0F764A]'
-                  : 'bg-white border-[#E2E8E5] text-slate-700'
+                  ? 'bg-[#E9F7F0] border-[#B8E6CF] text-[#0F764A] shadow-2xs'
+                  : 'bg-white border-[#E2E8E5] text-slate-700 hover:bg-[#F4F7F5]'
               }`}
             >
-              Livres no Mercado
+              <span className="sm:hidden">Livres</span>
+              <span className="hidden sm:inline">Livres no Mercado</span>
             </button>
             <button
               type="button"
@@ -977,24 +1049,26 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                 setLeagueFilter('ALL');
                 setOnlyListed((v) => !v);
               }}
-              className={`px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${
+              className={`min-h-[42px] sm:min-h-[34px] px-3 py-2 sm:py-1.5 rounded-lg border text-xs font-semibold cursor-pointer inline-flex items-center justify-center whitespace-nowrap truncate transition-colors ${
                 onlyListed
-                  ? 'bg-amber-50 border-amber-200 text-amber-800'
-                  : 'bg-white border-[#E2E8E5] text-slate-700'
+                  ? 'bg-amber-50 border-amber-200 text-amber-800 shadow-2xs'
+                  : 'bg-white border-[#E2E8E5] text-slate-700 hover:bg-[#F4F7F5]'
               }`}
             >
-              À Venda / Pediu Saída
+              <span className="sm:hidden">À Venda</span>
+              <span className="hidden sm:inline">À Venda / Pediu Saída</span>
             </button>
             <button
               type="button"
               onClick={() => setIntelFilter((v) => (v === 'SCOUTED' ? 'ALL' : 'SCOUTED'))}
-              className={`px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${
+              className={`min-h-[42px] sm:min-h-[34px] px-3 py-2 sm:py-1.5 rounded-lg border text-xs font-semibold cursor-pointer inline-flex items-center justify-center whitespace-nowrap truncate transition-colors ${
                 intelFilter === 'SCOUTED'
-                  ? 'bg-sky-50 border-sky-200 text-sky-700'
-                  : 'bg-white border-[#E2E8E5] text-slate-700'
+                  ? 'bg-sky-50 border-sky-200 text-sky-700 shadow-2xs'
+                  : 'bg-white border-[#E2E8E5] text-slate-700 hover:bg-[#F4F7F5]'
               }`}
             >
-              Com Relatório de Olheiro
+              <span className="sm:hidden">Com Relatório</span>
+              <span className="hidden sm:inline">Com Relatório de Olheiro</span>
             </button>
           </div>
 
@@ -1421,27 +1495,28 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
         <div className="space-y-4">
           {/* Window Filter + Summary Metrics */}
           <div className="bg-white border border-[#E2E8E5] rounded-xl p-4 space-y-3 shadow-[var(--shadow-card)]">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
+              <div className="grid grid-cols-2 sm:flex sm:flex-wrap sm:items-center gap-1.5 w-full sm:w-auto">
                 {(
                   [
-                    { id: 'ALL', label: 'Todas' },
-                    { id: 'janela_1', label: 'Janela 1 (S1–S6)' },
-                    { id: 'janela_2', label: 'Janela 2 (S16–S21)' },
-                    { id: 'fora_janela', label: 'Fora da Janela' },
+                    { id: 'ALL', label: 'Todas', mobileLabel: 'Todas' },
+                    { id: 'janela_1', label: 'Janela 1 (S1–S6)', mobileLabel: 'Janela 1' },
+                    { id: 'janela_2', label: 'Janela 2 (S16–S21)', mobileLabel: 'Janela 2' },
+                    { id: 'fora_janela', label: 'Fora da Janela', mobileLabel: 'Fora da Janela' },
                   ] as const
                 ).map((item) => (
                   <button
                     key={item.id}
                     type="button"
                     onClick={() => setWindowFilter(item.id)}
-                    className={`px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${
+                    className={`min-h-[42px] sm:min-h-[34px] px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg border text-xs font-semibold cursor-pointer inline-flex items-center justify-center whitespace-nowrap truncate transition-colors ${
                       windowFilter === item.id
-                        ? 'bg-[#E9F7F0] border-[#B8E6CF] text-[#0F764A]'
-                        : 'bg-[#F8FAF9] border-[#E2E8E5] text-slate-700'
+                        ? 'bg-[#E9F7F0] border-[#B8E6CF] text-[#0F764A] shadow-2xs'
+                        : 'bg-[#F8FAF9] border-[#E2E8E5] text-slate-700 hover:bg-[#EDF2EF]'
                     }`}
                   >
-                    {item.label}
+                    <span className="sm:hidden truncate">{item.mobileLabel}</span>
+                    <span className="hidden sm:inline">{item.label}</span>
                   </button>
                 ))}
               </div>

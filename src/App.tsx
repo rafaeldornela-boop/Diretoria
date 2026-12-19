@@ -2084,6 +2084,8 @@ export default function App() {
                 onDismissCoach={handleDismissCoach}
                 onDismissStaffMember={handleDismissStaffMember}
                 onHireStaffMember={handleHireStaffMember}
+                onHireScout={handleHireScout}
+                onDismissScout={handleDismissScout}
                 onRefreshStaffMarket={handleRefreshStaffMarket}
                 onToggleDelegateCoach={handleToggleDelegateCoach}
                 onPromoteHeir={handlePromoteHeir}
