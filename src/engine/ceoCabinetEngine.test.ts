@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createNewGameState, advanceRoundAndSimulateOthers } from './seasonEngine';
-import { buildCEOCabinetData } from './ceoCabinetEngine';
+import { buildCEOCabinetData, getBlockingUrgentCEODecisions } from './ceoCabinetEngine';
 import { resolveExecutiveProposal } from './hometownEngine';
 import {
   approveAndStartStrategicProject,
@@ -491,5 +491,82 @@ describe('Etapa 4 — Gabinete do CEO (Agregação, Priorização, Autonomia e A
     );
     const nextCab = buildCEOCabinetData(nextSeasonState);
     assert.ok(nextCab.objectives.every((o) => o.season === state.season + 1));
+  });
+
+  it('11. getBlockingUrgentCEODecisions flags urgent and expiring-deadline CEO choices until resolved, excluding passive CFO alerts', () => {
+    let state = createNewGameState('flamengo', undefined, { worldSeed: 8011 });
+    state = ensureFinancialGovernanceFields(state);
+    const clubId = state.userClubId;
+
+    // Clear any initial proposals and incoming offers, and set low balance
+    state = {
+      ...state,
+      proposals: [],
+      autonomousMarket: state.autonomousMarket
+        ? { ...state.autonomousMarket, incomingOffers: [] }
+        : state.autonomousMarket,
+      clubs: {
+        ...state.clubs,
+        [clubId]: {
+          ...state.clubs[clubId],
+          balance: 100_000, // deliberately low to trigger passive CFO alert_cash_reserve
+        },
+      },
+    };
+
+    // Passive CFO critical alert alone should NOT block advancing
+    assert.equal(getBlockingUrgentCEODecisions(state).length, 0);
+
+    // Add a non-urgent proposal with plenty of time left
+    state = {
+      ...state,
+      proposals: [
+        {
+          id: 'prop_non_urgent',
+          npcId: 'npc_coach',
+          senderName: state.owner.coach.name,
+          senderRole: 'Treinador',
+          type: 'coach_request',
+          title: 'Programa opcional de vídeo',
+          description: 'Análise complementar sem urgência.',
+          cost: 1_000,
+          round: state.currentRound,
+          expiresRound: state.currentRound + 5,
+          status: 'pendente',
+        },
+      ],
+    };
+    assert.equal(getBlockingUrgentCEODecisions(state).length, 0);
+
+    // Add an expiring proposal (deadline in next round)
+    state = {
+      ...state,
+      proposals: [
+        ...state.proposals,
+        {
+          id: 'prop_expiring',
+          npcId: 'npc_director',
+          senderName: 'Diretor',
+          senderRole: 'Diretor de Futebol',
+          type: 'coach_request',
+          title: 'Renovação de convênio médico',
+          description: 'Prazo final se encerrando.',
+          cost: 1_000,
+          round: state.currentRound,
+          expiresRound: state.currentRound + 1,
+          status: 'pendente',
+        },
+      ],
+    };
+
+    const blocking = getBlockingUrgentCEODecisions(state);
+    assert.equal(blocking.length, 1);
+    assert.equal(blocking[0].proposalId, 'prop_expiring');
+    assert.equal(blocking[0].priority, 'urgente');
+    assert.equal(blocking[0].isDeadlineExpiring, true);
+
+    // Resolving the expiring proposal clears the block
+    const resolvedState = resolveExecutiveProposal(state, 'prop_expiring', false);
+    assert.equal(getBlockingUrgentCEODecisions(resolvedState).length, 0);
   });
 });

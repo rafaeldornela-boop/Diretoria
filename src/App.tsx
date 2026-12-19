@@ -211,6 +211,7 @@ import { BoardAndStaffView, BoardStaffSubTab } from './components/BoardAndStaffV
 import { OwnerProfileView } from './components/OwnerProfileView';
 import { TacticsView } from './components/TacticsView';
 import { PostMatchReportView } from './components/PostMatchReportView';
+import { LiveMatchView } from './components/LiveMatchView';
 import { TransfersView } from './components/TransfersView';
 import { ScoutingView } from './components/ScoutingView';
 import { FinancesView } from './components/FinancesView';
@@ -220,6 +221,11 @@ import { PlayerDetailModal } from './components/PlayerDetailModal';
 import { TransferNegotiationModal } from './components/TransferNegotiationModal';
 import { SeasonEndModal } from './components/SeasonEndModal';
 import { SeasonPlanningModal } from './components/SeasonPlanningModal';
+import { UrgentCEODecisionsModal } from './components/UrgentCEODecisionsModal';
+import {
+  getBlockingUrgentCEODecisions,
+  type CEOPendingDecisionItem,
+} from './engine/ceoCabinetEngine';
 
 const STORAGE_KEY = 'tatica_pro_3d_save_v2';
 const IDB_NAME = 'diretoria_saves_db';
@@ -485,6 +491,18 @@ export default function App() {
     document.body.dataset.state = screen === 'title' ? 'title' : 'playing';
   }, [screen]);
 
+  const [urgentDecisionsModalOpen, setUrgentDecisionsModalOpen] = useState(false);
+  const blockingUrgentDecisions = useMemo(
+    () => getBlockingUrgentCEODecisions(gameState),
+    [gameState],
+  );
+
+  useEffect(() => {
+    if (urgentDecisionsModalOpen && blockingUrgentDecisions.length === 0) {
+      setUrgentDecisionsModalOpen(false);
+    }
+  }, [urgentDecisionsModalOpen, blockingUrgentDecisions.length]);
+
   useEffect(() => {
     latestGameStateRef.current = gameState;
     if (screen !== 'playing') return;
@@ -660,6 +678,11 @@ export default function App() {
 
   const handlePlayMatch = () => {
     if (isSeasonOver || matchRunLockRef.current) return;
+    if (getBlockingUrgentCEODecisions(latestGameStateRef.current).length > 0) {
+      setUrgentDecisionsModalOpen(true);
+      setNavDrawerOpen(false);
+      return;
+    }
     matchRunLockRef.current = true;
     window.setTimeout(() => {
       matchRunLockRef.current = false;
@@ -681,12 +704,12 @@ export default function App() {
     if (fx) {
       const completed = next.fixtures.find((f) => f.id === fx.id) || next.lastMatchResult;
       setSelectedReportFixtureId(completed?.id ?? null);
-      setActiveTab('match_report');
+      setActiveTab('live_match');
       if (completed && completed.homeGoals !== null && completed.awayGoals !== null) {
         const hShort = next.clubs[completed.homeClubId]?.shortName || 'MAN';
         const aShort = next.clubs[completed.awayClubId]?.shortName || 'VIS';
         showToast(
-          `Fim de jogo: ${hShort} ${completed.homeGoals}–${completed.awayGoals} ${aShort}`,
+          `Partida iniciada: ${hShort} vs ${aShort}`,
         );
       }
     } else {
@@ -696,6 +719,11 @@ export default function App() {
 
   const handleSimulateRound = () => {
     if (isSeasonOver || matchRunLockRef.current) return;
+    if (getBlockingUrgentCEODecisions(latestGameStateRef.current).length > 0) {
+      setUrgentDecisionsModalOpen(true);
+      setNavDrawerOpen(false);
+      return;
+    }
     matchRunLockRef.current = true;
     window.setTimeout(() => {
       matchRunLockRef.current = false;
@@ -1817,7 +1845,19 @@ export default function App() {
             <span>Setores</span>
           </button>
 
-          {nextFixture ? (
+          {activeTab === 'live_match' || activeTab === 'match_report' ? (
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('overview');
+                setNavDrawerOpen(false);
+              }}
+              className="min-h-[38px] px-3 sm:px-3.5 py-1.5 rounded-lg bg-[#0F764A] hover:bg-[#0B5E3A] text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <SkipForward className="w-3.5 h-3.5" />
+              Avançar
+            </button>
+          ) : nextFixture ? (
             <button
               type="button"
               onClick={handlePlayMatch}
@@ -1958,6 +1998,18 @@ export default function App() {
 
       {/* Active View */}
       <main className="p-4 sm:p-6 lg:p-8 pb-24 md:pb-10 max-w-7xl w-full mx-auto flex-1">
+        {activeTab === 'live_match' && (
+          <LiveMatchView
+            state={gameState}
+            fixture={selectedReportFixture}
+            onOpenFullReport={(fxId) => {
+              setSelectedReportFixtureId(fxId);
+              setActiveTab('match_report');
+            }}
+            onFinishToHub={() => setActiveTab('overview')}
+          />
+        )}
+
         {activeTab === 'match_report' && (
           <PostMatchReportView
             state={gameState}
@@ -2320,7 +2372,7 @@ export default function App() {
         );
       })()}
 
-      {isSeasonOver && seasonEndAward && activeTab !== 'match_report' && (
+      {isSeasonOver && seasonEndAward && activeTab !== 'match_report' && activeTab !== 'live_match' && (
         <SeasonEndModal
           season={gameState.season}
           award={seasonEndAward}
@@ -2339,6 +2391,37 @@ export default function App() {
             onConfirm={handleConfirmSeasonPlan}
           />
         )}
+
+      <UrgentCEODecisionsModal
+        isOpen={urgentDecisionsModalOpen}
+        decisions={blockingUrgentDecisions}
+        currentRound={gameState.currentRound}
+        clubPrimaryColor={userClub.primaryColor}
+        clubSecondaryColor={userClub.secondaryColor}
+        onClose={() => setUrgentDecisionsModalOpen(false)}
+        onResolveProposal={handleResolveProposal}
+        onApproveProject={handleApproveStrategicProject}
+        onCancelProject={handleCancelStrategicProject}
+        onRespondIncomingOffer={handleRespondIncomingOffer}
+        onRespondAgentPitch={handleRespondAgentPitch}
+        onExerciseLoanOption={handleExerciseLoanOption}
+        onDeclineLoanOption={handleDeclineLoanOption}
+        onNavigateToDecision={(item: CEOPendingDecisionItem) => {
+          setUrgentDecisionsModalOpen(false);
+          if (
+            item.targetTab === 'conversations' &&
+            item.conversationCategory &&
+            item.conversationContactId
+          ) {
+            handleOpenConversation(item.conversationCategory, item.conversationContactId);
+            return;
+          }
+          if (item.targetTab === 'board_staff') {
+            setBoardStaffInitialSubTab('desk');
+          }
+          setActiveTab(item.targetTab);
+        }}
+      />
 
       {/* Mobile Bottom Tab Bar (Thumb-Zone Navigation, <=15% total sticky height) */}
       <nav

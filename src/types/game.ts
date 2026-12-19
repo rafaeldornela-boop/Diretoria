@@ -1914,6 +1914,7 @@ export type GameScreen = 'title' | 'playing' | 'season_end';
 export type WorkspaceTab =
   | 'overview'
   | 'calendar'
+  | 'live_match'
   | 'match_report'
   | 'squad'
   | 'youth'

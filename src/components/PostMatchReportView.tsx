@@ -5,15 +5,19 @@ import {
   ArrowLeft,
   Award,
   BarChart3,
+  CheckCircle2,
   ChevronRight,
+  Clock,
   Crosshair,
   Flame,
   MapPin,
   MessageSquare,
   Shield,
+  Sliders,
   Target,
   TrendingUp,
   Users,
+  XCircle,
 } from 'lucide-react';
 import {
   Club,
@@ -25,6 +29,7 @@ import {
   MatchReactionSource,
   MatchReport,
 } from '../types/game';
+import { extractPresentedCoachDecisions } from '../engine/matchPresentationHelper';
 
 interface PostMatchReportViewProps {
   state: GameState;
@@ -35,7 +40,7 @@ interface PostMatchReportViewProps {
   onOpenCalendar?: () => void;
 }
 
-type ReportTab = 'resumo' | 'estatisticas' | 'atuacoes' | 'espacial';
+type ReportTab = 'resumo' | 'estatisticas' | 'atuacoes' | 'espacial' | 'treinadores';
 type SpatialMode = 'individual' | 'posicoes' | 'coletivo';
 
 const SOURCE_LABELS: Record<MatchReactionSource, string> = {
@@ -294,6 +299,8 @@ export const PostMatchReportView: React.FC<PostMatchReportViewProps> = ({
   const [showShotsLayer, setShowShotsLayer] = useState(true);
   const [showRecoveriesLayer, setShowRecoveriesLayer] = useState(true);
   const [showCreationLayer, setShowCreationLayer] = useState(false);
+  const [coachFilter, setCoachFilter] = useState<'all' | 'home' | 'away'>('all');
+  const [showNoActionDecisions, setShowNoActionDecisions] = useState(false);
 
   const userPlayedFixtures = useMemo(
     () =>
@@ -738,6 +745,7 @@ export const PostMatchReportView: React.FC<PostMatchReportViewProps> = ({
               { id: 'estatisticas', label: 'Estatísticas', icon: BarChart3 },
               { id: 'atuacoes', label: 'Atuações', icon: Users },
               { id: 'espacial', label: 'Análise Espacial', icon: MapPin },
+              { id: 'treinadores', label: 'Decisões dos Treinadores', icon: Sliders },
             ] as const
           ).map((tab) => {
             const Icon = tab.icon;
@@ -1865,6 +1873,149 @@ export const PostMatchReportView: React.FC<PostMatchReportViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* TAB 5: DECISÕES DOS TREINADORES */}
+      {activeTab === 'treinadores' && (() => {
+        const hasCoachMemory = Boolean(report.coachMemory);
+        const allCoachDecisions = hasCoachMemory
+          ? extractPresentedCoachDecisions(report, { includeNoAction: showNoActionDecisions })
+          : [];
+        const filteredDecisions = allCoachDecisions.filter((d) =>
+          coachFilter === 'all' ? true : d.side === coachFilter,
+        );
+
+        return (
+          <div className="bg-white rounded-xl border border-[#E2E8E5] p-4 sm:p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base sm:text-lg font-bold text-[#102018]">
+                  Decisões dos Treinadores durante a Partida
+                </h2>
+                <p className="text-xs text-[#5A6E64] mt-0.5">
+                  Substituições, mudanças de formação, ajustes táticos e alterações individuais registradas pelo motor oficial.
+                </p>
+              </div>
+
+              {hasCoachMemory && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex rounded-lg border border-[#E2E8E5] bg-[#F8FAF9] p-0.5 text-xs">
+                    {(
+                      [
+                        { id: 'all', label: 'Ambos' },
+                        { id: 'home', label: report.homeShortName },
+                        { id: 'away', label: report.awayShortName },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setCoachFilter(opt.id)}
+                        className={`px-2.5 py-1 rounded-md font-semibold transition-colors cursor-pointer ${
+                          coachFilter === opt.id
+                            ? 'bg-white text-[#0F764A] shadow-xs'
+                            : 'text-[#5A6E64] hover:text-[#102018]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowNoActionDecisions((v) => !v)}
+                    className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                      showNoActionDecisions
+                        ? 'border-[#0F764A] bg-[#E9F7F0] text-[#0F764A]'
+                        : 'border-[#E2E8E5] bg-white text-[#5A6E64] hover:text-[#102018]'
+                    }`}
+                  >
+                    {showNoActionDecisions ? 'Ocultar manutenções' : 'Mostrar manutenções'}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {!hasCoachMemory ? (
+              <div className="rounded-xl border border-[#E2E8E5] bg-[#F8FAF9] p-6 text-center text-xs text-[#5A6E64]">
+                Esta partida foi disputada antes do registro detalhado de decisões dos treinadores. Novas partidas exibem todo o histórico tático, validações e consequências observadas.
+              </div>
+            ) : filteredDecisions.length === 0 ? (
+              <div className="rounded-xl border border-[#E2E8E5] bg-[#F8FAF9] p-6 text-center text-xs text-[#5A6E64]">
+                Nenhuma intervenção tática ou substituição registrada para este filtro.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {filteredDecisions.map((dec) => (
+                  <div
+                    key={dec.id}
+                    className="rounded-xl border border-[#E2E8E5] bg-[#F8FAF9] p-4 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-[#E2E8E5] font-mono text-xs font-bold text-[#0F764A]">
+                          <Clock className="w-3 h-3" />
+                          {dec.minute}&apos;
+                        </span>
+                        <span className="px-2 py-0.5 rounded-md bg-slate-800 text-white text-[11px] font-bold">
+                          {dec.clubShortName}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-md bg-[#E9F7F0] text-[#0F764A] text-[11px] font-semibold">
+                          {dec.typeLabel}
+                        </span>
+                        <span className="text-xs text-[#5A6E64]">
+                          {dec.coachName}
+                        </span>
+                      </div>
+
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold ${
+                          dec.status === 'executada'
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : dec.status === 'rejeitada'
+                              ? 'bg-rose-100 text-rose-800'
+                              : 'bg-slate-200 text-slate-700'
+                        }`}
+                      >
+                        {dec.status === 'executada' ? (
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                        ) : dec.status === 'rejeitada' ? (
+                          <XCircle className="w-3.5 h-3.5" />
+                        ) : (
+                          <Activity className="w-3.5 h-3.5" />
+                        )}
+                        {dec.statusLabel}
+                      </span>
+                    </div>
+
+                    <div className="text-sm font-bold text-[#102018]">{dec.title}</div>
+                    <p className="text-xs text-[#3D4F46] leading-relaxed">{dec.reason}</p>
+
+                    {dec.analysisSummary && (
+                      <p className="text-[11px] text-[#5A6E64]">
+                        <strong className="text-[#102018]">Leitura do jogo:</strong> {dec.analysisSummary}
+                      </p>
+                    )}
+
+                    {dec.status === 'rejeitada' && dec.rejectionReason && (
+                      <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+                        <strong>Motivo da não aplicação:</strong> {dec.rejectionReason}
+                      </div>
+                    )}
+
+                    {dec.consequencesSummary && (
+                      <div className="pt-2 border-t border-[#E2E8E5] text-xs text-[#23332C]">
+                        <strong className="text-[#0F764A]">Consequência observada:</strong>{' '}
+                        {dec.consequencesSummary}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })()}
     </div>
   );
 };

@@ -84,6 +84,7 @@ const WORKSPACE_TAB_LABELS: Record<WorkspaceTab, string> = {
   infrastructure: 'Infraestrutura',
   conversations: 'Conversas',
   news: 'Imprensa',
+  live_match: 'Partida',
   match_report: 'Relatório',
 };
 

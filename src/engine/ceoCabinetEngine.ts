@@ -92,6 +92,9 @@ export interface CEOPendingDecisionItem {
   projectId?: string;
   incomingOfferId?: string;
   loanPlayerId?: string;
+  pitchId?: string;
+  deadlineRound?: number;
+  isDeadlineExpiring?: boolean;
   targetTab: WorkspaceTab;
   actionLabel: string;
   conversationCategory?: ConversationCategory;
@@ -297,9 +300,12 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
 
   // B1. Executive proposals from state.proposals (already enriched by governanceEngine)
   for (const prop of prepared.proposals) {
+    const isDeadlineExpiring =
+      prop.expiresRound !== undefined && prop.expiresRound - prepared.currentRound <= 1;
     const isUrgent =
       prop.cost > club.balance * 0.25 ||
-      prop.type === 'transfer_recommendation';
+      prop.type === 'transfer_recommendation' ||
+      isDeadlineExpiring;
     const roleLower = prop.senderRole.toLowerCase();
     const isCoachProp =
       roleLower.includes('treinador') ||
@@ -341,6 +347,8 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
       supportsDirectResolve: true,
       supportsAdjustments: prop.type === 'transfer_recommendation',
       proposalId: prop.id,
+      deadlineRound: prop.expiresRound,
+      isDeadlineExpiring,
       targetTab: 'board_staff',
       actionLabel: 'Analisar',
     });
@@ -452,6 +460,8 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
       supportsDirectResolve: true,
       supportsAdjustments: true,
       incomingOfferId: offer.id,
+      deadlineRound: offer.expiresRound,
+      isDeadlineExpiring: offer.expiresRound - prepared.currentRound <= 1,
       targetTab: 'transfers',
       actionLabel: 'Decidir no Mercado',
     });
@@ -565,6 +575,8 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
       supportsDirectResolve: true,
       supportsAdjustments: false,
       loanPlayerId: loanedPlayer.id,
+      deadlineRound: loan.optionDeadlineSeason === prepared.season ? loan.optionDeadlineRound : undefined,
+      isDeadlineExpiring: isNear,
       targetTab: 'transfers',
       actionLabel: 'Decidir no Mercado',
     });
@@ -585,11 +597,13 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
         estVal > signingPolicy.limits.maxFinancialValue);
     if (!requiresCEO) continue;
 
+    const isDeadlineExpiring = pitch.expiresRound - prepared.currentRound <= 1;
+
     pushDecision({
       id: `pitch_${pitch.id}`,
       dedupeKey: `negotiation_player:${pitch.playerId}`,
       kind: 'market_action',
-      priority: 'importante',
+      priority: isDeadlineExpiring ? 'urgente' : 'importante',
       requesterId: 'staff_director',
       requesterName: directorName,
       requesterRole: 'Diretor de Futebol',
@@ -599,8 +613,11 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
       financialImpact: estVal,
       expectedConsequences: 'Pode iniciar negociação formal no setor de contratações.',
       recommendation: `${directorName} aguarda sinalização executiva para abrir tratativa.`,
-      supportsDirectResolve: false,
+      supportsDirectResolve: true,
       supportsAdjustments: false,
+      pitchId: pitch.id,
+      deadlineRound: pitch.expiresRound,
+      isDeadlineExpiring,
       targetTab: 'transfers',
       actionLabel: 'Ver no Mercado',
     });
@@ -608,15 +625,16 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
 
   // B5. High-urgency dressing room / agent escalations only
   const highUrgencySituations = (prepared.behaviorSystem?.pendingSituations || []).filter(
-    (s) => !s.resolved && s.urgency === 'alta',
+    (s) => !s.resolved && (s.urgency === 'alta' || s.expiresRound - prepared.currentRound <= 1),
   );
   if (highUrgencySituations.length > 0) {
     const topSit = highUrgencySituations[0];
+    const isDeadlineExpiring = topSit.expiresRound - prepared.currentRound <= 1;
     pushDecision({
       id: `sit_${topSit.id}`,
       dedupeKey: `situation:${topSit.id}`,
       kind: 'dressing_room_escalation',
-      priority: 'importante',
+      priority: topSit.urgency === 'alta' || isDeadlineExpiring ? 'urgente' : 'importante',
       requesterId: topSit.entityId,
       requesterName: topSit.entityName,
       requesterRole: topSit.entitySubtitle,
@@ -628,6 +646,8 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
       recommendation: 'Treinador sugere conversa institucional para estabilizar o ambiente.',
       supportsDirectResolve: false,
       supportsAdjustments: false,
+      deadlineRound: topSit.expiresRound,
+      isDeadlineExpiring,
       targetTab: 'conversations',
       actionLabel: 'Abrir Diálogo',
       conversationCategory: 'players',
@@ -1017,3 +1037,17 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
     backstageAlert,
   };
 }
+
+/**
+ * Returns CEO pending decisions that are urgent or have an expiring deadline
+ * and must be decided before advancing a week or playing a match.
+ */
+export function getBlockingUrgentCEODecisions(state: GameState): CEOPendingDecisionItem[] {
+  const cabinet = buildCEOCabinetData(state);
+  return cabinet.pendingDecisions.filter(
+    (item) =>
+      item.kind !== 'financial_policy_exception' &&
+      (item.priority === 'urgente' || Boolean(item.isDeadlineExpiring)),
+  );
+}
+
