@@ -22,6 +22,7 @@ interface InfrastructureViewProps {
   onSubmitProjectForApproval?: (projectId: string) => void;
   onApproveStrategicProject?: (projectId: string) => void;
   onCancelStrategicProject?: (projectId: string) => void;
+  onOpenCity?: () => void;
 }
 
 const PROJECT_STATUS_META: Record<
@@ -69,6 +70,7 @@ export const InfrastructureView: React.FC<InfrastructureViewProps> = ({
   onSubmitProjectForApproval,
   onApproveStrategicProject,
   onCancelStrategicProject,
+  onOpenCity,
 }) => {
   const govState = useMemo(
     () => (state ? ensureFinancialGovernanceFields(state) : null),
@@ -203,6 +205,28 @@ export const InfrastructureView: React.FC<InfrastructureViewProps> = ({
               </div>
             );
           })}
+        </div>
+
+        {/* Stadium cross-reference (expansion managed under City urban projects) */}
+        <div className="mt-1 pt-3 border-t border-[#E2E8E5] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="min-w-0 space-y-0.5">
+            <div className="text-xs font-bold text-slate-900">
+              Estádio Municipal — {club.stadiumName}
+            </div>
+            <div className="text-[11px] text-slate-600 font-mono tabular-nums">
+              {club.stadiumCapacity.toLocaleString('pt-BR')} lugares · Obra urbana Nv.{' '}
+              {state?.town.projects.stadium ?? 1}/5
+            </div>
+          </div>
+          {onOpenCity && (
+            <button
+              type="button"
+              onClick={onOpenCity}
+              className="min-h-[38px] sm:min-h-[34px] px-3.5 py-1.5 rounded-lg bg-[#F4F7F5] hover:bg-[#EDF2EF] border border-[#E2E8E5] text-emerald-700 text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+            >
+              Expandir na aba Cidade →
+            </button>
+          )}
         </div>
       </div>
 

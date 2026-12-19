@@ -124,7 +124,7 @@ export const OverviewAndSquadView: React.FC<OverviewAndSquadViewProps> = ({
         {/* Next Match Hero Card */}
         <div className="relative overflow-hidden lg:col-span-6 bg-[#121A22] border border-white/10 rounded-xl p-5 flex flex-col justify-between">
           <img
-            src="/assets/images/stadium_night.jpg"
+            src={`${import.meta.env.BASE_URL}assets/images/stadium_night.jpg`}
             alt="Estádio em dia de jogo"
             className="pointer-events-none absolute inset-0 w-full h-full object-cover opacity-20"
           />

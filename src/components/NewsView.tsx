@@ -497,7 +497,7 @@ export const NewsView: React.FC<NewsViewProps> = ({
         {/* Masthead & Edition Header */}
         <div className="relative overflow-hidden bg-white border border-[#E2E8E5] rounded-xl px-5 py-4 space-y-4">
           <img
-            src="/assets/images/sports_press.jpg"
+            src={`${import.meta.env.BASE_URL}assets/images/sports_press.jpg`}
             alt="Sala de Imprensa"
             className="pointer-events-none absolute inset-0 w-full h-full object-cover opacity-15"
           />

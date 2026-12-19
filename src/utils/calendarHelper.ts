@@ -347,7 +347,7 @@ export function collectHubPendingDecisions(state: GameState): HubPendingDecision
           : `${state.proposals.length} propostas aguardando decisão na diretoria`,
       subtitle: `${top.senderName} (${top.senderRole})`,
       actionLabel: 'Analisar',
-      targetTab: 'hometown',
+      targetTab: 'board_staff',
     });
   }
 

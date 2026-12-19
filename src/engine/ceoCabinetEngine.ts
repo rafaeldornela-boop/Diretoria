@@ -341,7 +341,7 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
       supportsDirectResolve: true,
       supportsAdjustments: prop.type === 'transfer_recommendation',
       proposalId: prop.id,
-      targetTab: 'hometown',
+      targetTab: 'board_staff',
       actionLabel: 'Analisar',
     });
   }
@@ -744,7 +744,7 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
           : 'informativo',
       conversationCategory: 'coach',
       conversationContactId: COACH_CONTACT_ID,
-      targetTab: coach.isInterim ? 'hometown' : 'tactics',
+      targetTab: coach.isInterim ? 'board_staff' : 'tactics',
     },
     {
       id: 'rep_director',
@@ -771,7 +771,7 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
       priority: !hasActiveDirector || incomingOffers.length > 0 ? 'importante' : 'informativo',
       conversationCategory: hasActiveDirector ? 'staff' : undefined,
       conversationContactId: hasActiveDirector ? 'staff_director' : undefined,
-      targetTab: hasActiveDirector ? 'transfers' : 'hometown',
+      targetTab: hasActiveDirector ? 'transfers' : 'board_staff',
     },
     {
       id: 'rep_cfo',
@@ -803,7 +803,7 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
               : 'informativo',
       conversationCategory: hasActiveCfo ? 'staff' : undefined,
       conversationContactId: hasActiveCfo ? 'staff_cfo' : undefined,
-      targetTab: hasActiveCfo ? 'finances' : 'hometown',
+      targetTab: hasActiveCfo ? 'finances' : 'board_staff',
     },
     {
       id: 'rep_youth',
@@ -830,7 +830,7 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
       priority: !hasActiveYouthDir || readyYouthCount >= 2 ? 'importante' : 'informativo',
       conversationCategory: hasActiveYouthDir ? 'staff' : undefined,
       conversationContactId: hasActiveYouthDir ? 'staff_youth_director' : undefined,
-      targetTab: hasActiveYouthDir ? 'youth' : 'hometown',
+      targetTab: hasActiveYouthDir ? 'youth' : 'board_staff',
     },
     {
       id: 'rep_advisor',

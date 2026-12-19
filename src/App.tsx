@@ -6,6 +6,7 @@ import {
   Binoculars,
   Building2,
   Calendar,
+  Crown,
   DollarSign,
   GraduationCap,
   Home,
@@ -18,6 +19,7 @@ import {
   ShoppingBag,
   SkipForward,
   Sliders,
+  UserCheck,
   Users,
   X,
 } from 'lucide-react';
@@ -204,7 +206,9 @@ import { SquadView } from './components/SquadView';
 import { YouthAcademyView } from './components/YouthAcademyView';
 import { NewsView } from './components/NewsView';
 import { ConversationsView, ConversationTarget } from './components/ConversationsView';
-import { HometownSubTab, HometownView } from './components/HometownView';
+import { HometownView } from './components/HometownView';
+import { BoardAndStaffView, BoardStaffSubTab } from './components/BoardAndStaffView';
+import { OwnerProfileView } from './components/OwnerProfileView';
 import { TacticsView } from './components/TacticsView';
 import { PostMatchReportView } from './components/PostMatchReportView';
 import { TransfersView } from './components/TransfersView';
@@ -444,7 +448,7 @@ export default function App() {
     isAutostart ? 'playing' : 'title',
   );
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('overview');
-  const [hometownInitialSubTab, setHometownInitialSubTab] = useState<HometownSubTab>('town');
+  const [boardStaffInitialSubTab, setBoardStaffInitialSubTab] = useState<BoardStaffSubTab>('desk');
   const [youthInitialSection, setYouthInitialSection] = useState<
     'academy' | 'development' | 'capture'
   >('academy');
@@ -848,8 +852,8 @@ export default function App() {
   };
 
   const handleOpenStaffManagement = () => {
-    setHometownInitialSubTab('staff');
-    setActiveTab('hometown');
+    setBoardStaffInitialSubTab('staff');
+    setActiveTab('board_staff');
     setNavDrawerOpen(false);
   };
 
@@ -1628,7 +1632,12 @@ export default function App() {
   const navItems: Array<{
     id: WorkspaceTab;
     label: string;
-    group: 'Principal' | 'Futebol & Campo' | 'Mercado & Finanças' | 'Governança & Clube';
+    group:
+      | 'Principal'
+      | 'Futebol & Campo'
+      | 'Mercado & Finanças'
+      | 'Governança & Clube'
+      | 'Território & Dono';
     icon: React.ComponentType<{ className?: string }>;
     badge?: number;
   }> = [
@@ -1654,10 +1663,10 @@ export default function App() {
     { id: 'scouting', label: 'Olheiros', group: 'Mercado & Finanças', icon: Binoculars },
     { id: 'finances', label: 'Finanças', group: 'Mercado & Finanças', icon: DollarSign },
     {
-      id: 'hometown',
-      label: 'Cidade & Dono',
+      id: 'board_staff',
+      label: 'Diretoria & Staff',
       group: 'Governança & Clube',
-      icon: Building2,
+      icon: UserCheck,
       badge: gameState.proposals.length,
     },
     {
@@ -1683,14 +1692,33 @@ export default function App() {
       icon: Newspaper,
       badge: unreadNewsCount,
     },
+    {
+      id: 'hometown',
+      label: 'Cidade',
+      group: 'Território & Dono',
+      icon: Building2,
+    },
+    {
+      id: 'owner',
+      label: 'Dono (Pessoa Física)',
+      group: 'Território & Dono',
+      icon: Crown,
+    },
     { id: 'match_report', label: 'Relatório Pós-Jogo', group: 'Principal', icon: Activity },
   ];
 
-  const drawerGroups: Array<'Principal' | 'Futebol & Campo' | 'Mercado & Finanças' | 'Governança & Clube'> = [
+  const drawerGroups: Array<
+    | 'Principal'
+    | 'Futebol & Campo'
+    | 'Mercado & Finanças'
+    | 'Governança & Clube'
+    | 'Território & Dono'
+  > = [
     'Principal',
     'Futebol & Campo',
     'Mercado & Finanças',
     'Governança & Clube',
+    'Território & Dono',
   ];
 
   const desktopQuickLinks: Array<{ id: WorkspaceTab; label: string }> = [
@@ -1962,7 +1990,7 @@ export default function App() {
             opponentClub={opponentClub}
             lastMatch={gameState.lastMatchResult}
             onNavigate={(tab) => {
-              if (tab === 'hometown') setHometownInitialSubTab('town');
+              if (tab === 'board_staff') setBoardStaffInitialSubTab('desk');
               setActiveTab(tab);
             }}
             onOpenPresidentOffice={() =>
@@ -2083,14 +2111,11 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'hometown' && (
-              <HometownView
+            {activeTab === 'board_staff' && (
+              <BoardAndStaffView
                 state={gameState}
-                initialSubTab={hometownInitialSubTab}
-                onUpgradeTown={handleUpgradeTown}
+                initialSubTab={boardStaffInitialSubTab}
                 onResolveProposal={handleResolveProposal}
-                onBuyAsset={handleBuyAsset}
-                onInjectCapital={handleInjectCapital}
                 onHireCoach={handleHireCoach}
                 onDismissCoach={handleDismissCoach}
                 onDismissStaffMember={handleDismissStaffMember}
@@ -2099,13 +2124,28 @@ export default function App() {
                 onDismissScout={handleDismissScout}
                 onRefreshStaffMarket={handleRefreshStaffMarket}
                 onToggleDelegateCoach={handleToggleDelegateCoach}
-                onPromoteHeir={handlePromoteHeir}
-                onPassTorch={handlePassTorch}
                 onOpenConversation={handleOpenConversation}
+              />
+            )}
+
+            {activeTab === 'hometown' && (
+              <HometownView
+                state={gameState}
+                onUpgradeTown={handleUpgradeTown}
                 onOpenCaptureNetwork={() => {
                   setYouthInitialSection('capture');
                   setActiveTab('youth');
                 }}
+              />
+            )}
+
+            {activeTab === 'owner' && (
+              <OwnerProfileView
+                state={gameState}
+                onBuyAsset={handleBuyAsset}
+                onInjectCapital={handleInjectCapital}
+                onPromoteHeir={handlePromoteHeir}
+                onPassTorch={handlePassTorch}
               />
             )}
 
@@ -2174,6 +2214,7 @@ export default function App() {
                 onSubmitProjectForApproval={handleSubmitProjectForApproval}
                 onApproveStrategicProject={handleApproveStrategicProject}
                 onCancelStrategicProject={handleCancelStrategicProject}
+                onOpenCity={() => setActiveTab('hometown')}
               />
             )}
 

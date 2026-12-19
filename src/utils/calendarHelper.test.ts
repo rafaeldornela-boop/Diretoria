@@ -68,6 +68,6 @@ test('collectHubPendingDecisions extracts real pending items without fabricating
   // Every returned decision must correspond to a valid WorkspaceTab
   for (const d of decisions) {
     assert.ok(d.title.length > 0);
-    assert.ok(['hometown', 'transfers', 'youth', 'scouting'].includes(d.targetTab));
+    assert.ok(['board_staff', 'hometown', 'transfers', 'youth', 'scouting'].includes(d.targetTab));
   }
 });
