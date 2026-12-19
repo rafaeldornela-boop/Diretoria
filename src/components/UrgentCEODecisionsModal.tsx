@@ -65,7 +65,7 @@ export const UrgentCEODecisionsModal: React.FC<UrgentCEODecisionsModalProps> = (
                 Decisões Urgentes do CEO ({decisions.length})
               </h2>
               <p className="text-xs text-slate-600 mt-0.5">
-                Há pendências urgentes ou com prazo se encerrando que exigem uma decisão antes de avançar a semana ou a partida.
+                Estas pendências estão na última semana de escolha e exigem uma decisão antes de avançar a semana ou a partida.
               </p>
             </div>
           </div>
@@ -293,7 +293,7 @@ export const UrgentCEODecisionsModal: React.FC<UrgentCEODecisionsModalProps> = (
         {/* Footer */}
         <div className="px-5 py-3 border-t border-[#E2E8E5] bg-white flex items-center justify-between gap-3">
           <span className="text-[11px] text-slate-500">
-            Resolva as pendências urgentes acima para liberar o avanço da semana/partida.
+            Responda às pendências na última semana de prazo para liberar o avanço da semana/partida.
           </span>
           <button
             type="button"

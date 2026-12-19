@@ -33,9 +33,11 @@ import {
   deriveCoachPersonalityTraits,
 } from './coachDecisionInfrastructure';
 import {
+  evaluateFormationAssignment,
   evaluatePositionalFit,
   FORMATION_SLOTS,
   isRoleCompatibleWithPosition,
+  type FormationAssignmentEvaluation,
 } from './tacticsEngine';
 
 export interface CoachEvaluationInput {
@@ -1011,15 +1013,31 @@ function computeHistoryConsequenceAdjustment(
   return adjustment;
 }
 
-interface FormationStructureProfile {
+export interface FormationStructureProfile {
   key: FormationKey;
   defenders: number;
   midfielders: number;
   attackers: number;
+  /** Outfield slots covering the flanks (y <= 20 || y >= 80) */
   wingCover: number;
-  attackBias: number;
-  defenseBias: number;
-  midfieldBias: number;
+  /** Vertical span across outfield lines (maxX - minX) */
+  lineDepth: number;
+  /** Average outfield height along the pitch (x coordinate) */
+  avgHeight: number;
+  /** Protection ahead of the goal (CBs, backline, holding pivots, compactness, two-bank block) */
+  defensiveProtection: number;
+  /** Central midfield control and occupation */
+  midfieldOccupation: number;
+  /** Presence between opponent midfield and defensive lines (x 56..72, y 22..78) */
+  betweenLinesPresence: number;
+  /** Attacking width and flank threat */
+  offensiveWidth: number;
+  /** Vertical transition capability (high outlets + strikers + depth) */
+  transitionCapability: number;
+  /** Derived balanced ratings (computed strictly from slot geometry, no hardcoded formation names) */
+  attackRating: number;
+  defenseRating: number;
+  midfieldRating: number;
 }
 
 const AVAILABLE_FORMATIONS: readonly FormationKey[] = [
@@ -1031,103 +1049,173 @@ const AVAILABLE_FORMATIONS: readonly FormationKey[] = [
   '4-1-4-1',
 ];
 
+const FORMATION_PROFILE_CACHE = new Map<FormationKey, FormationStructureProfile>();
+
 /**
- * Balanced structural profiles (removes historical 5-3-2 dominance).
+ * Derives real structural indicators strictly from `FORMATION_SLOTS` geometry
+ * (line coordinates, positions, and depth) with zero hardcoded per-formation biases.
  */
-function describeFormation(key: FormationKey): FormationStructureProfile {
-  const slots = FORMATION_SLOTS[key];
+export function describeFormation(key: FormationKey): FormationStructureProfile {
+  const cached = FORMATION_PROFILE_CACHE.get(key);
+  if (cached) return cached;
+
+  const allSlots = FORMATION_SLOTS[key];
+  const slots = allSlots.filter((s) => s.position !== 'GOL');
   let defenders = 0;
   let midfielders = 0;
   let attackers = 0;
   let wingCover = 0;
+  let cbs = 0;
+  let backline = 0;
+  let pivots = 0;
+  let deepCentralMids = 0;
+  let midBankLine = 0;
+  let centralMids = 0;
+  let totalMidBand = 0;
+  let wideDef = 0;
+  let wideAtk = 0;
+  let highWingbacks = 0;
+  let betweenLines = 0;
+  let meiCount = 0;
+  let highAttackers = 0;
+  let strikers = 0;
+  let forwardLine = 0;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let sumX = 0;
+
   for (const s of slots) {
     if (s.position === 'ZAG' || s.position === 'LD' || s.position === 'LE') defenders++;
     if (s.position === 'VOL' || s.position === 'MC' || s.position === 'MEI') midfielders++;
     if (s.position === 'ATA' || s.position === 'PE' || s.position === 'PD') attackers++;
-    if (s.position === 'LD' || s.position === 'LE' || s.position === 'PE' || s.position === 'PD') {
-      wingCover++;
+    if (s.position === 'ZAG') cbs++;
+    if (s.position === 'VOL') pivots++;
+    if (s.position === 'MEI') meiCount++;
+    if (s.position === 'ATA') strikers++;
+
+    if (s.x < minX) minX = s.x;
+    if (s.x > maxX) maxX = s.x;
+    sumX += s.x;
+
+    if (s.x <= 34) backline++;
+    if ((s.position === 'VOL' || s.position === 'MC') && s.x <= 48) deepCentralMids++;
+    if (s.x >= 44 && s.x <= 56) midBankLine++;
+    if (s.x > 34 && s.x <= 66) {
+      totalMidBand++;
+      if (s.y >= 24 && s.y <= 76) centralMids++;
     }
+
+    const isWide = s.y <= 20 || s.y >= 80;
+    if (isWide) {
+      wingCover++;
+      if (s.x <= 48) wideDef++;
+      else wideAtk++;
+    }
+    if ((s.position === 'LD' || s.position === 'LE') && s.x >= 40) highWingbacks++;
+    if (s.x >= 56 && s.x <= 72 && s.y >= 22 && s.y <= 78) betweenLines++;
+    if (s.x >= 72) highAttackers++;
+    if (s.x >= 60) forwardLine++;
   }
-  const attackBias =
-    key === '4-3-3'
-      ? 2.0
-      : key === '3-5-2'
-        ? 1.7
-        : key === '4-2-3-1'
-          ? 1.5
-          : key === '4-4-2'
-            ? 1.3
-            : key === '4-1-4-1'
-              ? 0.7
-              : 0.3;
-  // Balanced defense & midfield biases so squad fit, style, and opponent signals pick diverse shapes
-  const defenseBias =
-    key === '5-3-2'
-      ? 2.0
-      : key === '4-1-4-1'
-        ? 1.6
-        : key === '4-4-2'
-          ? 1.5
-          : key === '4-2-3-1'
-            ? 1.1
-            : key === '3-5-2'
-              ? 0.8
-              : 0.4;
-  const midfieldBias =
-    key === '3-5-2'
-      ? 1.9
-      : key === '4-1-4-1'
-        ? 1.8
-        : key === '4-2-3-1'
-          ? 1.7
-          : key === '4-3-3'
-            ? 1.4
-            : key === '4-4-2'
-              ? 1.2
-              : 1.2;
-  return { key, defenders, midfielders, attackers, wingCover, attackBias, defenseBias, midfieldBias };
+
+  const avgHeight = slots.length > 0 ? sumX / slots.length : 45;
+  const lineDepth = slots.length > 0 ? maxX - minX : 60;
+  const compactness = clamp((50 - avgHeight) / 7, 0, 1);
+  const twoBankSolidity =
+    backline >= 4 && midBankLine >= 3 ? Math.min(1, (midBankLine - 2) * 0.25) : 0;
+
+  const defensiveProtection =
+    (backline - 3) * 0.36 +
+    (cbs - 2) * 0.36 +
+    pivots * 0.28 +
+    Math.max(0, deepCentralMids - pivots) * 0.14 +
+    compactness * 0.28 +
+    twoBankSolidity * 0.3 +
+    (wideDef >= 2 ? 0.1 : 0);
+
+  const midfieldOccupation =
+    centralMids * 0.4 +
+    Math.max(0, totalMidBand - centralMids) * 0.15 +
+    (deepCentralMids >= 2 ? 0.22 : 0) +
+    (midBankLine >= 3 ? 0.12 : 0);
+
+  const betweenLinesPresence =
+    betweenLines * 0.45 + meiCount * 0.3 + (highAttackers >= 3 ? 0.15 : 0);
+
+  const offensiveWidth = wideAtk * 0.4 + highWingbacks * 0.26 + (wingCover >= 4 ? 0.2 : 0);
+
+  const verticality = clamp((lineDepth - 58) / 8, 0, 1);
+  const transitionCapability =
+    Math.min(highAttackers, 3) * 0.28 +
+    Math.min(strikers, 2) * 0.24 +
+    wideAtk * 0.2 +
+    (forwardLine >= 3 ? 0.18 : 0) +
+    verticality * 0.14;
+
+  const attackRating =
+    highAttackers * 0.44 +
+    strikers * 0.18 +
+    betweenLinesPresence * 0.26 +
+    offensiveWidth * 0.28 +
+    Math.max(0, (avgHeight - 44) * 0.06);
+
+  const defenseRating =
+    defensiveProtection * 0.9 +
+    (wingCover >= 4 ? 0.12 : 0) -
+    Math.max(0, highAttackers - 2) * 0.22;
+
+  const midfieldRating =
+    midfieldOccupation * 0.68 + betweenLinesPresence * 0.22 + (pivots >= 1 ? 0.1 : 0);
+
+  const profile: FormationStructureProfile = {
+    key,
+    defenders,
+    midfielders,
+    attackers,
+    wingCover,
+    lineDepth,
+    avgHeight,
+    defensiveProtection,
+    midfieldOccupation,
+    betweenLinesPresence,
+    offensiveWidth,
+    transitionCapability,
+    attackRating,
+    defenseRating,
+    midfieldRating,
+  };
+  FORMATION_PROFILE_CACHE.set(key, profile);
+  return profile;
 }
 
-function estimateFormationCompatibility(
+/**
+ * Evaluates a target formation using the exact same globally optimal bitmask DP
+ * executed by `matchSimulationEngine.ts` (zero duplication, zero RNG).
+ */
+export function evaluateFormationCompatibilityDetailed(
+  activePlayers: readonly CoachPerceivedPlayer[],
+  formation: FormationKey,
+): FormationAssignmentEvaluation {
+  const eligible = activePlayers.filter((p) => !p.incapacitated);
+  return evaluateFormationAssignment(
+    eligible.map((p) => ({
+      id: p.playerId,
+      position: p.naturalPosition,
+      secondaryPositions: p.secondaryPositions,
+      positionFamiliarity: p.positionFamiliarity,
+      overall: p.overall,
+      slotIndex: p.slotIndex,
+      slotPos: p.matchPosition,
+      role: p.assignedRole,
+    })),
+    formation,
+  );
+}
+
+export function estimateFormationCompatibility(
   activePlayers: readonly CoachPerceivedPlayer[],
   formation: FormationKey,
 ): number {
-  const slots = FORMATION_SLOTS[formation];
-  if (activePlayers.length === 0 || !slots) return 0;
-
-  const remainingSlots = new Set<number>(slots.map((s) => s.slotIndex));
-  let totalFit = 0;
-  const sorted = [...activePlayers].sort((a, b) => {
-    const aGk = a.naturalPosition === 'GOL' ? 0 : 1;
-    const bGk = b.naturalPosition === 'GOL' ? 0 : 1;
-    return aGk - bGk;
-  });
-
-  for (const p of sorted) {
-    let bestSlot = -1;
-    let bestFit = -1;
-    for (const sIdx of remainingSlots) {
-      const slotPos = slots[sIdx].position;
-      const fit = evaluatePositionalFit(
-        {
-          position: p.naturalPosition,
-          secondaryPositions: p.secondaryPositions,
-          positionFamiliarity: p.positionFamiliarity,
-        },
-        slotPos,
-      ).fitFactor;
-      if (fit > bestFit) {
-        bestFit = fit;
-        bestSlot = sIdx;
-      }
-    }
-    if (bestSlot >= 0) {
-      remainingSlots.delete(bestSlot);
-      totalFit += bestFit;
-    }
-  }
-
-  return totalFit / Math.max(1, sorted.length);
+  return evaluateFormationCompatibilityDetailed(activePlayers, formation).averageFit;
 }
 
 function findBestBenchReplacement(
@@ -1560,11 +1648,34 @@ function evaluateAndSelectDecision(
 
   if (hasStructuralTrigger) {
     const currentProfile = describeFormation(obs.formation);
-    // Uses observed opponent width (NOT leaked tactics!)
+    let currentEval: FormationAssignmentEvaluation | null = null;
+
+    // Context needs derived strictly from observed match signals and scoreline
+    const needAttack =
+      (scoreDiff < 0 && minute >= 50) ||
+      (lowCreationDiag !== undefined && lowCreationDiag.severity >= 54 && scoreDiff <= 0);
+    const needDefense =
+      (scoreDiff > 0 && minute >= 65) ||
+      (defPressDiag !== undefined && defPressDiag.severity >= 54);
+    const needMidfield = midDiag !== undefined && midDiag.severity >= 52;
     const wideExposure =
       defPressDiag !== undefined &&
       defPressDiag.severity >= 50 &&
       obs.opponentSignals.perceivedWidth === 'larga';
+    const opponentDeepBlock =
+      lowCreationDiag !== undefined &&
+      lowCreationDiag.severity >= 52 &&
+      obs.opponentSignals.perceivedMentality === 'defensiva';
+    const opponentOpenHigh =
+      obs.opponentSignals.perceivedPressing === 'gegenpress' ||
+      obs.opponentSignals.perceivedMentality === 'ofensiva' ||
+      obs.opponentSignals.perceivedMentality === 'pressao_total';
+    const needBetweenLines =
+      (lowCreationDiag !== undefined && lowCreationDiag.severity >= 54 && scoreDiff <= 0) ||
+      opponentDeepBlock;
+    const needTransition =
+      (scoreDiff > 0 && minute >= 60 && opponentOpenHigh) ||
+      (scoreDiff === 0 && opponentOpenHigh && defPressDiag !== undefined && defPressDiag.severity >= 50);
 
     for (const targetKey of AVAILABLE_FORMATIONS) {
       if (targetKey === obs.formation) continue;
@@ -1581,65 +1692,177 @@ function evaluateAndSelectDecision(
       }
 
       const targetProfile = describeFormation(targetKey);
-      const squadFit = estimateFormationCompatibility(obs.onPitchPlayers, targetKey);
-      if (squadFit < 0.79) continue;
+      const atkDelta = targetProfile.attackRating - currentProfile.attackRating;
+      const defDelta = targetProfile.defenseRating - currentProfile.defenseRating;
+      const midDelta = targetProfile.midfieldRating - currentProfile.midfieldRating;
+      const btwnDelta = targetProfile.betweenLinesPresence - currentProfile.betweenLinesPresence;
+      const widthDelta = targetProfile.offensiveWidth - currentProfile.offensiveWidth;
+      const transDelta = targetProfile.transitionCapability - currentProfile.transitionCapability;
+      const wingDelta = targetProfile.wingCover - currentProfile.wingCover;
+      const heightDelta = targetProfile.avgHeight - currentProfile.avgHeight;
 
-      let benefit = 18;
+      let benefit = 19;
       const reasonParts: string[] = [];
 
-      if ((scoreDiff < 0 && minute >= 50) || (lowCreationDiag && lowCreationDiag.severity >= 54 && scoreDiff <= 0)) {
-        const atkGain = targetProfile.attackBias - currentProfile.attackBias;
-        if (atkGain > 0) {
-          benefit += atkGain * 14 + (scoreDiff < 0 ? 12 : 4);
-          reasonParts.push('mais presença ofensiva');
-        } else if (atkGain < 0) {
-          benefit -= 14;
-        }
+      // --- Contextual gains ---
+      if (needAttack && atkDelta > 0) {
+        const urgencyBoost = scoreDiff < 0 ? 13 : 4;
+        benefit += atkDelta * 16 + urgencyBoost;
+        reasonParts.push('mais presença ofensiva');
       }
 
-      if ((scoreDiff > 0 && minute >= 65) || (defPressDiag && defPressDiag.severity >= 54)) {
-        const defGain = targetProfile.defenseBias - currentProfile.defenseBias;
-        if (defGain > 0) {
-          benefit += defGain * 12 + (scoreDiff > 0 ? 9 : 4);
-          reasonParts.push('maior proteção defensiva');
-        } else if (defGain < 0 && scoreDiff > 0) {
-          benefit -= 14;
-        }
+      if (needDefense && defDelta > 0) {
+        const urgencyBoost = scoreDiff > 0 ? 12 : 6;
+        benefit += defDelta * 18 + urgencyBoost;
+        reasonParts.push('maior proteção defensiva');
       }
 
-      if (midDiag && midDiag.severity >= 52) {
-        const midGain = targetProfile.midfieldBias - currentProfile.midfieldBias;
-        if (midGain > 0) {
-          benefit += midGain * 13 + midDiag.severity * 0.2;
-          reasonParts.push('equilíbrio numérico no meio-campo');
-        }
+      if (needMidfield && midDelta > 0) {
+        benefit += midDelta * 14 + (midDiag?.severity ?? 52) * 0.16;
+        reasonParts.push('controle do meio-campo');
       }
 
-      if (wideExposure) {
-        const wingGain = targetProfile.wingCover - currentProfile.wingCover;
-        if (wingGain > 0) {
-          benefit += wingGain * 8;
-          reasonParts.push('melhor cobertura nos corredores');
-        }
+      if (needBetweenLines && btwnDelta > 0) {
+        benefit += btwnDelta * (opponentDeepBlock ? 12 : 7);
+        reasonParts.push('jogo entrelinhas');
+      }
+
+      if (wideExposure && wingDelta > 0) {
+        benefit += wingDelta * 8;
+        reasonParts.push('melhor cobertura nos corredores');
+      } else if (opponentDeepBlock && widthDelta > 0) {
+        benefit += widthDelta * 7;
+        reasonParts.push('amplitude ofensiva');
+      }
+
+      if (needTransition && transDelta > 0) {
+        benefit += transDelta * 11 + (scoreDiff > 0 ? 4 : 0);
+        reasonParts.push('transição rápida');
       }
 
       if (reasonParts.length === 0) continue;
 
-      benefit += (squadFit - 0.85) * 60;
-      let styleAlign = getStyleBias(profile.style, traits, 'formation_change', scoreDiff, minute);
-      if (targetKey === profile.preferredFormation) styleAlign += 6;
-      if (profile.style === 'Ofensivo') {
-        styleAlign += (targetProfile.attackBias - currentProfile.attackBias) * 4;
-      } else if (profile.style === 'Defesa Sólida') {
-        styleAlign += (targetProfile.defenseBias - currentProfile.defenseBias) * 4;
-      } else if (profile.style === 'Posse & Base') {
-        styleAlign += (targetProfile.midfieldBias - currentProfile.midfieldBias) * 4;
+      // Lazy-compute shared optimal assignment DP only for relevant candidate formations
+      if (currentEval === null) {
+        currentEval = evaluateFormationCompatibilityDetailed(obs.onPitchPlayers, obs.formation);
+      }
+      const targetEval = evaluateFormationCompatibilityDetailed(obs.onPitchPlayers, targetKey);
+      const squadFit = targetEval.averageFit;
+      const weightedFit = targetEval.qualityWeightedFit;
+      if (squadFit < 0.79 || weightedFit < 0.79) continue;
+
+      // --- Explicit structural losses / trade-offs introduced by the change ---
+      let structuralLoss = 0;
+
+      // Losing defensive protection always carries a cost; severe when leading or under pressure
+      if (defDelta < 0) {
+        const defLossWeight =
+          scoreDiff > 0
+            ? 22
+            : defPressDiag && defPressDiag.severity >= 52
+              ? 18
+              : scoreDiff === 0
+                ? 9
+                : 4;
+        structuralLoss += Math.abs(defDelta) * defLossWeight;
       }
 
+      // Losing midfield occupation hurts strongly when fighting for midfield control
+      if (midDelta < 0) {
+        const midLossWeight =
+          midDiag && midDiag.severity >= 50 ? 18 : scoreDiff >= 0 ? 7 : 4;
+        structuralLoss += Math.abs(midDelta) * midLossWeight;
+      }
+
+      // Losing attacking presence hurts strongly when chasing or struggling to create
+      if (atkDelta < 0) {
+        const atkLossWeight =
+          scoreDiff < 0
+            ? 20
+            : lowCreationDiag && lowCreationDiag.severity >= 50
+              ? 14
+              : scoreDiff === 0
+                ? 5
+                : 2;
+        structuralLoss += Math.abs(atkDelta) * atkLossWeight;
+      }
+
+      // Losing flank coverage hurts sharply only when opponent attacks wide
+      if (wingDelta < 0) {
+        structuralLoss += Math.abs(wingDelta) * (wideExposure ? 9 : 1.0);
+      }
+
+      // Losing offensive width hurts against deep blocks or when trailing
+      if (widthDelta < 0 && (opponentDeepBlock || scoreDiff < 0)) {
+        structuralLoss += Math.abs(widthDelta) * (opponentDeepBlock ? 8 : 4);
+      }
+
+      // Losing between-lines presence hurts against deep blocks / low creation
+      if (btwnDelta < 0 && needBetweenLines) {
+        structuralLoss += Math.abs(btwnDelta) * 8;
+      }
+
+      // Losing transition outlets hurts when protecting a lead against high pressure
+      if (transDelta < 0 && (needTransition || (scoreDiff > 0 && opponentOpenHigh))) {
+        structuralLoss += Math.abs(transDelta) * 7;
+      }
+
+      // Pushing the team block higher up the pitch while under defensive pressure adds vulnerability
+      if (defPressDiag && defPressDiag.severity >= 54 && heightDelta > 0.5) {
+        structuralLoss += heightDelta * 2.2;
+      }
+
+      benefit -= structuralLoss;
+
+      // Squad compatibility and player quality weighting from the EXACT DP execution
+      // (relative to current squad fit so switching off a natural shape isn't double-penalized)
+      benefit += (weightedFit - 0.85) * 65 - (currentEval.qualityWeightedFit - weightedFit) * 18;
+
+      // Style & preferred formation alignment (influential, never absolute)
+      let styleAlign = getStyleBias(profile.style, traits, 'formation_change', scoreDiff, minute);
+      if (targetKey === profile.preferredFormation) {
+        const contradicted =
+          (scoreDiff < 0 && atkDelta < -0.4) || (scoreDiff > 0 && defDelta < -0.4);
+        styleAlign += contradicted ? 3 : 8;
+      }
+      if (profile.style === 'Ofensivo') {
+        styleAlign +=
+          atkDelta * 4.5 + widthDelta * 2.5 + btwnDelta * 2.0;
+      } else if (profile.style === 'Defesa Sólida') {
+        styleAlign +=
+          defDelta * 4.5 + transDelta * 2.5;
+      } else if (profile.style === 'Posse & Base') {
+        styleAlign +=
+          midDelta * 4.5 + btwnDelta * 2.5;
+      } else {
+        // Equilibrado favors cohesive shapes without extreme weaknesses
+        const targetMinWeakness = Math.min(
+          targetProfile.defenseRating,
+          targetProfile.midfieldRating,
+          targetProfile.attackRating,
+        );
+        const currentMinWeakness = Math.min(
+          currentProfile.defenseRating,
+          currentProfile.midfieldRating,
+          currentProfile.attackRating,
+        );
+        styleAlign += (targetMinWeakness - currentMinWeakness) * 5;
+      }
+
+      // Reorganization cost reflects real player shuffling & role changes from the DP assignment
+      const shuffledFraction = 1 - targetEval.positionRetentionRate;
+      const roleChangeFraction = 1 - targetEval.roleRetentionRate;
       const disruptionCost =
-        10 + (obs.tacticalTransitionInProgress ? 8 : 0) + (squadFit < 0.86 ? (0.86 - squadFit) * 110 : 0);
+        7 +
+        shuffledFraction * 7 +
+        roleChangeFraction * 4 +
+        (obs.tacticalTransitionInProgress ? 8 : 0) +
+        (weightedFit < 0.88 ? (0.88 - weightedFit) * 105 : 0);
+
       decision.reason = `Mudança de formação para ${targetKey} buscando ${reasonParts.join(' e ')}.`;
-      decision.confidence = round2(clamp(0.54 + (squadFit - 0.8) * 1.1, 0.4, 0.92));
+      decision.confidence = round2(
+        clamp(0.52 + (weightedFit - 0.8) * 1.0 + targetEval.roleRetentionRate * 0.08, 0.4, 0.92),
+      );
 
       candidates.push({
         decision,
@@ -1648,7 +1871,7 @@ function evaluateAndSelectDecision(
         opportunityCost: formationChangesUsed >= 1 ? 8 : 0,
         styleAlignment: styleAlign,
         historyAdjustment: computeHistoryConsequenceAdjustment(previousRecords, decision, normJudgment),
-        rationale: `${decision.reason} (compatibilidade estimada ${(squadFit * 100).toFixed(0)}%)`,
+        rationale: `${decision.reason} (compatibilidade estimada ${(squadFit * 100).toFixed(0)}%, ponderada ${(weightedFit * 100).toFixed(0)}%, retenção de função ${(targetEval.roleRetentionRate * 100).toFixed(0)}%)`,
         confidence: decision.confidence,
         tag: 'formation_change',
       });

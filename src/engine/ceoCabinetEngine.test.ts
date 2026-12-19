@@ -493,80 +493,192 @@ describe('Etapa 4 — Gabinete do CEO (Agregação, Priorização, Autonomia e A
     assert.ok(nextCab.objectives.every((o) => o.season === state.season + 1));
   });
 
-  it('11. getBlockingUrgentCEODecisions flags urgent and expiring-deadline CEO choices until resolved, excluding passive CFO alerts', () => {
+  it('11. pending decisions are urgent and blocking only during their last week to choose', () => {
     let state = createNewGameState('flamengo', undefined, { worldSeed: 8011 });
     state = ensureFinancialGovernanceFields(state);
     const clubId = state.userClubId;
 
-    // Clear any initial proposals and incoming offers, and set low balance
+    // Pick a squad player for loan buy option check
+    const loanedPlayer = Object.values(state.players).find(
+      (p) => p.clubId === clubId && p.squadLevel !== 'youth',
+    )!;
+
+    const originClubId = Object.keys(state.clubs).find((id) => id !== clubId)!;
+    const originClubName = state.clubs[originClubId].name;
+    const loanClubName = state.clubs[clubId].name;
     state = {
       ...state,
       proposals: [],
       autonomousMarket: state.autonomousMarket
-        ? { ...state.autonomousMarket, incomingOffers: [] }
+        ? { ...state.autonomousMarket, incomingOffers: [], agentPitches: [] }
         : state.autonomousMarket,
+      behaviorSystem: state.behaviorSystem
+        ? { ...state.behaviorSystem, pendingSituations: [] }
+        : state.behaviorSystem,
       clubs: {
         ...state.clubs,
         [clubId]: {
           ...state.clubs[clubId],
-          balance: 100_000, // deliberately low to trigger passive CFO alert_cash_reserve
+          balance: 100_000, // triggers passive CFO alert_cash_reserve
+        },
+      },
+      players: {
+        ...state.players,
+        [loanedPlayer.id]: {
+          ...loanedPlayer,
+          activeLoan: {
+            id: 'loan_test_opt',
+            originClubId,
+            originClubName,
+            loanClubId: clubId,
+            loanClubName,
+            type: 'opcao_compra',
+            status: 'opcao_pendente',
+            startSeason: state.season,
+            startRound: 1,
+            endSeason: state.season,
+            endRound: state.totalRounds,
+            wageSharePct: 1,
+            loanFee: 0,
+            buyFee: 500_000,
+            optionDecision: 'pendente',
+            optionDeadlineSeason: state.season,
+            optionDeadlineRound: state.currentRound + 2,
+          },
         },
       },
     };
 
-    // Passive CFO critical alert alone should NOT block advancing
+    // Passive CFO critical alert and non-expiring loan option should NOT be urgent or block
+    let cab = buildCEOCabinetData(state);
+    assert.ok(cab.pendingDecisions.every((d) => d.priority !== 'urgente'));
     assert.equal(getBlockingUrgentCEODecisions(state).length, 0);
 
-    // Add a non-urgent proposal with plenty of time left
+    // Add a proposal expiring next week (currentRound + 1) and a high-urgency situation expiring in +2 weeks
     state = {
       ...state,
       proposals: [
         {
-          id: 'prop_non_urgent',
-          npcId: 'npc_coach',
-          senderName: state.owner.coach.name,
-          senderRole: 'Treinador',
-          type: 'coach_request',
-          title: 'Programa opcional de vídeo',
-          description: 'Análise complementar sem urgência.',
-          cost: 1_000,
-          round: state.currentRound,
-          expiresRound: state.currentRound + 5,
-          status: 'pendente',
-        },
-      ],
-    };
-    assert.equal(getBlockingUrgentCEODecisions(state).length, 0);
-
-    // Add an expiring proposal (deadline in next round)
-    state = {
-      ...state,
-      proposals: [
-        ...state.proposals,
-        {
-          id: 'prop_expiring',
+          id: 'prop_next_week',
           npcId: 'npc_director',
           senderName: 'Diretor',
           senderRole: 'Diretor de Futebol',
-          type: 'coach_request',
-          title: 'Renovação de convênio médico',
-          description: 'Prazo final se encerrando.',
-          cost: 1_000,
+          type: 'transfer_recommendation',
+          title: 'Indicação ainda com prazo',
+          description: 'Ainda há mais uma semana para responder.',
+          cost: 500_000, // > 25% of balance
           round: state.currentRound,
           expiresRound: state.currentRound + 1,
           status: 'pendente',
         },
       ],
+      behaviorSystem: state.behaviorSystem
+        ? {
+            ...state.behaviorSystem,
+            pendingSituations: [
+              {
+                id: 'sit_not_last_week',
+                targetType: 'player',
+                entityId: loanedPlayer.id,
+                entityName: loanedPlayer.name,
+                entitySubtitle: 'Atleta',
+                kind: 'reserva_insatisfeito',
+                headline: 'Insatisfação mas ainda com prazo',
+                summary: 'Atleta quer conversar mas ainda tem prazo.',
+                urgency: 'alta',
+                createdSeason: state.season,
+                createdRound: state.currentRound,
+                expiresRound: state.currentRound + 2,
+                resolved: false,
+              },
+            ],
+          }
+        : state.behaviorSystem,
+    };
+
+    cab = buildCEOCabinetData(state);
+    assert.equal(
+      cab.pendingDecisions.find((d) => d.proposalId === 'prop_next_week')?.priority,
+      'importante',
+    );
+    assert.equal(
+      cab.pendingDecisions.find((d) => d.id === 'sit_sit_not_last_week')?.priority,
+      'importante',
+    );
+    assert.equal(getBlockingUrgentCEODecisions(state).length, 0);
+
+    // Add a proposal AND a situation whose deadline IS the current round (last week!)
+    state = {
+      ...state,
+      proposals: [
+        ...state.proposals,
+        {
+          id: 'prop_last_week',
+          npcId: 'npc_director',
+          senderName: 'Diretor',
+          senderRole: 'Diretor de Futebol',
+          type: 'coach_request',
+          title: 'Renovação de convênio médico',
+          description: 'Última semana para decidir.',
+          cost: 1_000,
+          round: state.currentRound,
+          expiresRound: state.currentRound,
+          status: 'pendente',
+        },
+      ],
+      behaviorSystem: state.behaviorSystem
+        ? {
+            ...state.behaviorSystem,
+            pendingSituations: [
+              ...state.behaviorSystem.pendingSituations,
+              {
+                id: 'sit_last_week',
+                targetType: 'player',
+                entityId: loanedPlayer.id,
+                entityName: loanedPlayer.name,
+                entitySubtitle: 'Atleta',
+                kind: 'reserva_insatisfeito',
+                headline: 'Conversa no último prazo',
+                summary: 'Última semana para responder ao atleta.',
+                urgency: 'media',
+                createdSeason: state.season,
+                createdRound: state.currentRound - 2,
+                expiresRound: state.currentRound,
+                resolved: false,
+              },
+            ],
+          }
+        : state.behaviorSystem,
     };
 
     const blocking = getBlockingUrgentCEODecisions(state);
-    assert.equal(blocking.length, 1);
-    assert.equal(blocking[0].proposalId, 'prop_expiring');
-    assert.equal(blocking[0].priority, 'urgente');
-    assert.equal(blocking[0].isDeadlineExpiring, true);
+    assert.equal(blocking.length, 2);
+    assert.ok(blocking.every((d) => d.priority === 'urgente' && d.isDeadlineExpiring === true));
+    assert.ok(blocking.some((d) => d.proposalId === 'prop_last_week'));
+    assert.ok(blocking.some((d) => d.id === 'sit_sit_last_week'));
 
-    // Resolving the expiring proposal clears the block
-    const resolvedState = resolveExecutiveProposal(state, 'prop_expiring', false);
-    assert.equal(getBlockingUrgentCEODecisions(resolvedState).length, 0);
+    // Also verify opcao_pendente loan buy option becomes urgent & blocking in its last week
+    state = {
+      ...state,
+      players: {
+        ...state.players,
+        [loanedPlayer.id]: {
+          ...state.players[loanedPlayer.id],
+          activeLoan: {
+            ...state.players[loanedPlayer.id].activeLoan!,
+            optionDeadlineRound: state.currentRound,
+          },
+        },
+      },
+    };
+    assert.ok(
+      getBlockingUrgentCEODecisions(state).some((d) => d.loanPlayerId === loanedPlayer.id),
+    );
+
+    // Resolving the last-week proposal removes it from blocking
+    const resolvedState = resolveExecutiveProposal(state, 'prop_last_week', false);
+    assert.ok(
+      !getBlockingUrgentCEODecisions(resolvedState).some((d) => d.proposalId === 'prop_last_week'),
+    );
   });
 });

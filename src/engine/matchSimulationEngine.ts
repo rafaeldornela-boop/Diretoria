@@ -28,13 +28,16 @@ import {
   COMPATIBLE_ROLES_BY_POSITION,
   FORMATION_SLOTS,
   FormationSlot,
+  FormationSlotAssignment,
   autoPickBestLineup,
+  computeOptimalFormationAssignmentsFromProfiles,
   computeTacticalMetrics,
   evaluatePositionalFit,
   getAdjustedSlotCoordinates,
   getPositionFitFactor,
   isRoleCompatibleWithPosition,
 } from './tacticsEngine';
+export type { FormationSlotAssignment } from './tacticsEngine';
 import { isSeniorSquadPlayer } from './worldPopulationEngine';
 import type { MatchBehavioralModifiers } from './playerBehaviorEngine';
 import type {
@@ -2110,121 +2113,28 @@ export function computeIndividualAdjustmentFactor(execution: number): number {
   return 1 - (1 - execFactor) * 0.05;
 }
 
-export interface FormationSlotAssignment {
-  slotIndex: number;
-  playerId: string;
-  role: PlayerRole;
-  fitFactor: number;
-}
-
-function popcount32(x: number): number {
-  let v = x;
-  v -= (v >>> 1) & 0x55555555;
-  v = (v & 0x33333333) + ((v >>> 2) & 0x33333333);
-  return (((v + (v >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
-}
-
 /**
  * Globally optimal, deterministic assignment of active on-pitch players (n <= 11)
- * to distinct slots of `targetFormation` (m = 11) via exact bitmask DP.
- * - Maximizes total positional compatibility across the entire team (not greedy).
- * - Uses zero RNG and never drops or duplicates players.
- * - Leaves remaining slots empty when n < 11 (e.g., after a red card).
- * - Preserves each player's previous role when compatible with the assigned slot;
- *   otherwise falls back to the slot's defaultRole.
+ * to distinct slots of `targetFormation` (m = 11) via the shared bitmask DP in
+ * `tacticsEngine.ts`. Guarantees 1:1 parity with `coachDecisionEngine.ts`.
  */
 export function computeOptimalFormationAssignments(
   activePlayers: readonly Pick<SimPlayerState, 'player' | 'slotIndex' | 'slotPos' | 'role'>[],
   targetFormation: FormationKey,
 ): FormationSlotAssignment[] {
-  const slots = FORMATION_SLOTS[targetFormation];
-  if (!slots || slots.length === 0 || activePlayers.length === 0) {
-    return [];
-  }
-
-  // Deterministic ordering: GK first, then current slotIndex, then player id
-  const ordered = [...activePlayers].sort((a, b) => {
-    const aGk = a.player.position === 'GOL' || a.slotPos === 'GOL' ? 0 : 1;
-    const bGk = b.player.position === 'GOL' || b.slotPos === 'GOL' ? 0 : 1;
-    if (aGk !== bGk) return aGk - bGk;
-    if (a.slotIndex !== b.slotIndex) return a.slotIndex - b.slotIndex;
-    return a.player.id < b.player.id ? -1 : a.player.id > b.player.id ? 1 : 0;
-  });
-
-  const m = slots.length;
-  const n = Math.min(ordered.length, m);
-  const scoreMatrix: number[][] = Array.from({ length: n }, (_, pi) => {
-    const p = ordered[pi];
-    const isGk = p.player.position === 'GOL';
-    return slots.map((slot) => {
-      const fit = getPositionFitFactor(p.player, slot.position);
-      const gkAlignment = isGk === (slot.position === 'GOL') ? 0 : -1.0;
-      const keepPosBonus = slot.position === p.slotPos ? 0.02 : 0;
-      const keepRoleBonus = isRoleCompatibleWithPosition(p.role, slot.position) ? 0.01 : 0;
-      return fit + gkAlignment + keepPosBonus + keepRoleBonus;
-    });
-  });
-
-  const totalStates = 1 << m;
-  const dp = new Float64Array(totalStates);
-  const parentSlot = new Int8Array(totalStates);
-  dp.fill(-Infinity);
-  parentSlot.fill(-1);
-  dp[0] = 0;
-
-  for (let mask = 0; mask < totalStates; mask++) {
-    const cur = dp[mask];
-    if (cur === -Infinity) continue;
-    const k = popcount32(mask);
-    if (k >= n) continue;
-
-    const row = scoreMatrix[k];
-    for (let s = 0; s < m; s++) {
-      const bit = 1 << s;
-      if ((mask & bit) !== 0) continue;
-      const nextMask = mask | bit;
-      const cand = cur + row[s];
-      if (cand > dp[nextMask] + 1e-12) {
-        dp[nextMask] = cand;
-        parentSlot[nextMask] = s;
-      }
-    }
-  }
-
-  let bestMask = -1;
-  let bestScore = -Infinity;
-  for (let mask = 0; mask < totalStates; mask++) {
-    if (popcount32(mask) === n && dp[mask] > bestScore + 1e-12) {
-      bestScore = dp[mask];
-      bestMask = mask;
-    }
-  }
-
-  const assignedSlots = new Array<number>(n);
-  let cursor = bestMask;
-  for (let k = n - 1; k >= 0; k--) {
-    const s = parentSlot[cursor];
-    assignedSlots[k] = s;
-    cursor &= ~(1 << s);
-  }
-
-  const result: FormationSlotAssignment[] = [];
-  for (let k = 0; k < n; k++) {
-    const p = ordered[k];
-    const slotIndex = assignedSlots[k];
-    const slot = slots[slotIndex];
-    const role: PlayerRole = isRoleCompatibleWithPosition(p.role, slot.position)
-      ? p.role
-      : slot.defaultRole;
-    result.push({
-      slotIndex,
-      playerId: p.player.id,
-      role,
-      fitFactor: getPositionFitFactor(p.player, slot.position),
-    });
-  }
-
-  return result.sort((a, b) => a.slotIndex - b.slotIndex);
+  return computeOptimalFormationAssignmentsFromProfiles(
+    activePlayers.map((p) => ({
+      id: p.player.id,
+      position: p.player.position,
+      secondaryPositions: p.player.secondaryPositions,
+      positionFamiliarity: p.player.positionFamiliarity,
+      overall: p.player.overall,
+      slotIndex: p.slotIndex,
+      slotPos: p.slotPos,
+      role: p.role,
+    })),
+    targetFormation,
+  );
 }
 
 function updatePendingCoachConsequences(

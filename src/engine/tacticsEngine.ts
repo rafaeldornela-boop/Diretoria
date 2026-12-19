@@ -562,3 +562,263 @@ export function computeTacticalMetrics(
     passingLinks: passingLinks.slice(0, 18),
   };
 }
+
+export interface FormationAssignmentCandidate {
+  id: string;
+  position: Position;
+  secondaryPositions?: readonly Position[];
+  positionFamiliarity?: Partial<Record<Position, number>>;
+  overall?: number;
+  slotIndex: number;
+  slotPos: Position;
+  role: PlayerRole;
+}
+
+export interface FormationSlotAssignment {
+  slotIndex: number;
+  playerId: string;
+  role: PlayerRole;
+  fitFactor: number;
+}
+
+export interface FormationAssignmentEvaluation {
+  assignments: FormationSlotAssignment[];
+  averageFit: number;
+  qualityWeightedFit: number;
+  roleRetentionRate: number;
+  positionRetentionRate: number;
+  averageEffectiveOverall: number;
+}
+
+function popcount32(x: number): number {
+  let v = x;
+  v -= (v >>> 1) & 0x55555555;
+  v = (v & 0x33333333) + ((v >>> 2) & 0x33333333);
+  return (((v + (v >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
+}
+
+const MAX_SLOTS_SUPPORTED = 11;
+const MAX_DP_STATES = 1 << MAX_SLOTS_SUPPORTED;
+const POPCOUNT_11 = new Uint8Array(MAX_DP_STATES);
+for (let i = 1; i < MAX_DP_STATES; i++) {
+  POPCOUNT_11[i] = POPCOUNT_11[i >> 1] + (i & 1);
+}
+const DP_SCRATCH = new Float64Array(MAX_DP_STATES);
+const PARENT_SCRATCH = new Int8Array(MAX_DP_STATES);
+
+/**
+ * Shared, globally optimal, deterministic assignment of active on-pitch players (n <= 11)
+ * to distinct slots of `targetFormation` (m = 11) via exact bitmask DP.
+ * - Single source of truth used by both `coachDecisionEngine.ts` (evaluation) and
+ *   `matchSimulationEngine.ts` (execution).
+ * - Maximizes total positional compatibility across the entire team (not greedy).
+ * - Uses zero RNG, deduplicates player IDs defensively, and leaves slots empty when n < 11.
+ * - Preserves each player's previous role when compatible with the assigned slot;
+ *   otherwise falls back to the slot's defaultRole.
+ */
+export function computeOptimalFormationAssignmentsFromProfiles(
+  activePlayers: readonly FormationAssignmentCandidate[],
+  targetFormation: FormationKey,
+): FormationSlotAssignment[] {
+  const slots = FORMATION_SLOTS[targetFormation];
+  if (!slots || slots.length === 0 || activePlayers.length === 0) {
+    return [];
+  }
+
+  // Deduplicate defensively by player ID (first occurrence wins after deterministic sort)
+  const sorted = [...activePlayers].sort((a, b) => {
+    const aGk = a.position === 'GOL' || a.slotPos === 'GOL' ? 0 : 1;
+    const bGk = b.position === 'GOL' || b.slotPos === 'GOL' ? 0 : 1;
+    if (aGk !== bGk) return aGk - bGk;
+    if (a.slotIndex !== b.slotIndex) return a.slotIndex - b.slotIndex;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
+
+  const ordered: FormationAssignmentCandidate[] = [];
+  const seenIds = new Set<string>();
+  for (const cand of sorted) {
+    if (seenIds.has(cand.id)) continue;
+    seenIds.add(cand.id);
+    ordered.push(cand);
+  }
+
+  const m = slots.length;
+  const n = Math.min(ordered.length, m);
+  if (n === 0) return [];
+
+  // Fast exact path: when there is a single GOL slot and a single natural GOL candidate,
+  // locking them guarantees the exact same global optimum (gkAlignment penalty is -1.0)
+  // while halving DP states from 2^11 (2048) to 2^10 (1024).
+  const gkSlotIdx = slots.findIndex((s) => s.position === 'GOL');
+  const gkCandidates = ordered.filter((p) => p.position === 'GOL');
+  const canLockGk =
+    gkSlotIdx >= 0 &&
+    gkCandidates.length === 1 &&
+    slots.filter((s) => s.position === 'GOL').length === 1;
+
+  const fixedAssignments: FormationSlotAssignment[] = [];
+  const dpPlayers = canLockGk
+    ? ordered.filter((p) => p.position !== 'GOL')
+    : ordered;
+  const dpSlots = canLockGk
+    ? slots.filter((_, idx) => idx !== gkSlotIdx)
+    : slots;
+
+  if (canLockGk) {
+    const gk = gkCandidates[0];
+    const slot = slots[gkSlotIdx];
+    const role: PlayerRole = isRoleCompatibleWithPosition(gk.role, slot.position)
+      ? gk.role
+      : slot.defaultRole;
+    fixedAssignments.push({
+      slotIndex: slot.slotIndex,
+      playerId: gk.id,
+      role,
+      fitFactor: evaluatePositionalFit(gk, slot.position).fitFactor,
+    });
+  }
+
+  const dm = dpSlots.length;
+  const dn = Math.min(dpPlayers.length, dm);
+  if (dn === 0) {
+    return fixedAssignments.sort((a, b) => a.slotIndex - b.slotIndex);
+  }
+
+  const scoreMatrix: number[][] = new Array(dn);
+  for (let pi = 0; pi < dn; pi++) {
+    const p = dpPlayers[pi];
+    const isGk = p.position === 'GOL';
+    const row = new Array<number>(dm);
+    for (let si = 0; si < dm; si++) {
+      const slot = dpSlots[si];
+      const fit = evaluatePositionalFit(p, slot.position).fitFactor;
+      const gkAlignment = isGk === (slot.position === 'GOL') ? 0 : -1.0;
+      const keepPosBonus = slot.position === p.slotPos ? 0.02 : 0;
+      const keepRoleBonus = isRoleCompatibleWithPosition(p.role, slot.position) ? 0.01 : 0;
+      row[si] = fit + gkAlignment + keepPosBonus + keepRoleBonus;
+    }
+    scoreMatrix[pi] = row;
+  }
+
+  const totalStates = 1 << dm;
+  const useScratch = dm <= MAX_SLOTS_SUPPORTED;
+  const dp = useScratch ? DP_SCRATCH : new Float64Array(totalStates);
+  const parentSlot = useScratch ? PARENT_SCRATCH : new Int8Array(totalStates);
+  dp.fill(-Infinity, 0, totalStates);
+  parentSlot.fill(-1, 0, totalStates);
+  dp[0] = 0;
+
+  for (let mask = 0; mask < totalStates; mask++) {
+    const cur = dp[mask];
+    if (cur === -Infinity) continue;
+    const k = useScratch ? POPCOUNT_11[mask] : popcount32(mask);
+    if (k >= dn) continue;
+
+    const row = scoreMatrix[k];
+    for (let s = 0; s < dm; s++) {
+      const bit = 1 << s;
+      if ((mask & bit) !== 0) continue;
+      const nextMask = mask | bit;
+      const cand = cur + row[s];
+      if (cand > dp[nextMask] + 1e-12) {
+        dp[nextMask] = cand;
+        parentSlot[nextMask] = s;
+      }
+    }
+  }
+
+  let bestMask = -1;
+  let bestScore = -Infinity;
+  for (let mask = 0; mask < totalStates; mask++) {
+    const k = useScratch ? POPCOUNT_11[mask] : popcount32(mask);
+    if (k === dn && dp[mask] > bestScore + 1e-12) {
+      bestScore = dp[mask];
+      bestMask = mask;
+    }
+  }
+
+  const assignedLocalSlots = new Array<number>(dn);
+  let cursor = bestMask;
+  for (let k = dn - 1; k >= 0; k--) {
+    const s = parentSlot[cursor];
+    assignedLocalSlots[k] = s;
+    cursor &= ~(1 << s);
+  }
+
+  const result: FormationSlotAssignment[] = [...fixedAssignments];
+  for (let k = 0; k < dn; k++) {
+    const p = dpPlayers[k];
+    const slot = dpSlots[assignedLocalSlots[k]];
+    const role: PlayerRole = isRoleCompatibleWithPosition(p.role, slot.position)
+      ? p.role
+      : slot.defaultRole;
+    result.push({
+      slotIndex: slot.slotIndex,
+      playerId: p.id,
+      role,
+      fitFactor: evaluatePositionalFit(p, slot.position).fitFactor,
+    });
+  }
+
+  return result.sort((a, b) => a.slotIndex - b.slotIndex);
+}
+
+/**
+ * Evaluates a target formation using the exact same optimal assignment executed by the engine,
+ * returning team-level compatibility, quality-weighted fit, and role/position retention metrics.
+ */
+export function evaluateFormationAssignment(
+  activePlayers: readonly FormationAssignmentCandidate[],
+  targetFormation: FormationKey,
+): FormationAssignmentEvaluation {
+  const slots = FORMATION_SLOTS[targetFormation];
+  if (!slots || slots.length === 0 || activePlayers.length === 0) {
+    return {
+      assignments: [],
+      averageFit: 0,
+      qualityWeightedFit: 0,
+      roleRetentionRate: 0,
+      positionRetentionRate: 0,
+      averageEffectiveOverall: 0,
+    };
+  }
+
+  const assignments = computeOptimalFormationAssignmentsFromProfiles(activePlayers, targetFormation);
+  const byId = new Map<string, FormationAssignmentCandidate>();
+  for (const p of activePlayers) {
+    if (!byId.has(p.id)) byId.set(p.id, p);
+  }
+
+  let fitSum = 0;
+  let weightSum = 0;
+  let weightedFitSum = 0;
+  let effOverallSum = 0;
+  let roleKeptCount = 0;
+  let posKeptCount = 0;
+
+  for (const a of assignments) {
+    const p = byId.get(a.playerId);
+    const slot = slots[a.slotIndex];
+    const ovr = p?.overall !== undefined && p.overall > 0 ? p.overall : 70;
+    fitSum += a.fitFactor;
+    weightSum += ovr;
+    weightedFitSum += a.fitFactor * ovr;
+    effOverallSum += a.fitFactor * ovr;
+    if (p && isRoleCompatibleWithPosition(p.role, slot.position)) {
+      roleKeptCount++;
+    }
+    if (p && p.slotPos === slot.position) {
+      posKeptCount++;
+    }
+  }
+
+  const count = Math.max(1, assignments.length);
+  return {
+    assignments,
+    averageFit: fitSum / count,
+    qualityWeightedFit: weightSum > 0 ? weightedFitSum / weightSum : fitSum / count,
+    roleRetentionRate: roleKeptCount / count,
+    positionRetentionRate: posKeptCount / count,
+    averageEffectiveOverall: effOverallSum / count,
+  };
+}
