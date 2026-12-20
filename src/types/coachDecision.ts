@@ -292,6 +292,14 @@ export type CoachDecision =
       targetSlotIndex?: number;
       targetPosition?: Position;
       targetRole?: PlayerRole;
+      /** Optional tactical formation resulting from an atomic reorganizing substitution. */
+      newFormation?: FormationKey;
+      /** Optional post-substitution slot distribution covering all active players atomically. */
+      slotAssignments?: Array<{
+        slotIndex: number;
+        playerId: string;
+        role?: PlayerRole;
+      }>;
       reason: string;
       confidence: number; // 0..1
     }

@@ -22,6 +22,7 @@ import type {
   Mentality,
   PassingStyle,
   PlayerRole,
+  PlayingProfile,
   Position,
   PressingStyle,
   TacticalMetrics,
@@ -920,6 +921,10 @@ function getStyleBias(
         bias = scoreDiff <= 0 ? 11 : 4;
       } else if (tag === 'mentalidade_defensiva' || tag === 'linha_baixa' || tag === 'pressao_contencao') {
         bias = scoreDiff > 0 && minute >= 75 ? 1 : -10;
+      } else if (tag === 'sub_strategic_attack') {
+        bias = scoreDiff <= 0 ? 10 : 4;
+      } else if (tag === 'sub_strategic_defend') {
+        bias = scoreDiff > 0 && minute >= 75 ? 1 : -8;
       } else if (tag === 'no_action') {
         bias = scoreDiff < 0 ? -4 : scoreDiff === 0 && minute >= 75 ? -3 : 0;
       }
@@ -929,6 +934,10 @@ function getStyleBias(
         bias = scoreDiff >= 0 ? 12 : -2;
       } else if (tag === 'mentalidade_ofensiva' || tag === 'pressao_alta') {
         bias = scoreDiff < 0 && minute >= 65 ? 2 : -10;
+      } else if (tag === 'sub_strategic_defend') {
+        bias = scoreDiff > 0 ? 11 : -4;
+      } else if (tag === 'sub_strategic_attack') {
+        bias = scoreDiff < 0 && minute >= 65 ? 3 : -7;
       } else if (tag === 'no_action') {
         bias = scoreDiff >= 0 ? 5 : minute >= 75 ? -2 : 0;
       }
@@ -938,6 +947,10 @@ function getStyleBias(
         bias = 8;
       } else if (tag === 'passe_direto') {
         bias = -8;
+      } else if (tag === 'sub_strategic_attack') {
+        bias = scoreDiff <= 0 ? 4 : 0;
+      } else if (tag === 'sub_strategic_defend') {
+        bias = scoreDiff > 0 ? 4 : 0;
       } else if (tag === 'no_action') {
         bias = scoreDiff < 0 && minute >= 65 ? -2 : scoreDiff >= 0 ? 2 : 0;
       }
@@ -945,7 +958,13 @@ function getStyleBias(
     case 'Equilibrado':
       if (tag === 'no_action') {
         bias = scoreDiff < 0 ? (minute >= 70 ? -2 : 0) : 5;
-      } else if (tag === 'mentalidade_equilibrada' || tag === 'sub_fresh') bias = 4;
+      } else if (tag === 'mentalidade_equilibrada' || tag === 'sub_fresh') {
+        bias = 4;
+      } else if (tag === 'sub_strategic_attack') {
+        bias = scoreDiff < 0 ? 5 : 1;
+      } else if (tag === 'sub_strategic_defend') {
+        bias = scoreDiff > 0 ? 5 : 1;
+      }
       break;
   }
 
@@ -956,6 +975,10 @@ function getStyleBias(
     bias += riskMod * 6;
   } else if (tag === 'mentalidade_defensiva' || tag === 'linha_baixa' || tag === 'pressao_contencao') {
     bias -= riskMod * 5;
+  } else if (tag === 'sub_strategic_attack') {
+    bias += riskMod * 6 - patienceMod * 4;
+  } else if (tag === 'sub_strategic_defend') {
+    bias += patienceMod * 4 - riskMod * 4;
   } else if (tag === 'formation_change') {
     bias += ((traits.adaptability - 50) / 50) * 7 + riskMod * 3;
   }
@@ -1043,6 +1066,41 @@ function countExecutedActions(
     if (!type || r.decision.type === type) count++;
   }
   return count;
+}
+
+function countExecutedFormationChanges(
+  previousRecords: readonly DeepReadonly<CoachDecisionRecord>[],
+): number {
+  let count = 0;
+  for (const r of previousRecords) {
+    if (!r.executed) continue;
+    if (r.decision.type === 'formation_change') {
+      count++;
+    } else if (
+      r.decision.type === 'substitution' &&
+      r.decision.newFormation !== undefined
+    ) {
+      count++;
+    }
+  }
+  return count;
+}
+
+function hasRecentFormationChange(
+  previousRecords: readonly DeepReadonly<CoachDecisionRecord>[],
+  currentMinute: number,
+): boolean {
+  for (let i = previousRecords.length - 1; i >= 0; i--) {
+    const r = previousRecords[i];
+    if (!r.executed) continue;
+    const changedFormation =
+      r.decision.type === 'formation_change' ||
+      (r.decision.type === 'substitution' && r.decision.newFormation !== undefined);
+    if (changedFormation && currentMinute - r.minute < 30) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function wasRecentlyProposed(
@@ -1359,6 +1417,646 @@ function findBestBenchReplacement(
   return best;
 }
 
+interface PlayingProfileTraits {
+  attack: number;
+  defense: number;
+  creation: number;
+  boxPresence: number;
+}
+
+const DEFAULT_PROFILE_TRAITS: PlayingProfileTraits = {
+  attack: 5,
+  defense: 5,
+  creation: 5,
+  boxPresence: 4,
+};
+
+const PLAYING_PROFILE_TRAITS: Record<PlayingProfile, PlayingProfileTraits> = {
+  'Goleiro Líbero': { attack: 1, defense: 7, creation: 3, boxPresence: 0 },
+  'Goleiro Clássico': { attack: 0, defense: 8, creation: 1, boxPresence: 0 },
+  'Zagueiro Destruidor': { attack: 1, defense: 9, creation: 1, boxPresence: 2 },
+  'Zagueiro Construtor': { attack: 3, defense: 7, creation: 6, boxPresence: 1 },
+  'Zagueiro de Antecipação': { attack: 2, defense: 8, creation: 3, boxPresence: 1 },
+  'Lateral Ofensivo': { attack: 8, defense: 4, creation: 7, boxPresence: 3 },
+  'Lateral Defensivo': { attack: 3, defense: 8, creation: 3, boxPresence: 1 },
+  'Volante Marcador': { attack: 2, defense: 9, creation: 2, boxPresence: 1 },
+  'Volante Construtor': { attack: 5, defense: 6, creation: 7, boxPresence: 2 },
+  'Box-to-Box': { attack: 6, defense: 6, creation: 5, boxPresence: 4 },
+  Armador: { attack: 7, defense: 3, creation: 10, boxPresence: 3 },
+  'Ponta Driblador': { attack: 8, defense: 2, creation: 8, boxPresence: 4 },
+  'Ponta Velocista': { attack: 9, defense: 3, creation: 5, boxPresence: 6 },
+  'Centroavante de Referência': { attack: 8, defense: 2, creation: 3, boxPresence: 10 },
+  'Atacante Móvel': { attack: 8, defense: 3, creation: 7, boxPresence: 6 },
+  Finalizador: { attack: 9, defense: 1, creation: 3, boxPresence: 10 },
+};
+
+function getPlayingProfileTraits(profile?: PlayingProfile): PlayingProfileTraits {
+  if (!profile) return DEFAULT_PROFILE_TRAITS;
+  return PLAYING_PROFILE_TRAITS[profile] ?? DEFAULT_PROFILE_TRAITS;
+}
+
+type StrategicSubMode = 'chase_goal' | 'break_tie' | 'protect_lead';
+
+interface StrategicSubContext {
+  mode: StrategicSubMode;
+  urgency: number;
+  needsCreation: boolean;
+  needsBoxPresence: boolean;
+  isDefensive: boolean;
+}
+
+function evaluateStrategicSubContext(
+  scoreDiff: number,
+  minute: number,
+  isKnockout: boolean,
+  style: ClubStaffCoach['style'],
+  traits: CoachPersonalityTraits,
+  diagMap: Map<CoachDiagnosticType, DeepReadonly<CoachDiagnostic>>,
+): StrategicSubContext | null {
+  const riskMod = (traits.riskAppetite - 50) / 50; // -1..+1
+  const patienceMod = (traits.patience - 50) / 50; // -1..+1
+  const adaptMod = (traits.adaptability - 50) / 50; // -1..+1
+  const demandMod = (traits.demandingness - 50) / 50; // -1..+1
+  const proactivity = clamp(
+    1.0 + riskMod * 0.22 + adaptMod * 0.14 + demandMod * 0.10 - patienceMod * 0.24,
+    0.45,
+    1.55,
+  );
+
+  const lowCreationSev = diagMap.get('low_chance_creation')?.severity ?? 0;
+  const atkIneffSev = diagMap.get('attacking_inefficiency')?.severity ?? 0;
+  const midCtrlSev = diagMap.get('midfield_control')?.severity ?? 0;
+  const defPressSev = diagMap.get('defensive_pressure')?.severity ?? 0;
+  const hasCreationOrMidNeed =
+    lowCreationSev >= 45 || atkIneffSev >= 48 || midCtrlSev >= 48;
+
+  if (scoreDiff < 0 && minute >= 50) {
+    const deficit = Math.abs(scoreDiff);
+    const timeProg = clamp((minute - 48) / 38, 0.05, 1.0);
+    const styleMult =
+      style === 'Ofensivo'
+        ? 1.22
+        : style === 'Equilibrado'
+          ? 1.0
+          : style === 'Posse & Base'
+            ? 0.96
+            : 0.80;
+    const deficitBoost = clamp(1 + (deficit - 1) * 0.38, 1.0, 1.75);
+    const urgency = clamp((16 + timeProg * 30) * deficitBoost * styleMult * proactivity, 0, 74);
+    return {
+      mode: 'chase_goal',
+      urgency,
+      needsCreation: lowCreationSev >= 35 || midCtrlSev >= 40 || deficit === 1,
+      needsBoxPresence: atkIneffSev >= 35 || minute >= 72 || deficit >= 2,
+      isDefensive: false,
+    };
+  }
+
+  if (scoreDiff === 0) {
+    if (isKnockout && minute >= 62) {
+      const timeProg = clamp((minute - 60) / 28, 0.08, 1.0);
+      const styleMult =
+        style === 'Ofensivo'
+          ? 1.18
+          : style === 'Equilibrado'
+            ? 1.0
+            : style === 'Posse & Base'
+              ? 0.98
+              : 0.82;
+      const urgency = clamp((20 + timeProg * 30) * styleMult * proactivity, 0, 62);
+      return {
+        mode: 'break_tie',
+        urgency,
+        needsCreation: true,
+        needsBoxPresence: minute >= 75 || atkIneffSev >= 35,
+        isDefensive: false,
+      };
+    }
+    if (!isKnockout && minute >= 68 && hasCreationOrMidNeed) {
+      const timeProg = clamp((minute - 66) / 22, 0.08, 1.0);
+      const styleMult =
+        style === 'Ofensivo'
+          ? 1.12
+          : style === 'Equilibrado'
+            ? 0.92
+            : style === 'Posse & Base'
+              ? 0.95
+              : 0.72;
+      const evBoost = clamp(
+        (Math.max(lowCreationSev, atkIneffSev, midCtrlSev) - 42) / 40,
+        0.1,
+        1.0,
+      );
+      const urgency = clamp((10 + timeProg * 14 + evBoost * 12) * styleMult * proactivity, 0, 44);
+      return {
+        mode: 'break_tie',
+        urgency,
+        needsCreation: lowCreationSev >= 45 || midCtrlSev >= 48,
+        needsBoxPresence: atkIneffSev >= 48,
+        isDefensive: false,
+      };
+    }
+    return null;
+  }
+
+  if (
+    scoreDiff > 0 &&
+    minute >= 62 &&
+    (defPressSev >= 42 || midCtrlSev >= 45 || (scoreDiff === 1 && minute >= 70))
+  ) {
+    const timeProg = clamp((minute - 60) / 28, 0.08, 1.0);
+    const styleMult =
+      style === 'Defesa Sólida'
+        ? 1.28
+        : style === 'Equilibrado'
+          ? 1.0
+          : style === 'Posse & Base'
+            ? 0.92
+            : 0.72;
+    const leadFactor = scoreDiff === 1 ? 1.0 : 0.62;
+    const peakPressure = Math.max(defPressSev, midCtrlSev);
+    const pressureFactor = peakPressure >= 42 ? clamp(peakPressure / 70, 0.65, 1.35) : 0.62;
+    const defensiveMod = clamp(0.85 + -riskMod * 0.22 + patienceMod * 0.10, 0.55, 1.35);
+    const urgency = clamp(
+      (11 + timeProg * 18) * leadFactor * pressureFactor * styleMult * defensiveMod,
+      0,
+      50,
+    );
+    return {
+      mode: 'protect_lead',
+      urgency,
+      needsCreation: false,
+      needsBoxPresence: false,
+      isDefensive: true,
+    };
+  }
+
+  return null;
+}
+
+function computeProfileSuitability(
+  profile: PlayingProfile | undefined,
+  ctx: StrategicSubContext,
+): number {
+  const t = getPlayingProfileTraits(profile);
+  if (ctx.mode === 'protect_lead') {
+    return t.defense * 1.15 + t.creation * 0.12 - t.attack * 0.18;
+  }
+  const atkWeight = ctx.mode === 'chase_goal' ? 0.85 : 0.70;
+  const creWeight = ctx.needsCreation ? 0.65 : 0.30;
+  const boxWeight = ctx.needsBoxPresence ? 0.55 : 0.20;
+  const defPenalty = ctx.mode === 'chase_goal' ? 0.22 : 0.12;
+  return t.attack * atkWeight + t.creation * creWeight + t.boxPresence * boxWeight - t.defense * defPenalty;
+}
+
+interface StrategicReplacementResult {
+  player: DeepReadonly<CoachPlayerSnapshot>;
+  fit: number;
+  profileGain: number;
+  qualityDelta: number;
+  freshnessGain: number;
+  rankScore: number;
+}
+
+function findStrategicBenchReplacement(
+  outPlayer: CoachPerceivedPlayer,
+  bench: readonly DeepReadonly<CoachPlayerSnapshot>[],
+  ctx: StrategicSubContext,
+): StrategicReplacementResult | null {
+  const outSuitability = computeProfileSuitability(outPlayer.playingProfile, ctx);
+  const effOut =
+    outPlayer.overall *
+    outPlayer.positionalCompatibility *
+    fitnessEffectivenessFactor(outPlayer.perceivedFitness);
+
+  let best: StrategicReplacementResult | null = null;
+
+  for (const cand of bench) {
+    if (cand.availableForSubstitution === false || cand.injured) continue;
+    const fit = getPlayerFitForPosition(cand, outPlayer.matchPosition);
+    // Stage 1 strategic subs require true positional compatibility (natural or high familiarity),
+    // avoiding cross-position improvisations like replacing a healthy CB with a DM.
+    if (fit < 0.95) continue;
+
+    const inSuitability = computeProfileSuitability(cand.playingProfile, ctx);
+    const profileGain = inSuitability - outSuitability;
+    // Must provide a concrete tactical/profile advantage to justify a strategic swap
+    if (profileGain < 1.2) continue;
+
+    const effIn = cand.overall * fit * fitnessEffectivenessFactor(cand.fitness);
+    const qualityDelta = effIn - effOut;
+    if (qualityDelta < -12) continue;
+
+    const freshnessGain = Math.max(0, cand.fitness - outPlayer.perceivedFitness);
+    const distinctProfileBonus =
+      cand.playingProfile && outPlayer.playingProfile && cand.playingProfile !== outPlayer.playingProfile
+        ? 2.5
+        : 0;
+    const rankScore =
+      profileGain * 4.2 + qualityDelta * 1.15 + distinctProfileBonus + freshnessGain * 0.15;
+
+    if (!best || rankScore > best.rankScore) {
+      best = {
+        player: cand,
+        fit,
+        profileGain,
+        qualityDelta,
+        freshnessGain,
+        rankScore,
+      };
+    }
+  }
+
+  return best;
+}
+
+function getPositionAttackLevel(pos: Position): number {
+  switch (pos) {
+    case 'GOL':
+      return 0;
+    case 'ZAG':
+      return 1;
+    case 'LE':
+    case 'LD':
+      return 1.5;
+    case 'VOL':
+      return 2;
+    case 'MC':
+      return 3;
+    case 'MEI':
+      return 3.8;
+    case 'PE':
+    case 'PD':
+      return 4.2;
+    case 'ATA':
+      return 5;
+  }
+}
+
+function countFormationLineCounts(formation: FormationKey): {
+  cbs: number;
+  holders: number; // ZAG + VOL
+  strikersAndMidsAtk: number; // ATA + MEI
+  attackers: number; // PE + PD + ATA
+} {
+  const slots = FORMATION_SLOTS[formation];
+  let cbs = 0;
+  let holders = 0;
+  let strikersAndMidsAtk = 0;
+  let attackers = 0;
+  for (const s of slots) {
+    if (s.position === 'ZAG') {
+      cbs++;
+      holders++;
+    } else if (s.position === 'VOL') {
+      holders++;
+    } else if (s.position === 'ATA') {
+      strikersAndMidsAtk++;
+      attackers++;
+    } else if (s.position === 'MEI') {
+      strikersAndMidsAtk++;
+    } else if (s.position === 'PE' || s.position === 'PD') {
+      attackers++;
+    }
+  }
+  return { cbs, holders, strikersAndMidsAtk, attackers };
+}
+
+interface ReorganizingSubCandidate {
+  outPlayer: CoachPerceivedPlayer;
+  inPlayer: DeepReadonly<CoachPlayerSnapshot>;
+  targetFormation: FormationKey;
+  slotAssignments: Array<{ slotIndex: number; playerId: string; role?: PlayerRole }>;
+  inSlotIndex: number;
+  inPosition: Position;
+  inRole: PlayerRole;
+  inFitFactor: number;
+  shuffledCount: number;
+  profileGain: number;
+  structuralGain: number;
+  qualityDelta: number;
+  averageFit: number;
+  qualityWeightedFit: number;
+  expectedBenefit: number;
+  disruptionCost: number;
+  netEstimate: number;
+}
+
+function findBestReorganizingStrategicSub(params: {
+  obs: CoachPerceivedObservation;
+  activeOutfield: readonly CoachPerceivedPlayer[];
+  addedOutIds: ReadonlySet<string>;
+  strategicCtx: StrategicSubContext;
+  previousRecords: readonly DeepReadonly<CoachDecisionRecord>[];
+  decisionId: string;
+  minute: number;
+  patience: number;
+  normJudgment: number;
+  formationChangesUsed: number;
+  recentFormationLock: boolean;
+  tacticalTransitionInProgress: boolean;
+}): ReorganizingSubCandidate | null {
+  const {
+    obs,
+    activeOutfield,
+    addedOutIds,
+    strategicCtx,
+    previousRecords,
+    decisionId,
+    minute,
+    patience,
+    normJudgment,
+    formationChangesUsed,
+    recentFormationLock,
+    tacticalTransitionInProgress,
+  } = params;
+
+  // Stage 2 reorganization triggers selectively based on match context (never automatic)
+  const allowTiming =
+    strategicCtx.mode === 'chase_goal'
+      ? minute >= 55
+      : strategicCtx.mode === 'break_tie'
+        ? obs.isKnockout && minute >= 70
+        : strategicCtx.mode === 'protect_lead'
+          ? minute >= 66
+          : false;
+  if (!allowTiming) return null;
+
+  const availableBench = obs.benchPlayers.filter(
+    (b) => b.availableForSubstitution !== false && !b.injured && b.naturalPosition !== 'GOL',
+  );
+  if (availableBench.length === 0) return null;
+
+  const currentFormation = obs.formation;
+  const currentProfile = describeFormation(currentFormation);
+  const currentCounts = countFormationLineCounts(currentFormation);
+  const canChangeFormation = formationChangesUsed < 2 && !recentFormationLock;
+  const candidateFormations: FormationKey[] = [currentFormation];
+  if (canChangeFormation) {
+    for (const f of AVAILABLE_FORMATIONS) {
+      if (f === currentFormation) continue;
+      const tp = describeFormation(f);
+      const tc = countFormationLineCounts(f);
+      if (strategicCtx.isDefensive) {
+        const moreDef =
+          tp.defenseRating > currentProfile.defenseRating + 0.12 ||
+          tc.holders > currentCounts.holders;
+        if (
+          moreDef &&
+          tc.attackers <= currentCounts.attackers &&
+          tp.attackRating < currentProfile.attackRating
+        ) {
+          candidateFormations.push(f);
+        }
+      } else {
+        const moreAtk =
+          tp.attackRating > currentProfile.attackRating + 0.12 ||
+          tc.strikersAndMidsAtk > currentCounts.strikersAndMidsAtk;
+        if (moreAtk && tc.cbs <= currentCounts.cbs) {
+          candidateFormations.push(f);
+        }
+      }
+    }
+  }
+
+  const keyFactor = strategicCtx.isDefensive ? 1.35 : obs.scoreDiff === 0 ? 1.1 : 0.85;
+  const pureEvalPlayers = obs.onPitchPlayers
+    .filter((p) => !p.incapacitated)
+    .map((p) => ({
+      id: p.playerId,
+      position: p.naturalPosition,
+      secondaryPositions: p.secondaryPositions,
+      positionFamiliarity: p.positionFamiliarity,
+      overall: p.overall,
+      slotIndex: p.slotIndex,
+      slotPos: p.matchPosition,
+      role: p.assignedRole,
+    }));
+  const pureEvalCache = new Map<FormationKey, ReturnType<typeof evaluateFormationAssignment>>();
+  let best: ReorganizingSubCandidate | null = null;
+
+  for (const outPlayer of activeOutfield) {
+    if (addedOutIds.has(outPlayer.playerId)) continue;
+    const outLine = getPositionAttackLevel(outPlayer.matchPosition);
+    const outSuit = computeProfileSuitability(outPlayer.playingProfile, strategicCtx);
+    const effOut =
+      outPlayer.overall *
+      outPlayer.positionalCompatibility *
+      fitnessEffectivenessFactor(outPlayer.perceivedFitness);
+
+    // Pre-check anti-repeat once per outgoing player
+    const probeSub: CoachDecision = {
+      type: 'substitution',
+      decisionId,
+      outPlayerId: outPlayer.playerId,
+      inPlayerId: availableBench[0].playerId,
+      reason: '',
+      confidence: 0.5,
+    };
+    if (wasRecentlyProposed(previousRecords, probeSub, minute, patience)) continue;
+
+    for (const inPlayer of availableBench) {
+      const inLine = getPositionAttackLevel(inPlayer.naturalPosition);
+      const lineShift = strategicCtx.isDefensive ? outLine - inLine : inLine - outLine;
+      // Require a genuine cross-line / structural shift (same-line swaps belong to Stage 1)
+      if (lineShift < 1.0) continue;
+
+      const effectiveLineShift = Math.min(lineShift, 2.0);
+      const inSuit = computeProfileSuitability(inPlayer.playingProfile, strategicCtx);
+      const profileGain = inSuit - outSuit + effectiveLineShift * 1.1;
+      if (profileGain < 2.2) continue;
+
+      // Build post-substitution active players list once per (outPlayer, inPlayer) pair
+      const postSubPlayers = obs.onPitchPlayers
+        .filter((p) => !p.incapacitated && p.playerId !== outPlayer.playerId)
+        .map((p) => ({
+          id: p.playerId,
+          position: p.naturalPosition,
+          secondaryPositions: p.secondaryPositions,
+          positionFamiliarity: p.positionFamiliarity,
+          overall: p.overall,
+          slotIndex: p.slotIndex,
+          slotPos: p.matchPosition,
+          role: p.assignedRole,
+        }));
+      postSubPlayers.push({
+        id: inPlayer.playerId,
+        position: inPlayer.naturalPosition,
+        secondaryPositions: inPlayer.secondaryPositions,
+        positionFamiliarity: inPlayer.positionFamiliarity,
+        overall: inPlayer.overall,
+        slotIndex: outPlayer.slotIndex,
+        slotPos: outPlayer.matchPosition,
+        role: outPlayer.assignedRole,
+      });
+
+      for (const targetFormation of candidateFormations) {
+        const isFormationShift = targetFormation !== currentFormation;
+        const targetSlots = FORMATION_SLOTS[targetFormation];
+        const evalRes = evaluateFormationAssignment(postSubPlayers, targetFormation);
+        if (evalRes.assignments.length !== postSubPlayers.length) continue;
+
+        const inAssign = evalRes.assignments.find((a) => a.playerId === inPlayer.playerId);
+        if (!inAssign) continue;
+        const inTargetPos = targetSlots[inAssign.slotIndex].position;
+        const inFitCheck = evaluatePositionalFit(
+          {
+            position: inPlayer.naturalPosition,
+            secondaryPositions: inPlayer.secondaryPositions,
+            positionFamiliarity: inPlayer.positionFamiliarity,
+          },
+          inTargetPos,
+        );
+        if (!inFitCheck.allowedForVoluntarySub || inFitCheck.fitFactor < 0.84) continue;
+
+        // Validate every player stays compatible with no GK <-> outfield conversion
+        let validAll = true;
+        let shuffledCount = 0;
+        for (const a of evalRes.assignments) {
+          const pMeta = postSubPlayers.find((p) => p.id === a.playerId)!;
+          const slotPos = targetSlots[a.slotIndex].position;
+          const isGk = pMeta.position === 'GOL';
+          if (isGk !== (slotPos === 'GOL')) {
+            validAll = false;
+            break;
+          }
+          const stayFitCheck = evaluatePositionalFit(
+            {
+              position: pMeta.position,
+              secondaryPositions: pMeta.secondaryPositions,
+              positionFamiliarity: pMeta.positionFamiliarity,
+            },
+            slotPos,
+          );
+          if (!stayFitCheck.allowedForVoluntarySub || a.fitFactor < 0.84) {
+            validAll = false;
+            break;
+          }
+          if (a.playerId !== inPlayer.playerId && pMeta.slotPos !== slotPos) {
+            shuffledCount++;
+          }
+        }
+        if (!validAll) continue;
+        if (evalRes.averageFit < 0.82 || evalRes.qualityWeightedFit < 0.82) continue;
+
+        // Must actually reorganize either formation or at least one staying player
+        if (!isFormationShift && shuffledCount === 0) continue;
+
+        const effIn =
+          inPlayer.overall * inFitCheck.fitFactor * fitnessEffectivenessFactor(inPlayer.fitness);
+        const qualityDelta = effIn - effOut;
+        if (qualityDelta < -10) continue;
+
+        const tp = describeFormation(targetFormation);
+        const structuralGain = isFormationShift
+          ? strategicCtx.isDefensive
+            ? (tp.defenseRating - currentProfile.defenseRating) * 1.15
+            : (tp.attackRating - currentProfile.attackRating) * 1.0 + effectiveLineShift * 0.14
+          : effectiveLineShift * 0.08;
+
+        let pureEval = isFormationShift ? pureEvalCache.get(targetFormation) ?? null : null;
+        if (isFormationShift && !pureEval) {
+          pureEval = evaluateFormationAssignment(pureEvalPlayers, targetFormation);
+          pureEvalCache.set(targetFormation, pureEval);
+        }
+        const pureHasImprovised = pureEval
+          ? pureEval.assignments.some((a) => a.fitFactor < 0.84)
+          : false;
+        const fitAdvantageOverPureShape = pureEval
+          ? Math.max(0, evalRes.qualityWeightedFit - pureEval.qualityWeightedFit) * 120 +
+            (pureHasImprovised ? 8 : 0)
+          : 0;
+
+        const freshnessGain = Math.max(0, inPlayer.fitness - outPlayer.perceivedFitness);
+        const lowImpactBonus =
+          outPlayer.perceivedFormScore < 6.4 ? (6.4 - outPlayer.perceivedFormScore) * 6 : 0;
+
+        const expectedBenefit =
+          strategicCtx.urgency * 0.72 +
+          profileGain * 2.1 +
+          structuralGain * 9.5 +
+          (evalRes.qualityWeightedFit - 0.85) * 24 +
+          fitAdvantageOverPureShape +
+          qualityDelta * 0.95 +
+          freshnessGain * 0.16 +
+          lowImpactBonus;
+
+        const qualityDropPenalty =
+          qualityDelta < -2 ? Math.abs(qualityDelta) * (1.25 + normJudgment * 1.45) : 0;
+        const goalPenalty =
+          outPlayer.goals > 0
+            ? (14 + Math.min(outPlayer.goals, 2) * 4) * keyFactor * (0.65 + normJudgment * 0.35)
+            : 0;
+        const assistPenalty =
+          outPlayer.assists > 0 ? 10 * keyFactor * (0.65 + normJudgment * 0.35) : 0;
+        const highFormPenalty =
+          outPlayer.perceivedFormScore >= 7.1
+            ? (outPlayer.perceivedFormScore - 6.8) * 18 * keyFactor
+            : 0;
+        const settlingPenalty = tacticalTransitionInProgress ? 10 : 0;
+        const fitPenalty =
+          evalRes.qualityWeightedFit < 0.90 ? (0.90 - evalRes.qualityWeightedFit) * 85 : 0;
+        // Prefer removing a holding midfielder/winger over disrupting the center-back pairing before the final stretch
+        const cbBreakPenalty =
+          !strategicCtx.isDefensive && outPlayer.matchPosition === 'ZAG' && minute < 82 ? 8 : 0;
+        // Heavy multi-player reshuffling inside the SAME formation carries extra coordination risk
+        const shuffleCostPerPlayer = isFormationShift ? 2.1 : 3.6;
+
+        const disruptionCost =
+          12 +
+          shuffledCount * shuffleCostPerPlayer +
+          (isFormationShift ? 10 : 0) +
+          cbBreakPenalty +
+          qualityDropPenalty +
+          goalPenalty +
+          assistPenalty +
+          highFormPenalty +
+          settlingPenalty +
+          fitPenalty;
+
+        const netEstimate = expectedBenefit - disruptionCost;
+        const isBetter =
+          !best ||
+          netEstimate > best.netEstimate + 1e-9 ||
+          (Math.abs(netEstimate - best.netEstimate) <= 1e-9 &&
+            (targetFormation < best.targetFormation ||
+              (targetFormation === best.targetFormation &&
+                (outPlayer.playerId < best.outPlayer.playerId ||
+                  (outPlayer.playerId === best.outPlayer.playerId &&
+                    inPlayer.playerId < best.inPlayer.playerId)))));
+
+        if (isBetter) {
+          best = {
+            outPlayer,
+            inPlayer,
+            targetFormation,
+            slotAssignments: evalRes.assignments.map((a) => ({
+              slotIndex: a.slotIndex,
+              playerId: a.playerId,
+              role: a.role,
+            })),
+            inSlotIndex: inAssign.slotIndex,
+            inPosition: inTargetPos,
+            inRole: inAssign.role,
+            inFitFactor: inFitCheck.fitFactor,
+            shuffledCount,
+            profileGain,
+            structuralGain,
+            qualityDelta,
+            averageFit: evalRes.averageFit,
+            qualityWeightedFit: evalRes.qualityWeightedFit,
+            expectedBenefit,
+            disruptionCost,
+            netEstimate,
+          };
+        }
+      }
+    }
+  }
+
+  return best;
+}
+
 /**
  * STAGE 3 & 4: EVALUATION OF ALTERNATIVES & CHOICE
  * Uses a common utility currency:
@@ -1397,7 +2095,8 @@ function evaluateAndSelectDecision(
     (p) => !p.incapacitated && p.matchPosition !== 'GOL',
   );
   const executedCount = countExecutedActions(previousRecords);
-  const formationChangesUsed = countExecutedActions(previousRecords, 'formation_change');
+  const formationChangesUsed = countExecutedFormationChanges(previousRecords);
+  const recentFormationLock = hasRecentFormationChange(previousRecords, minute);
 
   const candidates: CandidateDecision[] = [];
 
@@ -1517,6 +2216,9 @@ function evaluateAndSelectDecision(
       .sort((a, b) => b[1].severity - a[1].severity)
       .slice(0, 3);
 
+    const addedOutIds = new Set<string>();
+    let subCandidatesAdded = 0;
+
     for (const [playerId, info] of rankedOut) {
       const outPlayer = activeOutfield.find((p) => p.playerId === playerId);
       if (!outPlayer) continue;
@@ -1541,8 +2243,9 @@ function evaluateAndSelectDecision(
         formMod;
       const qualityDelta = effIn - effOut; // positive = bench upgrade, negative = downgrade
 
-      const lateBonus = minute >= 62 ? 13 : minute >= 50 ? 5 : -6;
       const isEmergency = info.type === 'injury_precaution' || outPlayer.perceivedFitness < 58;
+      const scoreLateMod = isEmergency ? 0 : scoreDiff < 0 ? 3 : scoreDiff >= 2 ? -3 : 0;
+      const lateBonus = (minute >= 62 ? 13 : minute >= 50 ? 5 : -6) + scoreLateMod;
       const expectedBenefit =
         info.severity * 0.78 + (replacement.fit - 0.85) * 28 + lateBonus + qualityDelta * 1.4;
       // High judgment accurately weights keeping a tired star better than a weak sub
@@ -1587,6 +2290,226 @@ function evaluateAndSelectDecision(
         confidence: decision.confidence,
         tag: 'sub_fresh',
       });
+      addedOutIds.add(outPlayer.playerId);
+      subCandidatesAdded++;
+    }
+
+    // Second motivation: strategic substitutions driven by match context and PlayingProfile fit.
+    // Capped so total substitution candidates never exceed 4 (preserving COACH_JUDGMENT_ROLL_COUNT = 21).
+    const strategicCtx = evaluateStrategicSubContext(
+      scoreDiff,
+      minute,
+      obs.isKnockout,
+      profile.style,
+      traits,
+      diagMap,
+    );
+    const maxStrategicToAdd = Math.min(2, Math.max(0, 4 - subCandidatesAdded));
+    if (strategicCtx && maxStrategicToAdd > 0) {
+      const keyFactor = strategicCtx.isDefensive ? 1.35 : scoreDiff === 0 ? 1.1 : 0.85;
+      const strategicPool: Array<{
+        outPlayer: CoachPerceivedPlayer;
+        rep: StrategicReplacementResult;
+        expectedBenefit: number;
+        disruptionCost: number;
+        netEstimate: number;
+      }> = [];
+
+      for (const outPlayer of activeOutfield) {
+        if (addedOutIds.has(outPlayer.playerId)) continue;
+        const rep = findStrategicBenchReplacement(outPlayer, obs.benchPlayers, strategicCtx);
+        if (!rep) continue;
+        // Never re-propose the exact same outgoing player inside the anti-repeat cooldown
+        const probeSub: CoachDecision = {
+          type: 'substitution',
+          decisionId,
+          outPlayerId: outPlayer.playerId,
+          inPlayerId: rep.player.playerId,
+          targetSlotIndex: outPlayer.slotIndex,
+          targetPosition: outPlayer.matchPosition,
+          targetRole: outPlayer.assignedRole,
+          reason: '',
+          confidence: 0.5,
+        };
+        if (wasRecentlyProposed(previousRecords, probeSub, minute, traits.patience)) continue;
+
+        const lowImpactBonus =
+          outPlayer.perceivedFormScore < 6.4 ? (6.4 - outPlayer.perceivedFormScore) * 6 : 0;
+        const expectedBenefit =
+          strategicCtx.urgency +
+          rep.profileGain * 3.8 +
+          rep.qualityDelta * 1.0 +
+          (rep.fit - 0.85) * 20 +
+          rep.freshnessGain * 0.18 +
+          lowImpactBonus;
+
+        const qualityDropPenalty =
+          rep.qualityDelta < -2
+            ? Math.abs(rep.qualityDelta) * (1.25 + normJudgment * 1.45)
+            : 0;
+        const goalPenalty =
+          outPlayer.goals > 0
+            ? (14 + Math.min(outPlayer.goals, 2) * 4) * keyFactor * (0.65 + normJudgment * 0.35)
+            : 0;
+        const assistPenalty =
+          outPlayer.assists > 0 ? 10 * keyFactor * (0.65 + normJudgment * 0.35) : 0;
+        const highFormPenalty =
+          outPlayer.perceivedFormScore >= 7.1
+            ? (outPlayer.perceivedFormScore - 6.8) * 18 * keyFactor
+            : 0;
+        const settlingPenalty = obs.tacticalTransitionInProgress ? 8 : 0;
+        const disruptionCost =
+          8 + qualityDropPenalty + goalPenalty + assistPenalty + highFormPenalty + settlingPenalty;
+
+        strategicPool.push({
+          outPlayer,
+          rep,
+          expectedBenefit,
+          disruptionCost,
+          netEstimate: expectedBenefit - disruptionCost,
+        });
+      }
+
+      strategicPool.sort((a, b) => b.netEstimate - a.netEstimate);
+      const pickedStrategic = strategicPool.slice(0, maxStrategicToAdd);
+      const strategicTag = strategicCtx.isDefensive
+        ? 'sub_strategic_defend'
+        : 'sub_strategic_attack';
+
+      for (const entry of pickedStrategic) {
+        const { outPlayer, rep, expectedBenefit, disruptionCost } = entry;
+        const outProfileLabel = outPlayer.playingProfile ?? 'padrão';
+        const inProfileLabel = rep.player.playingProfile ?? 'padrão';
+        const modeLabel =
+          strategicCtx.mode === 'chase_goal'
+            ? 'busca pelo gol'
+            : strategicCtx.mode === 'break_tie'
+              ? obs.isKnockout
+                ? 'busca pela vitória no mata-mata'
+                : 'ajuste ofensivo diante do empate'
+              : 'proteção do resultado';
+
+        const reason = `Substituição estratégica (${modeLabel}): entra ${rep.player.name} (${inProfileLabel}) no lugar de ${outPlayer.name} (${outProfileLabel}).`;
+        const decision: CoachDecision = {
+          type: 'substitution',
+          decisionId,
+          outPlayerId: outPlayer.playerId,
+          inPlayerId: rep.player.playerId,
+          targetSlotIndex: outPlayer.slotIndex,
+          targetPosition: outPlayer.matchPosition,
+          targetRole: outPlayer.assignedRole,
+          reason,
+          confidence: round2(
+            clamp(
+              0.46 + (strategicCtx.urgency / 110) * 0.25 + (rep.profileGain / 18) * 0.2 + (rep.fit - 0.85) * 0.2,
+              0.35,
+              0.91,
+            ),
+          ),
+        };
+
+        const windowOpportunityCost =
+          obs.subWindowsRemaining <= 1 && minute < 74
+            ? 8 * (0.45 + normJudgment * 0.75)
+            : 0;
+
+        candidates.push({
+          decision,
+          expectedBenefit,
+          disruptionCost,
+          opportunityCost: windowOpportunityCost,
+          styleAlignment: getStyleBias(profile.style, traits, strategicTag, scoreDiff, minute),
+          historyAdjustment: computeHistoryConsequenceAdjustment(previousRecords, decision, normJudgment),
+          rationale: `${reason} (perfil +${rep.profileGain.toFixed(1)}, fit ${(rep.fit * 100).toFixed(0)}%, Δqualidade ${rep.qualityDelta >= 0 ? '+' : ''}${rep.qualityDelta.toFixed(1)})`,
+          confidence: decision.confidence,
+          tag: strategicTag,
+        });
+        addedOutIds.add(outPlayer.playerId);
+        subCandidatesAdded++;
+      }
+    }
+
+    // Stage 2: strategic substitution WITH atomic positional reorganization (max 1 candidate;
+    // total substitution candidates capped at <= 5 so total candidates <= 20 <= COACH_JUDGMENT_ROLL_COUNT = 21).
+    if (strategicCtx && subCandidatesAdded < 5) {
+      const reorgCand = findBestReorganizingStrategicSub({
+        obs,
+        activeOutfield,
+        addedOutIds,
+        strategicCtx,
+        previousRecords,
+        decisionId,
+        minute,
+        patience: traits.patience,
+        normJudgment,
+        formationChangesUsed,
+        recentFormationLock,
+        tacticalTransitionInProgress: obs.tacticalTransitionInProgress,
+      });
+
+      if (reorgCand) {
+        const isFormationShift = reorgCand.targetFormation !== obs.formation;
+        const strategicTag = strategicCtx.isDefensive
+          ? 'sub_strategic_defend'
+          : 'sub_strategic_attack';
+        const modeLabel =
+          strategicCtx.mode === 'chase_goal'
+            ? 'busca pelo gol'
+            : strategicCtx.mode === 'break_tie'
+              ? 'busca pela vitória no mata-mata'
+              : 'proteção do resultado';
+        const formLabel = isFormationShift
+          ? `${obs.formation} → ${reorgCand.targetFormation}`
+          : `reorganização no ${obs.formation}`;
+        const reason = `Substituição estratégica com reorganização (${modeLabel}, ${formLabel}): entra ${reorgCand.inPlayer.name} (${reorgCand.inPosition}) no lugar de ${reorgCand.outPlayer.name} (${reorgCand.outPlayer.matchPosition}).`;
+        const decision: CoachDecision = {
+          type: 'substitution',
+          decisionId,
+          outPlayerId: reorgCand.outPlayer.playerId,
+          inPlayerId: reorgCand.inPlayer.playerId,
+          targetSlotIndex: reorgCand.inSlotIndex,
+          targetPosition: reorgCand.inPosition,
+          targetRole: reorgCand.inRole,
+          newFormation: isFormationShift ? reorgCand.targetFormation : undefined,
+          slotAssignments: reorgCand.slotAssignments,
+          reason,
+          confidence: round2(
+            clamp(
+              0.46 +
+                (strategicCtx.urgency / 110) * 0.24 +
+                (reorgCand.profileGain / 20) * 0.16 +
+                (reorgCand.qualityWeightedFit - 0.82) * 0.45,
+              0.35,
+              0.92,
+            ),
+          ),
+        };
+
+        const windowOpportunityCost =
+          (obs.subWindowsRemaining <= 1 && minute < 74
+            ? 8 * (0.45 + normJudgment * 0.75)
+            : 0) + (isFormationShift && formationChangesUsed >= 1 ? 8 : 0);
+        const adaptBonus = ((traits.adaptability - 50) / 50) * 4;
+
+        candidates.push({
+          decision,
+          expectedBenefit: reorgCand.expectedBenefit,
+          disruptionCost: reorgCand.disruptionCost,
+          opportunityCost: windowOpportunityCost,
+          styleAlignment:
+            getStyleBias(profile.style, traits, strategicTag, scoreDiff, minute) + adaptBonus,
+          historyAdjustment: computeHistoryConsequenceAdjustment(
+            previousRecords,
+            decision,
+            normJudgment,
+          ),
+          rationale: `${reason} (perfil +${reorgCand.profileGain.toFixed(1)}, realocados ${reorgCand.shuffledCount}, fit médio ${(reorgCand.averageFit * 100).toFixed(0)}%, Δqualidade ${reorgCand.qualityDelta >= 0 ? '+' : ''}${reorgCand.qualityDelta.toFixed(1)})`,
+          confidence: decision.confidence,
+          tag: strategicTag,
+        });
+        addedOutIds.add(reorgCand.outPlayer.playerId);
+        subCandidatesAdded++;
+      }
     }
   }
 

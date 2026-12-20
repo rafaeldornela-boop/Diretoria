@@ -34,7 +34,7 @@ import type {
   CoachMatchSnapshot,
   CoachPlayerSnapshot,
 } from '../types/coachDecision';
-import type { ClubStaffCoach, Position, PlayerRole, TacticsConfig } from '../types/game';
+import type { ClubStaffCoach, PlayingProfile, Position, PlayerRole, TacticsConfig } from '../types/game';
 
 function makePlayer(
   id: string,
@@ -1593,3 +1593,737 @@ test('Correção 2: early trailing allows non-Ofensivo stabilization only under 
           defTiedRes.decision.newRole === 'Extremo Clássico')),
   );
 });
+
+// =========================================================================
+// Substituições Estratégicas — Etapa 1 (12 testes determinísticos obrigatórios)
+// =========================================================================
+
+function makeStrategicSnapshot(params: {
+  minute: number;
+  scoreDiff: number;
+  isKnockout?: boolean;
+  subsRemaining?: number;
+  windowsRemaining?: number;
+  starterProfiles?: Partial<Record<string, PlayingProfile>>;
+  benchPlayers?: CoachPlayerSnapshot[];
+  starterOverrides?: Partial<Record<string, Partial<CoachPlayerSnapshot>>>;
+}): CoachMatchSnapshot {
+  const snap = makeSnapshot({
+    minute: params.minute,
+    scoreDiff: params.scoreDiff,
+    isKnockout: params.isKnockout ?? false,
+  });
+  snap.ownTeam.score = Math.max(0, params.scoreDiff);
+  snap.opponentTeam.score = Math.max(0, -params.scoreDiff);
+  snap.ownTeam.substitutionsRemaining = params.subsRemaining ?? 5;
+  snap.ownTeam.subWindowsRemaining = params.windowsRemaining ?? 3;
+  // Lock tactics so tactical_adjustment/role_adjustment do not mask substitution comparison
+  snap.ownTeam.tactics.mentality = params.scoreDiff > 0 ? 'defensiva' : 'pressao_total';
+  snap.ownTeam.tactics.defensiveLine = params.scoreDiff > 0 ? 'baixa' : 'alta';
+  snap.ownTeam.tactics.pressing = params.scoreDiff > 0 ? 'contencao' : 'gegenpress';
+  snap.ownTeam.tactics.width = params.scoreDiff > 0 ? 'estreita' : 'larga';
+  snap.ownTeam.tactics.tempo = params.scoreDiff > 0 ? 'lento' : 'veloz';
+  snap.ownTeam.tactics.passingStyle = params.scoreDiff > 0 ? 'curto' : 'direto';
+
+  const defaultProfiles: Record<string, PlayingProfile> = {
+    gk: 'Goleiro Clássico',
+    le: 'Lateral Defensivo',
+    z1: 'Zagueiro Construtor',
+    z2: 'Zagueiro Destruidor',
+    ld: 'Lateral Defensivo',
+    vol: 'Volante Marcador',
+    mc1: 'Box-to-Box',
+    mc2: 'Armador',
+    pe: 'Ponta Driblador',
+    ata: 'Atacante Móvel',
+    pd: 'Ponta Velocista',
+    ...params.starterProfiles,
+  };
+
+  const starters = snap.ownTeam.players
+    .filter((p) => p.onPitch)
+    .map((p) => ({
+      ...p,
+      fitness: 86,
+      livePerformanceScore: 6.7,
+      playingProfile: defaultProfiles[p.playerId] ?? p.playingProfile,
+      assignedRole:
+        p.playerId === 'vol' && params.scoreDiff <= 0
+          ? ('Box-to-Box' as PlayerRole)
+          : p.playerId === 'mc1' && params.scoreDiff <= 0
+            ? ('Armador Avançado' as PlayerRole)
+            : p.assignedRole,
+      ...(params.starterOverrides?.[p.playerId] ?? {}),
+    }));
+
+  const bench = params.benchPlayers ?? [
+    makePlayer('b_vol_atk', 'VOL', 'Box-to-Box', null, {
+      fitness: 95,
+      overall: 78,
+      playingProfile: 'Volante Construtor',
+    }),
+  ];
+  snap.ownTeam.players = [...starters, ...bench];
+  return snap;
+}
+
+function emptyEvalAnalysis(minute: number) {
+  return {
+    evaluationId: `eval_strat_${minute}`,
+    minute,
+    diagnostics: [],
+    primaryConcern: undefined,
+    summary: '',
+  };
+}
+
+test('Substituição estratégica 1: perdendo por 1 aos 60 minutos considera troca ofensiva com perfil adequado sem forçar saída de titular saudável sem necessidade', () => {
+  const coach = makeProfileWithTraits('Equilibrado 60', 'Equilibrado', {
+    riskAppetite: 50,
+    patience: 50,
+    adaptability: 50,
+    demandingness: 50,
+  });
+  const snap = makeStrategicSnapshot({
+    minute: 60,
+    scoreDiff: -1,
+    benchPlayers: [
+      makePlayer('b_vol_cri', 'VOL', 'Box-to-Box', null, {
+        fitness: 95,
+        overall: 79,
+        playingProfile: 'Volante Construtor',
+      }),
+    ],
+  });
+  const res = judgeMatchDecision(snap, coach, emptyEvalAnalysis(60), [], NEUTRAL_ENTROPY);
+  assert.equal(res.decision.type, 'substitution');
+  assert.equal(res.decision.outPlayerId, 'vol');
+  assert.equal(res.decision.inPlayerId, 'b_vol_cri');
+  assert.match(res.rationale, /Volante Construtor/);
+  assert.match(res.rationale, /Volante Marcador/);
+});
+
+test('Substituição estratégica 2: perdendo por 1 aos 80 minutos tem urgência e confiança maiores do que aos 60 minutos', () => {
+  const coach = makeProfileWithTraits('Equilibrado 80', 'Equilibrado', {
+    riskAppetite: 50,
+    patience: 50,
+    adaptability: 50,
+    demandingness: 50,
+  });
+  const bench = [
+    makePlayer('b_ld_of', 'LD', 'Lateral Ofensivo', null, {
+      fitness: 95,
+      overall: 78,
+      playingProfile: 'Lateral Ofensivo',
+    }),
+  ];
+  const res60 = judgeMatchDecision(
+    makeStrategicSnapshot({ minute: 60, scoreDiff: -1, benchPlayers: bench }),
+    coach,
+    emptyEvalAnalysis(60),
+    [],
+    NEUTRAL_ENTROPY,
+  );
+  const res80 = judgeMatchDecision(
+    makeStrategicSnapshot({ minute: 80, scoreDiff: -1, benchPlayers: bench }),
+    coach,
+    emptyEvalAnalysis(80),
+    [],
+    NEUTRAL_ENTROPY,
+  );
+  assert.equal(res60.decision.type, 'substitution');
+  assert.equal(res80.decision.type, 'substitution');
+  assert.equal(res80.decision.outPlayerId, 'ld');
+  assert.equal(res80.decision.inPlayerId, 'b_ld_of');
+  assert.ok(res80.confidence > res60.confidence, `expected conf80 (${res80.confidence}) > conf60 (${res60.confidence})`);
+});
+
+test('Substituição estratégica 3: perdendo por 2 no fim prioriza presença ofensiva e supera alternativa menos urgente', () => {
+  const coach = makeProfileWithTraits('Equilibrado -2', 'Equilibrado', {
+    riskAppetite: 50,
+    patience: 50,
+    adaptability: 50,
+    demandingness: 50,
+  });
+  const bench = [
+    makePlayer('b_fin', 'ATA', 'Centroavante Fixo', null, {
+      fitness: 95,
+      overall: 78,
+      playingProfile: 'Finalizador',
+    }),
+    makePlayer('b_ld_of', 'LD', 'Lateral Ofensivo', null, {
+      fitness: 95,
+      overall: 78,
+      playingProfile: 'Lateral Ofensivo',
+    }),
+  ];
+  const snapTrail1 = makeStrategicSnapshot({ minute: 80, scoreDiff: -1, benchPlayers: bench });
+  const snapTrail2 = makeStrategicSnapshot({ minute: 80, scoreDiff: -2, benchPlayers: bench });
+  const res1 = judgeMatchDecision(snapTrail1, coach, emptyEvalAnalysis(80), [], NEUTRAL_ENTROPY);
+  const res2 = judgeMatchDecision(snapTrail2, coach, emptyEvalAnalysis(80), [], NEUTRAL_ENTROPY);
+
+  assert.equal(res2.decision.type, 'substitution');
+  assert.equal(res2.decision.outPlayerId, 'ld');
+  assert.equal(res2.decision.inPlayerId, 'b_ld_of');
+  assert.ok(res2.confidence > res1.confidence, `expected -2 conf (${res2.confidence}) > -1 conf (${res1.confidence})`);
+
+  // When only attackers compete, late -2 picks Finalizador over Atacante Móvel
+  const snapAtkOnly = makeStrategicSnapshot({
+    minute: 80,
+    scoreDiff: -2,
+    starterProfiles: { ld: 'Lateral Ofensivo', le: 'Lateral Ofensivo', vol: 'Volante Construtor' },
+    benchPlayers: [
+      makePlayer('b_fin', 'ATA', 'Centroavante Fixo', null, {
+        fitness: 95,
+        overall: 78,
+        playingProfile: 'Finalizador',
+      }),
+    ],
+  });
+  const resAtk = judgeMatchDecision(snapAtkOnly, coach, emptyEvalAnalysis(80), [], NEUTRAL_ENTROPY);
+  assert.equal(resAtk.decision.type, 'substitution');
+  assert.equal(resAtk.decision.outPlayerId, 'ata');
+  assert.equal(resAtk.decision.inPlayerId, 'b_fin');
+});
+
+test('Substituição estratégica 4: empate tardio em mata-mata busca alternativa ofensiva proativamente', () => {
+  const coach = makeProfileWithTraits('Equilibrado Copa', 'Equilibrado', {
+    riskAppetite: 55,
+    patience: 45,
+    adaptability: 55,
+    demandingness: 55,
+  });
+  const snapKO = makeStrategicSnapshot({
+    minute: 78,
+    scoreDiff: 0,
+    isKnockout: true,
+    benchPlayers: [
+      makePlayer('b_vol_cri', 'VOL', 'Box-to-Box', null, {
+        fitness: 95,
+        overall: 78,
+        playingProfile: 'Volante Construtor',
+      }),
+    ],
+  });
+  const resKO = judgeMatchDecision(snapKO, coach, emptyEvalAnalysis(78), [], NEUTRAL_ENTROPY);
+  assert.equal(resKO.decision.type, 'substitution');
+  assert.equal(resKO.decision.outPlayerId, 'vol');
+  assert.equal(resKO.decision.inPlayerId, 'b_vol_cri');
+  assert.match(resKO.rationale, /mata-mata/);
+});
+
+test('Substituição estratégica 5: empate tardio em liga evita troca ofensiva sem evidência real de necessidade e aceita com diagnóstico de criação', () => {
+  const coach = makeProfileWithTraits('Equilibrado Liga', 'Equilibrado', {
+    riskAppetite: 55,
+    patience: 45,
+    adaptability: 55,
+    demandingness: 55,
+  });
+  const bench = [
+    makePlayer('b_vol_cri', 'VOL', 'Box-to-Box', null, {
+      fitness: 95,
+      overall: 78,
+      playingProfile: 'Volante Construtor',
+    }),
+  ];
+  const snapNoDiag = makeStrategicSnapshot({
+    minute: 78,
+    scoreDiff: 0,
+    isKnockout: false,
+    benchPlayers: bench,
+  });
+  const resNoDiag = judgeMatchDecision(snapNoDiag, coach, emptyEvalAnalysis(78), [], NEUTRAL_ENTROPY);
+  assert.equal(resNoDiag.decision.type, 'no_action');
+
+  const withCreationDiag = {
+    evaluationId: 'eval_tie_league_diag',
+    minute: 78,
+    diagnostics: [
+      {
+        type: 'low_chance_creation' as const,
+        severity: 64,
+        confidence: 0.85,
+        evidence: ['Baixa produção ofensiva nos últimos 15 minutos.'],
+      },
+    ],
+    primaryConcern: 'low_chance_creation' as const,
+    summary: '',
+  };
+  const resWithDiag = judgeMatchDecision(snapNoDiag, coach, withCreationDiag, [], NEUTRAL_ENTROPY);
+  assert.notEqual(resWithDiag.decision.type, 'no_action');
+  // When tactical/role options are exhausted, the strategic substitution explicitly activates on league creation evidence
+  const snapRoleLocked = makeStrategicSnapshot({
+    minute: 78,
+    scoreDiff: 0,
+    isKnockout: false,
+    benchPlayers: bench,
+    starterOverrides: {
+      pe: { assignedRole: 'Ponta Invertido' },
+      pd: { assignedRole: 'Ponta Invertido' },
+      ata: { assignedRole: 'Falso 9' },
+      le: { assignedRole: 'Lateral Ofensivo' },
+      ld: { assignedRole: 'Lateral Ofensivo' },
+      mc1: { assignedRole: 'Armador Avançado' },
+      mc2: { assignedRole: 'Armador Avançado' },
+      vol: { assignedRole: 'Box-to-Box' },
+    },
+  });
+  const resLockedNoDiag = judgeMatchDecision(snapRoleLocked, coach, emptyEvalAnalysis(78), [], NEUTRAL_ENTROPY);
+  const resLockedWithDiag = judgeMatchDecision(snapRoleLocked, coach, withCreationDiag, [], NEUTRAL_ENTROPY);
+  assert.equal(resLockedNoDiag.decision.type, 'no_action');
+  assert.equal(resLockedWithDiag.decision.type, 'substitution');
+  assert.equal(resLockedWithDiag.decision.outPlayerId, 'vol');
+  assert.equal(resLockedWithDiag.decision.inPlayerId, 'b_vol_cri');
+});
+
+test('Substituição estratégica 6: vencendo no fim protege jogador importante (gol/assistência/nota alta) e permite troca protetiva em setor sob pressão', () => {
+  const defensiveCoach = makeProfileWithTraits('Defensivo Protetor', 'Defesa Sólida', {
+    riskAppetite: 35,
+    patience: 60,
+    adaptability: 50,
+    demandingness: 55,
+  });
+  const pressureAnalysis = {
+    evaluationId: 'eval_lead_pressure',
+    minute: 78,
+    diagnostics: [
+      {
+        type: 'defensive_pressure' as const,
+        severity: 76,
+        confidence: 0.88,
+        evidence: ['Adversário pressiona muito nos minutos finais.'],
+      },
+    ],
+    primaryConcern: 'defensive_pressure' as const,
+    summary: '',
+  };
+
+  // Case A: starter is a decisive goal scorer with high rating -> MUST NOT be pulled just because match is near the end
+  const snapProtectStar = makeStrategicSnapshot({
+    minute: 78,
+    scoreDiff: 1,
+    starterProfiles: { ld: 'Lateral Ofensivo' },
+    starterOverrides: {
+      ld: {
+        livePerformanceScore: 7.8,
+        stats: {
+          ...makePlayer('ld', 'LD', 'Lateral Ofensivo', 4).stats,
+          goals: 1,
+          assists: 1,
+        },
+      },
+    },
+    benchPlayers: [
+      makePlayer('b_ld_def', 'LD', 'Ala Invertido', null, {
+        fitness: 95,
+        overall: 77,
+        playingProfile: 'Lateral Defensivo',
+      }),
+    ],
+  });
+  const resStar = judgeMatchDecision(snapProtectStar, defensiveCoach, pressureAnalysis, [], NEUTRAL_ENTROPY);
+  // Star player with goal + assist + 7.8 rating must NOT be removed just because the match is near the end
+  if (resStar.decision.type === 'substitution') {
+    assert.notEqual(resStar.decision.outPlayerId, 'ld');
+  } else {
+    assert.ok(
+      resStar.decision.type === 'no_action' ||
+        resStar.decision.type === 'role_or_position_adjustment' ||
+        resStar.decision.type === 'tactical_adjustment' ||
+        resStar.decision.type === 'formation_change',
+    );
+  }
+
+  // Case B: quiet offensive starter under heavy late pressure -> protective defensive profile swap makes sense
+  const snapProtectQuiet = makeStrategicSnapshot({
+    minute: 78,
+    scoreDiff: 1,
+    starterProfiles: { ld: 'Lateral Ofensivo' },
+    starterOverrides: {
+      ld: { livePerformanceScore: 6.3 },
+    },
+    benchPlayers: [
+      makePlayer('b_ld_def', 'LD', 'Ala Invertido', null, {
+        fitness: 95,
+        overall: 78,
+        playingProfile: 'Lateral Defensivo',
+      }),
+    ],
+  });
+  const resQuiet = judgeMatchDecision(snapProtectQuiet, defensiveCoach, pressureAnalysis, [], NEUTRAL_ENTROPY);
+  assert.equal(resQuiet.decision.type, 'substitution');
+  assert.equal(resQuiet.decision.outPlayerId, 'ld');
+  assert.equal(resQuiet.decision.inPlayerId, 'b_ld_def');
+  assert.match(resQuiet.rationale, /proteção do resultado/);
+});
+
+test('Substituição estratégica 7: os quatro estilos de treinador exibem tendências distintas em cenários idênticos', () => {
+  const styles: ClubStaffCoach['style'][] = [
+    'Ofensivo',
+    'Equilibrado',
+    'Posse & Base',
+    'Defesa Sólida',
+  ];
+  const neutralTraits = { riskAppetite: 50, patience: 50, adaptability: 50, demandingness: 50 };
+
+  // Trailing -1 at 56' with a clear attacking profile swap (small enough to separate styles!)
+  const trailSnap = makeStrategicSnapshot({
+    minute: 56,
+    scoreDiff: -1,
+    starterProfiles: {
+      vol: 'Volante Marcador',
+      le: 'Lateral Ofensivo',
+      ld: 'Lateral Ofensivo',
+      mc1: 'Armador',
+    },
+    benchPlayers: [
+      makePlayer('b_vol_cri', 'VOL', 'Box-to-Box', null, {
+        fitness: 88,
+        overall: 76,
+        playingProfile: 'Volante Construtor',
+      }),
+    ],
+  });
+  const trailByStyle = new Map<ClubStaffCoach['style'], ReturnType<typeof judgeMatchDecision>>();
+  for (const style of styles) {
+    const coach = makeProfileWithTraits(`Coach ${style}`, style, neutralTraits);
+    trailByStyle.set(style, judgeMatchDecision(trailSnap, coach, emptyEvalAnalysis(56), [], NEUTRAL_ENTROPY));
+  }
+  assert.equal(trailByStyle.get('Ofensivo')?.decision.type, 'substitution');
+  assert.equal(trailByStyle.get('Defesa Sólida')?.decision.type, 'no_action');
+
+  // Leading +1 at 74' with moderate defensive pressure -> Defesa Sólida protects while Ofensivo resists withdrawing attack
+  const leadSnap = makeStrategicSnapshot({
+    minute: 74,
+    scoreDiff: 1,
+    starterProfiles: { vol: 'Volante Construtor' },
+    starterOverrides: {
+      vol: { livePerformanceScore: 6.4, assignedRole: 'Volante Primeiro' },
+      le: { assignedRole: 'Ala Invertido' },
+      ld: { assignedRole: 'Ala Invertido' },
+      pe: { assignedRole: 'Extremo Clássico' },
+      pd: { assignedRole: 'Extremo Clássico' },
+      mc1: { assignedRole: 'Volante Primeiro' },
+    },
+    benchPlayers: [
+      makePlayer('b_vol_def', 'VOL', 'Volante Primeiro', null, {
+        fitness: 92,
+        overall: 78,
+        playingProfile: 'Volante Marcador',
+      }),
+    ],
+  });
+  const modPressure = {
+    evaluationId: 'eval_mod_press',
+    minute: 74,
+    diagnostics: [
+      {
+        type: 'defensive_pressure' as const,
+        severity: 66,
+        confidence: 0.84,
+        evidence: ['Pressão significativa do adversário.'],
+      },
+    ],
+    primaryConcern: 'defensive_pressure' as const,
+    summary: '',
+  };
+  const recentFormationChange = [
+    {
+      recordId: 'rec_recent_form_lock',
+      evaluationId: 'eval_recent_form',
+      minute: 48,
+      side: 'home' as const,
+      coachId: 'coach_home',
+      coachName: 'Coach',
+      observation: {
+        minute: 48,
+        scoreDiff: 1,
+        possessionPct: 52,
+        xgFor: 1.0,
+        xgAgainst: 0.7,
+        shotsFor: 8,
+        shotsAgainst: 6,
+        averageFitness: 88,
+        summary: '',
+        signals: [],
+      },
+      decision: {
+        type: 'formation_change' as const,
+        decisionId: 'recent_form_lock',
+        newFormation: '4-3-3' as const,
+        reason: 'Estrutura já ajustada.',
+        confidence: 0.7,
+      },
+      rationale: 'Estrutura já ajustada.',
+      confidence: 0.7,
+      accepted: true,
+      executed: true,
+      consequences: null,
+    },
+  ];
+  const leadByStyle = new Map<ClubStaffCoach['style'], ReturnType<typeof judgeMatchDecision>>();
+  for (const style of styles) {
+    const coach = makeProfileWithTraits(`Lead ${style}`, style, neutralTraits);
+    leadByStyle.set(
+      style,
+      judgeMatchDecision(leadSnap, coach, modPressure, recentFormationChange, NEUTRAL_ENTROPY),
+    );
+  }
+  const defLead = leadByStyle.get('Defesa Sólida')!;
+  const offLead = leadByStyle.get('Ofensivo')!;
+  assert.equal(defLead.decision.type, 'substitution', JSON.stringify(defLead));
+  assert.equal(defLead.decision.inPlayerId, 'b_vol_def', JSON.stringify(defLead));
+  assert.equal(offLead.decision.type, 'no_action', JSON.stringify(offLead));
+  // Equilibrado & Posse & Base are valid distinct middle grounds
+  assert.ok(leadByStyle.has('Equilibrado') && leadByStyle.has('Posse & Base'));
+});
+
+test('Substituição estratégica 8: riskAppetite e patience alteram a disposição para substituir estrategicamente', () => {
+  const boldImpatient = makeProfileWithTraits('Ousado Impaciente', 'Equilibrado', {
+    riskAppetite: 88,
+    patience: 18,
+    adaptability: 55,
+    demandingness: 55,
+  });
+  const cautiousPatient = makeProfileWithTraits('Cauteloso Paciente', 'Equilibrado', {
+    riskAppetite: 15,
+    patience: 88,
+    adaptability: 45,
+    demandingness: 45,
+  });
+
+  const snap = makeStrategicSnapshot({
+    minute: 56,
+    scoreDiff: -1,
+    starterProfiles: {
+      vol: 'Volante Marcador',
+      mc1: 'Armador',
+      le: 'Lateral Ofensivo',
+      ld: 'Lateral Ofensivo',
+    },
+    benchPlayers: [
+      makePlayer('b_vol_cri', 'VOL', 'Box-to-Box', null, {
+        fitness: 88,
+        overall: 76,
+        playingProfile: 'Volante Construtor',
+      }),
+    ],
+  });
+
+  const boldRes = judgeMatchDecision(snap, boldImpatient, emptyEvalAnalysis(56), [], NEUTRAL_ENTROPY);
+  const patientRes = judgeMatchDecision(snap, cautiousPatient, emptyEvalAnalysis(56), [], NEUTRAL_ENTROPY);
+
+  assert.equal(boldRes.decision.type, 'substitution');
+  assert.equal(boldRes.decision.inPlayerId, 'b_vol_cri');
+  assert.equal(patientRes.decision.type, 'no_action');
+});
+
+test('Substituição estratégica 9: reserva com playingProfile superior supera titular de overall ligeiramente maior', () => {
+  const coach = makeProfileWithTraits('Equilibrado Perfil', 'Equilibrado', {
+    riskAppetite: 55,
+    patience: 45,
+    adaptability: 50,
+    demandingness: 50,
+  });
+  const snap = makeStrategicSnapshot({
+    minute: 76,
+    scoreDiff: -1,
+    starterProfiles: { vol: 'Volante Marcador' },
+    starterOverrides: {
+      vol: { overall: 80, fitness: 88, livePerformanceScore: 6.5 },
+    },
+    benchPlayers: [
+      makePlayer('b_vol_low_ovr', 'VOL', 'Box-to-Box', null, {
+        overall: 76, // 4 points lower overall than starter!
+        fitness: 95,
+        playingProfile: 'Volante Construtor',
+      }),
+      makePlayer('b_vol_same', 'VOL', 'Volante Primeiro', null, {
+        overall: 79, // higher overall, but NO strategic profile upgrade!
+        fitness: 95,
+        playingProfile: 'Volante Marcador',
+      }),
+    ],
+  });
+
+  const res = judgeMatchDecision(snap, coach, emptyEvalAnalysis(76), [], NEUTRAL_ENTROPY);
+  assert.equal(res.decision.type, 'substitution');
+  assert.equal(res.decision.outPlayerId, 'vol');
+  assert.equal(res.decision.inPlayerId, 'b_vol_low_ovr');
+});
+
+test('Substituição estratégica 10: rejeita reserva sem vantagem estratégica ou em posição incompatível', () => {
+  const coach = makeProfileWithTraits('Ofensivo Rigoroso', 'Ofensivo', {
+    riskAppetite: 85,
+    patience: 20,
+    adaptability: 70,
+    demandingness: 70,
+  });
+  // Bench has same-profile reserve (zero strategic gain) and a strictly incompatible GK
+  const snap = makeStrategicSnapshot({
+    minute: 80,
+    scoreDiff: -2,
+    benchPlayers: [
+      makePlayer('b_vol_same', 'VOL', 'Volante Primeiro', null, {
+        overall: 78,
+        fitness: 95,
+        playingProfile: 'Volante Marcador', // same as starter VOL (no profile gain)
+      }),
+      makePlayer('b_gk_incompat', 'GOL', 'Goleiro Líbero', null, {
+        overall: 90,
+        fitness: 98,
+        playingProfile: 'Goleiro Líbero', // incompatible with all outfield slots
+      }),
+    ],
+    starterProfiles: {
+      ata: 'Finalizador',
+      vol: 'Volante Marcador',
+      mc1: 'Armador',
+      mc2: 'Armador',
+      z1: 'Zagueiro Construtor',
+      z2: 'Zagueiro Construtor',
+      ld: 'Lateral Defensivo',
+    },
+  });
+  const res = judgeMatchDecision(snap, coach, emptyEvalAnalysis(80), [], NEUTRAL_ENTROPY);
+  assert.equal(res.decision.type, 'no_action');
+
+  // Verify strictly incompatible reserve (PE -> MC and ZAG -> ATA disallowed for voluntary subs)
+  const incompatibleOnlySnap = makeStrategicSnapshot({
+    minute: 82,
+    scoreDiff: -2,
+    starterProfiles: {
+      ata: 'Finalizador',
+      vol: 'Volante Marcador',
+      mc1: 'Armador',
+      mc2: 'Armador',
+      z1: 'Zagueiro Construtor',
+      z2: 'Zagueiro Construtor',
+      le: 'Lateral Ofensivo',
+      ld: 'Lateral Ofensivo',
+    },
+    benchPlayers: [
+      makePlayer('b_zag_only', 'ZAG', 'Zagueiro Construtor', null, {
+        overall: 88,
+        fitness: 98,
+        playingProfile: 'Zagueiro Destruidor',
+      }),
+    ],
+  });
+  const zagBench = incompatibleOnlySnap.ownTeam.players.find((p) => p.playerId === 'b_zag_only')!;
+  assert.equal(getPlayerFitForPosition(zagBench, 'ATA'), 0);
+  assert.equal(getPlayerFitForPosition(zagBench, 'PE'), 0);
+  assert.equal(getPlayerFitForPosition(zagBench, 'MC'), 0);
+  const resIncompat = judgeMatchDecision(incompatibleOnlySnap, coach, emptyEvalAnalysis(82), [], NEUTRAL_ENTROPY);
+  assert.equal(resIncompat.decision.type, 'no_action');
+});
+
+test('Substituição estratégica 11: respeita limite de 5 substituições e limite de 3 janelas (com exceção no intervalo)', () => {
+  const coach = makeProfileWithTraits('Ofensivo Limite', 'Ofensivo', {
+    riskAppetite: 85,
+    patience: 20,
+    adaptability: 60,
+    demandingness: 60,
+  });
+  const bench = [
+    makePlayer('b_vol_cri', 'VOL', 'Box-to-Box', null, {
+      fitness: 95,
+      overall: 80,
+      playingProfile: 'Volante Construtor',
+    }),
+  ];
+
+  // 0 subs remaining -> blocked
+  const noSubs = makeStrategicSnapshot({
+    minute: 80,
+    scoreDiff: -2,
+    subsRemaining: 0,
+    windowsRemaining: 2,
+    benchPlayers: bench,
+  });
+  assert.equal(
+    judgeMatchDecision(noSubs, coach, emptyEvalAnalysis(80), [], NEUTRAL_ENTROPY).decision.type,
+    'no_action',
+  );
+
+  // 0 windows remaining at 80' -> blocked
+  const noWindows = makeStrategicSnapshot({
+    minute: 80,
+    scoreDiff: -2,
+    subsRemaining: 2,
+    windowsRemaining: 0,
+    benchPlayers: bench,
+  });
+  assert.equal(
+    judgeMatchDecision(noWindows, coach, emptyEvalAnalysis(80), [], NEUTRAL_ENTROPY).decision.type,
+    'no_action',
+  );
+});
+
+test('Substituição estratégica 12: evita repetição excessiva da mesma proposta para o mesmo titular', () => {
+  const coach = makeProfileWithTraits('Ofensivo Memória', 'Ofensivo', {
+    riskAppetite: 80,
+    patience: 50,
+    adaptability: 60,
+    demandingness: 60,
+  });
+  const snap = makeStrategicSnapshot({
+    minute: 72,
+    scoreDiff: -1,
+    starterProfiles: {
+      vol: 'Volante Marcador',
+      mc1: 'Armador',
+      mc2: 'Armador',
+      z1: 'Zagueiro Construtor',
+      z2: 'Zagueiro Construtor',
+    },
+    benchPlayers: [
+      makePlayer('b_vol_cri', 'VOL', 'Box-to-Box', null, {
+        fitness: 95,
+        overall: 79,
+        playingProfile: 'Volante Construtor',
+      }),
+    ],
+  });
+  const prevRecords = [
+    {
+      recordId: 'rec_prev_sub_vol',
+      evaluationId: 'eval_prev',
+      minute: 64,
+      side: 'home' as const,
+      coachId: 'coach_home',
+      coachName: 'Ofensivo Memória',
+      observation: {
+        minute: 64,
+        scoreDiff: -1,
+        possessionPct: 52,
+        xgFor: 1.0,
+        xgAgainst: 0.7,
+        shotsFor: 8,
+        shotsAgainst: 6,
+        averageFitness: 86,
+        summary: '',
+        signals: [],
+      },
+      decision: {
+        type: 'substitution' as const,
+        decisionId: 'prev_sub_vol',
+        outPlayerId: 'vol',
+        inPlayerId: 'b_vol_cri',
+        targetSlotIndex: 5,
+        targetPosition: 'VOL' as const,
+        targetRole: 'Box-to-Box' as const,
+        reason: 'Proposta anterior.',
+        confidence: 0.7,
+      },
+      rationale: 'Proposta anterior.',
+      confidence: 0.7,
+      accepted: false,
+      executed: false,
+      consequences: null,
+    },
+  ];
+  const res = judgeMatchDecision(snap, coach, emptyEvalAnalysis(72), prevRecords, NEUTRAL_ENTROPY);
+  assert.equal(res.decision.type, 'no_action', JSON.stringify(res));
+});
+

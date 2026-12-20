@@ -1352,13 +1352,86 @@ function commitSubstitution(params: {
   events: MatchEvent[];
   isForced: boolean;
   execution?: number;
+  newFormation?: FormationKey;
+  slotAssignments?: Array<{
+    slotIndex: number;
+    playerId: string;
+    role?: PlayerRole;
+  }>;
 }): void {
-  const { rt, outPlayer, inPlayer, minute, players, events, isForced, execution } = params;
-  const slotIndex = outPlayer.slotIndex;
-  const slots = FORMATION_SLOTS[rt.tactics.formation];
-  const slot = slots[slotIndex] || slots[slots.length - 1];
-  const targetPos = outPlayer.slotPos;
-  const targetRole = outPlayer.role;
+  const {
+    rt,
+    outPlayer,
+    inPlayer,
+    minute,
+    players,
+    events,
+    isForced,
+    execution,
+    newFormation,
+    slotAssignments,
+  } = params;
+  const hasReorg = newFormation !== undefined || slotAssignments !== undefined;
+  const prevFormation = rt.tactics.formation;
+  const effectiveFormation: FormationKey = newFormation ?? prevFormation;
+  const targetSlots = FORMATION_SLOTS[effectiveFormation];
+  const isFormationShift = effectiveFormation !== prevFormation;
+
+  // Pre-resolve reorganization assignments BEFORE mutating any runtime state (atomicity).
+  let resolvedReorg: FormationSlotAssignment[] | null = null;
+  let inAssignment: FormationSlotAssignment | null = null;
+  if (hasReorg) {
+    const remainingActive = getActivePlayers(rt).filter((p) => p.player.id !== outPlayer.player.id);
+    const remainingById = new Map(remainingActive.map((p) => [p.player.id, p]));
+    if (slotAssignments !== undefined) {
+      resolvedReorg = slotAssignments.map((entry) => {
+        const slot = targetSlots[entry.slotIndex];
+        const isIncoming = entry.playerId === inPlayer.id;
+        const playerObj = isIncoming ? inPlayer : remainingById.get(entry.playerId)!.player;
+        const prevRole = isIncoming ? slot.defaultRole : remainingById.get(entry.playerId)!.role;
+        const role: PlayerRole =
+          entry.role && isRoleCompatibleWithPosition(entry.role, slot.position)
+            ? entry.role
+            : isRoleCompatibleWithPosition(prevRole, slot.position)
+              ? prevRole
+              : slot.defaultRole;
+        return {
+          slotIndex: entry.slotIndex,
+          playerId: entry.playerId,
+          role,
+          fitFactor: evaluatePositionalFit(playerObj, slot.position).fitFactor,
+        };
+      });
+    } else {
+      const postSubCandidates: Array<Pick<SimPlayerState, 'player' | 'slotIndex' | 'slotPos' | 'role'>> = [
+        ...remainingActive,
+        {
+          player: inPlayer,
+          slotIndex: outPlayer.slotIndex,
+          slotPos: outPlayer.slotPos,
+          role: outPlayer.role,
+        },
+      ];
+      resolvedReorg = computeOptimalFormationAssignments(postSubCandidates, effectiveFormation);
+    }
+    inAssignment = resolvedReorg.find((a) => a.playerId === inPlayer.id) ?? null;
+    if (!inAssignment) {
+      // Defensive guard: never commit a partial substitution if incoming player lacks a slot
+      throw new Error(`Reorganização inválida: reserva ${inPlayer.id} sem slot atribuído.`);
+    }
+  }
+
+  const slotIndex = inAssignment ? inAssignment.slotIndex : outPlayer.slotIndex;
+  const slot = targetSlots[slotIndex] || targetSlots[targetSlots.length - 1];
+  const targetPos = inAssignment ? slot.position : outPlayer.slotPos;
+  const targetRole = inAssignment ? inAssignment.role : outPlayer.role;
+
+  const nextTacticsBase: TacticsConfig = hasReorg
+    ? {
+        ...rt.tactics,
+        formation: effectiveFormation,
+      }
+    : rt.tactics;
 
   rt.bench = rt.bench.filter((b) => b.id !== inPlayer.id);
   outPlayer.onPitch = false;
@@ -1367,7 +1440,7 @@ function commitSubstitution(params: {
   const coord = computeEffectiveRoleAdjustedCoord(
     slot,
     targetRole,
-    rt.tactics,
+    nextTacticsBase,
     rt.tacticalBlend,
     rt.side,
   );
@@ -1431,20 +1504,84 @@ function commitSubstitution(params: {
     rt.lastSubWindowMinute = minute;
   }
 
-  // Keep tactical starterIds/benchIds and leadership synchronized
-  const nextStarterIds = [...rt.tactics.starterIds];
-  while (nextStarterIds.length < slots.length) nextStarterIds.push('');
-  nextStarterIds[slotIndex] = inPlayer.id;
-  rt.tactics = {
-    ...rt.tactics,
-    starterIds: nextStarterIds,
-    benchIds: rt.bench.map((b) => b.id),
-  };
+  let positionChangedCount = 0;
+  let roleChangedOnlyCount = 0;
+  let improvisedCount = 0;
+  let totalFitDeficit = 0;
+  let activeCountAfter = 0;
+
+  if (resolvedReorg) {
+    const activeAfterById = new Map(getActivePlayers(rt).map((p) => [p.player.id, p]));
+    activeCountAfter = activeAfterById.size;
+    const nextStarterIds: string[] = new Array(targetSlots.length).fill('');
+    const nextSlotRoles: Record<number, PlayerRole> = {};
+    for (const s of targetSlots) {
+      nextSlotRoles[s.slotIndex] = s.defaultRole;
+    }
+
+    const tacticsWithNewFormation: TacticsConfig = {
+      ...rt.tactics,
+      formation: effectiveFormation,
+      starterIds: nextStarterIds,
+      slotRoles: nextSlotRoles,
+      benchIds: rt.bench.map((b) => b.id),
+    };
+
+    for (const assignment of resolvedReorg) {
+      const ps = activeAfterById.get(assignment.playerId);
+      if (!ps) continue;
+      const assignedSlot = targetSlots[assignment.slotIndex];
+      if (assignment.playerId !== inPlayer.id) {
+        if (ps.slotPos !== assignedSlot.position) {
+          positionChangedCount++;
+        } else if (ps.role !== assignment.role) {
+          roleChangedOnlyCount++;
+        }
+      }
+      if (assignment.fitFactor < 0.88) {
+        improvisedCount++;
+      }
+      totalFitDeficit += Math.max(0, 1 - assignment.fitFactor);
+
+      const pCoord = computeEffectiveRoleAdjustedCoord(
+        assignedSlot,
+        assignment.role,
+        tacticsWithNewFormation,
+        rt.tacticalBlend,
+        rt.side,
+      );
+      ps.slotIndex = assignment.slotIndex;
+      ps.slotPos = assignedSlot.position;
+      ps.role = assignment.role;
+      ps.fitFactor = assignment.fitFactor;
+      ps.baseX = pCoord.x;
+      ps.baseY = pCoord.y;
+      nextStarterIds[assignment.slotIndex] = ps.player.id;
+      nextSlotRoles[assignment.slotIndex] = assignment.role;
+    }
+
+    rt.tactics = tacticsWithNewFormation;
+    if (isFormationShift) {
+      rt.formationChangesUsed++;
+      rt.lastFormationChangeMinute = minute;
+    }
+  } else {
+    // Keep tactical starterIds/benchIds synchronized for standard substitution
+    const nextStarterIds = [...rt.tactics.starterIds];
+    while (nextStarterIds.length < targetSlots.length) nextStarterIds.push('');
+    nextStarterIds[slotIndex] = inPlayer.id;
+    rt.tactics = {
+      ...rt.tactics,
+      starterIds: nextStarterIds,
+      benchIds: rt.bench.map((b) => b.id),
+    };
+  }
+
   rt.hasLeader = getActivePlayers(rt).some((p) =>
     p.player.specialTraits?.includes('Líder nato'),
   );
 
-  // Recalculate effective tactical metrics so the substitute's attributes actually count
+  // Recalculate effective tactical metrics once so the substitute and any new positions take effect
   const effectiveMetrics = computeEffectiveTacticalMetrics(
     rt.tactics,
     rt.tacticalBlend,
@@ -1461,6 +1598,17 @@ function commitSubstitution(params: {
   if (!isForced && typeof execution === 'number') {
     const subLoss = computeSubstitutionCohesionLoss(execution, subInState.fitFactor);
     rt.formationCohesionFactor = applyCohesionDisruption(rt.formationCohesionFactor, subLoss);
+    if (resolvedReorg && (isFormationShift || positionChangedCount > 0 || roleChangedOnlyCount > 0)) {
+      const complexityStats = computeFormationChangeComplexity({
+        activeCount: Math.max(1, activeCountAfter),
+        positionChangedCount,
+        roleChangedOnlyCount,
+        improvisedCount,
+        totalFitDeficit,
+      });
+      const reorgLoss = computeFormationChangeCohesionLoss(execution, complexityStats);
+      rt.formationCohesionFactor = applyCohesionDisruption(rt.formationCohesionFactor, reorgLoss);
+    }
   }
 
   const isEarlySubFriction = Boolean(
@@ -1470,6 +1618,14 @@ function commitSubstitution(params: {
       minute <= 64 &&
       rt.behavioral?.playerModifiers[outPlayer.player.id]?.subFrictionSensitive,
   );
+
+  const reorgSuffix = resolvedReorg
+    ? isFormationShift
+      ? ` (reorganização ${prevFormation} → ${effectiveFormation})`
+      : positionChangedCount > 0
+        ? ` (reorganização posicional no ${effectiveFormation})`
+        : ''
+    : '';
 
   events.push({
     id: `ev_sub_${rt.side}_${minute}_${rt.subsUsed}`,
@@ -1484,8 +1640,8 @@ function commitSubstitution(params: {
     description: isForced
       ? `Substituição forçada no ${rt.club.shortName}: entra ${inPlayer.name} no lugar do lesionado ${outPlayer.player.name}.`
       : isEarlySubFriction
-        ? `Substituição no ${rt.club.shortName}: entra ${inPlayer.name} no lugar de ${outPlayer.player.name}, que deixou o campo visivelmente contrariado.`
-        : `Substituição no ${rt.club.shortName}: entra ${inPlayer.name} no lugar de ${outPlayer.player.name}.`,
+        ? `Substituição no ${rt.club.shortName}${reorgSuffix}: entra ${inPlayer.name} no lugar de ${outPlayer.player.name}, que deixou o campo visivelmente contrariado.`
+        : `Substituição no ${rt.club.shortName}${reorgSuffix}: entra ${inPlayer.name} no lugar de ${outPlayer.player.name}.`,
     x: coord.x,
     y: coord.y,
   });
@@ -2453,6 +2609,104 @@ function updatePendingCoachConsequences(
   return changed ? { ...memory, records: nextRecords } : memory;
 }
 
+function validateSlotAssignmentsList(
+  slotAssignments: Array<{ slotIndex: number; playerId: string; role?: PlayerRole }>,
+  targetSlots: readonly FormationSlot[],
+  expectedPlayers: Map<string, Player>,
+  label: string,
+  options?: {
+    checkGkSeparation?: boolean;
+    requireMinFit?: number;
+    incomingPlayerId?: string;
+  },
+): { accepted: boolean; rejectionReason?: string } {
+  if (!Array.isArray(slotAssignments)) {
+    return {
+      accepted: false,
+      rejectionReason: `Atribuições de slots inválidas na ${label}.`,
+    };
+  }
+  const seenSlots = new Set<number>();
+  const seenPlayers = new Set<string>();
+  for (const entry of slotAssignments) {
+    if (
+      !entry ||
+      !Number.isInteger(entry.slotIndex) ||
+      entry.slotIndex < 0 ||
+      entry.slotIndex >= targetSlots.length
+    ) {
+      return {
+        accepted: false,
+        rejectionReason: `Índice de slot inválido na ${label}.`,
+      };
+    }
+    if (seenSlots.has(entry.slotIndex)) {
+      return {
+        accepted: false,
+        rejectionReason: `Slot duplicado na ${label}.`,
+      };
+    }
+    const playerObj = entry.playerId ? expectedPlayers.get(entry.playerId) : undefined;
+    if (!playerObj) {
+      return {
+        accepted: false,
+        rejectionReason: `Jogador indisponível ou não ativo em campo na ${label}.`,
+      };
+    }
+    if (seenPlayers.has(entry.playerId)) {
+      return {
+        accepted: false,
+        rejectionReason: `Jogador duplicado na ${label}.`,
+      };
+    }
+    const slot = targetSlots[entry.slotIndex];
+    if (
+      entry.role !== undefined &&
+      !isRoleCompatibleWithPosition(entry.role, slot.position)
+    ) {
+      return {
+        accepted: false,
+        rejectionReason: 'Função tática incompatível com a posição do slot informado.',
+      };
+    }
+    if (options?.checkGkSeparation) {
+      const playerIsGk = playerObj.position === 'GOL';
+      const slotIsGk = slot.position === 'GOL';
+      if (playerIsGk !== slotIsGk) {
+        return {
+          accepted: false,
+          rejectionReason: 'Conversão entre goleiro e jogador de linha não é permitida na reorganização.',
+        };
+      }
+    }
+    if (options?.incomingPlayerId && entry.playerId === options.incomingPlayerId) {
+      if (!evaluatePositionalFit(playerObj, slot.position).allowedForVoluntarySub) {
+        return {
+          accepted: false,
+          rejectionReason: 'Reserva incompatível com a posição atribuída na reorganização.',
+        };
+      }
+    } else if (options?.requireMinFit !== undefined) {
+      const fit = evaluatePositionalFit(playerObj, slot.position).fitFactor;
+      if (fit < options.requireMinFit) {
+        return {
+          accepted: false,
+          rejectionReason: 'Reorganização posicional inválida: incompatibilidade excessiva para jogador em campo.',
+        };
+      }
+    }
+    seenSlots.add(entry.slotIndex);
+    seenPlayers.add(entry.playerId);
+  }
+  if (seenPlayers.size !== expectedPlayers.size) {
+    return {
+      accepted: false,
+      rejectionReason: `A ${label} deve atribuir todos os jogadores ativos em campo sem remoções.`,
+    };
+  }
+  return { accepted: true };
+}
+
 export function validateCoachDecision(
   decision: CoachDecision,
   rt: TeamRuntime,
@@ -2510,27 +2764,150 @@ export function validateCoachDecision(
           rejectionReason: 'Jogador indicado para entrar não está disponível no banco.',
         };
       }
-      if (
-        decision.targetSlotIndex !== undefined &&
-        (!Number.isInteger(decision.targetSlotIndex) ||
-          decision.targetSlotIndex !== outPlayer.slotIndex)
-      ) {
-        return {
-          accepted: false,
-          rejectionReason: 'Slot de destino não corresponde ao slot do jogador substituído.',
-        };
+
+      const hasReorg = decision.newFormation !== undefined || decision.slotAssignments !== undefined;
+      if (!hasReorg) {
+        if (
+          decision.targetSlotIndex !== undefined &&
+          (!Number.isInteger(decision.targetSlotIndex) ||
+            decision.targetSlotIndex !== outPlayer.slotIndex)
+        ) {
+          return {
+            accepted: false,
+            rejectionReason: 'Slot de destino não corresponde ao slot do jogador substituído.',
+          };
+        }
+        if (decision.targetPosition !== undefined && decision.targetPosition !== outPlayer.slotPos) {
+          return {
+            accepted: false,
+            rejectionReason: 'Posição de destino não corresponde à posição do jogador substituído.',
+          };
+        }
+        if (!evaluatePositionalFit(inPlayer, outPlayer.slotPos).allowedForVoluntarySub) {
+          return {
+            accepted: false,
+            rejectionReason: 'Reserva incompatível com a posição do jogador substituído.',
+          };
+        }
+        return { accepted: true };
       }
-      if (decision.targetPosition !== undefined && decision.targetPosition !== outPlayer.slotPos) {
-        return {
-          accepted: false,
-          rejectionReason: 'Posição de destino não corresponde à posição do jogador substituído.',
-        };
+
+      // Atomic validation for substitution WITH positional reorganization
+      const effectiveFormation: FormationKey = decision.newFormation ?? rt.tactics.formation;
+      if (!VALID_FORMATIONS.has(effectiveFormation)) {
+        return { accepted: false, rejectionReason: 'Formação alvo inválida na substituição.' };
       }
-      if (!evaluatePositionalFit(inPlayer, outPlayer.slotPos).allowedForVoluntarySub) {
-        return {
-          accepted: false,
-          rejectionReason: 'Reserva incompatível com a posição do jogador substituído.',
-        };
+      if (effectiveFormation !== rt.tactics.formation) {
+        if (rt.formationChangesUsed >= 2) {
+          return {
+            accepted: false,
+            rejectionReason: 'Limite estrutural de mudanças de formação nesta partida atingido.',
+          };
+        }
+        if (
+          minute !== undefined &&
+          rt.lastFormationChangeMinute !== null &&
+          minute - rt.lastFormationChangeMinute < 30
+        ) {
+          return {
+            accepted: false,
+            rejectionReason: 'Intervalo mínimo de reorganização entre mudanças de formação ainda em curso.',
+          };
+        }
+      }
+
+      const targetSlots = FORMATION_SLOTS[effectiveFormation];
+      const remainingActive = getActivePlayers(rt).filter((p) => p.player.id !== outPlayer.player.id);
+      const expectedPlayers = new Map<string, Player>();
+      for (const p of remainingActive) {
+        expectedPlayers.set(p.player.id, p.player);
+      }
+      expectedPlayers.set(inPlayer.id, inPlayer);
+
+      if (decision.slotAssignments !== undefined) {
+        const listCheck = validateSlotAssignmentsList(
+          decision.slotAssignments,
+          targetSlots,
+          expectedPlayers,
+          'substituição com reorganização',
+          {
+            checkGkSeparation: true,
+            requireMinFit: 0.72,
+            incomingPlayerId: inPlayer.id,
+          },
+        );
+        if (!listCheck.accepted) return listCheck;
+
+        const inEntry = decision.slotAssignments.find((a) => a.playerId === inPlayer.id)!;
+        if (
+          decision.targetSlotIndex !== undefined &&
+          (!Number.isInteger(decision.targetSlotIndex) ||
+            decision.targetSlotIndex !== inEntry.slotIndex)
+        ) {
+          return {
+            accepted: false,
+            rejectionReason: 'Slot de destino não corresponde ao slot atribuído ao reserva na reorganização.',
+          };
+        }
+        if (
+          decision.targetPosition !== undefined &&
+          decision.targetPosition !== targetSlots[inEntry.slotIndex].position
+        ) {
+          return {
+            accepted: false,
+            rejectionReason: 'Posição de destino não corresponde à posição atribuída ao reserva na reorganização.',
+          };
+        }
+      } else {
+        // Validate auto-computed optimal reorganization before committing
+        const postSubCandidates: Array<Pick<SimPlayerState, 'player' | 'slotIndex' | 'slotPos' | 'role'>> = [
+          ...remainingActive,
+          {
+            player: inPlayer,
+            slotIndex: outPlayer.slotIndex,
+            slotPos: outPlayer.slotPos,
+            role: outPlayer.role,
+          },
+        ];
+        const autoAssignments = computeOptimalFormationAssignments(postSubCandidates, effectiveFormation);
+        const autoCheck = validateSlotAssignmentsList(
+          autoAssignments,
+          targetSlots,
+          expectedPlayers,
+          'substituição com reorganização',
+          {
+            checkGkSeparation: true,
+            requireMinFit: 0.72,
+            incomingPlayerId: inPlayer.id,
+          },
+        );
+        if (!autoCheck.accepted) return autoCheck;
+        const inEntry = autoAssignments.find((a) => a.playerId === inPlayer.id);
+        if (!inEntry) {
+          return {
+            accepted: false,
+            rejectionReason: 'Reserva não pôde ser alocado na reorganização.',
+          };
+        }
+        if (
+          decision.targetSlotIndex !== undefined &&
+          (!Number.isInteger(decision.targetSlotIndex) ||
+            decision.targetSlotIndex !== inEntry.slotIndex)
+        ) {
+          return {
+            accepted: false,
+            rejectionReason: 'Slot de destino não corresponde à reorganização calculada.',
+          };
+        }
+        if (
+          decision.targetPosition !== undefined &&
+          decision.targetPosition !== targetSlots[inEntry.slotIndex].position
+        ) {
+          return {
+            accepted: false,
+            rejectionReason: 'Posição de destino não corresponde à reorganização calculada.',
+          };
+        }
       }
       return { accepted: true };
     }
@@ -2601,64 +2978,16 @@ export function validateCoachDecision(
         };
       }
       if (decision.slotAssignments !== undefined) {
-        if (!Array.isArray(decision.slotAssignments)) {
-          return {
-            accepted: false,
-            rejectionReason: 'Atribuições de slots inválidas.',
-          };
+        const expectedPlayers = new Map<string, Player>();
+        for (const p of activePlayers) {
+          expectedPlayers.set(p.player.id, p.player);
         }
-        const activeIds = new Set(activePlayers.map((p) => p.player.id));
-        const seenSlots = new Set<number>();
-        const seenPlayers = new Set<string>();
-        for (const entry of decision.slotAssignments) {
-          if (
-            !entry ||
-            !Number.isInteger(entry.slotIndex) ||
-            entry.slotIndex < 0 ||
-            entry.slotIndex >= targetSlots.length
-          ) {
-            return {
-              accepted: false,
-              rejectionReason: 'Índice de slot inválido na mudança de formação.',
-            };
-          }
-          if (seenSlots.has(entry.slotIndex)) {
-            return {
-              accepted: false,
-              rejectionReason: 'Slot duplicado na mudança de formação.',
-            };
-          }
-          if (!entry.playerId || !activeIds.has(entry.playerId)) {
-            return {
-              accepted: false,
-              rejectionReason: 'Jogador indisponível ou não ativo em campo na mudança de formação.',
-            };
-          }
-          if (seenPlayers.has(entry.playerId)) {
-            return {
-              accepted: false,
-              rejectionReason: 'Jogador duplicado na mudança de formação.',
-            };
-          }
-          if (
-            entry.role !== undefined &&
-            !isRoleCompatibleWithPosition(entry.role, targetSlots[entry.slotIndex].position)
-          ) {
-            return {
-              accepted: false,
-              rejectionReason: 'Função tática incompatível com a posição do slot informado.',
-            };
-          }
-          seenSlots.add(entry.slotIndex);
-          seenPlayers.add(entry.playerId);
-        }
-        if (seenPlayers.size !== activeIds.size) {
-          return {
-            accepted: false,
-            rejectionReason:
-              'A mudança de formação deve atribuir todos os jogadores ativos em campo sem remoções.',
-          };
-        }
+        return validateSlotAssignmentsList(
+          decision.slotAssignments,
+          targetSlots,
+          expectedPlayers,
+          'mudança de formação',
+        );
       }
       return { accepted: true };
     }
@@ -3113,6 +3442,8 @@ function applyCoachDecision(
     events,
     isForced: false,
     execution: coachCtx.profile.competencies.execution,
+    newFormation: decision.newFormation,
+    slotAssignments: decision.slotAssignments,
   });
 
   return { accepted: true, executed: true };
