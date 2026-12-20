@@ -892,7 +892,7 @@ export function extractVerifiableClubEvents(state: GameState): VerifiablePressCo
 
   // 5. Real injuries
   const injuredPlayers = squad.filter(
-    (p) => (p.youthDevelopment?.injuryRoundsRemaining ?? 0) > 0,
+    (p) => (p.activeInjury?.roundsRemaining ?? 0) > 0,
   );
   if (injuredPlayers.length > 0) {
     const primary = injuredPlayers[0];
@@ -900,12 +900,12 @@ export function extractVerifiableClubEvents(state: GameState): VerifiablePressCo
       id: `evt_injury_${primary.id}_r${migrated.currentRound}`,
       kind: 'lesao',
       category: 'desempenho',
-      title: `Departamento médico: ${primary.name} (${primary.youthDevelopment?.injuryRoundsRemaining} sem.)`,
+      title: `Departamento médico: ${primary.name} (${primary.activeInjury?.roundsRemaining} sem.)`,
       facts: `Atletas no departamento médico: ${injuredPlayers
         .slice(0, 3)
         .map(
           (p) =>
-            `${p.name} (${p.position}, ${p.youthDevelopment?.injuryDescription || 'lesão'}, ${p.youthDevelopment?.injuryRoundsRemaining} sem.)`,
+            `${p.name} (${p.position}, ${p.activeInjury?.label || 'lesão'}, ${p.activeInjury?.roundsRemaining} sem.)`,
         )
         .join('; ')}.`,
       round: migrated.currentRound,

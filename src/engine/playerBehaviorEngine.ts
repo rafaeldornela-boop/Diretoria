@@ -1339,7 +1339,7 @@ export function advanceBehavioralRound(state: GameState, completedRound: number)
         } else if (rel.subbedEarlyFriction > 0 && startedMatch && (!perf?.subbedOutMinute || perf.subbedOutMinute >= 75)) {
           rel.subbedEarlyFriction = Math.max(0, rel.subbedEarlyFriction - 1);
         }
-      } else if (p.fitness >= 65 && !(p.youthDevelopment?.injuryRoundsRemaining && p.youthDevelopment.injuryRoundsRemaining > 0)) {
+      } else if (p.fitness >= 65 && !((p.activeInjury?.roundsRemaining ?? 0) > 0)) {
         rel.consecutiveBenchRounds += 1;
         const ambitionPressure =
           traits.ambition >= 74 || p.ambition === 'Quer ser a estrela do time'

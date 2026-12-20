@@ -217,7 +217,7 @@ export const YouthAcademyView: React.FC<YouthAcademyViewProps> = ({
         const d = devDiagnosticsById[p.id]?.dev;
         return Boolean(
           d &&
-            (d.injuryRoundsRemaining > 0 ||
+            ((p.activeInjury?.roundsRemaining ?? 0) > 0 ||
               d.overloadState === 'sobrecarga' ||
               d.overloadState === 'esgotado'),
         );

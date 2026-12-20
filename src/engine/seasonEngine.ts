@@ -46,6 +46,7 @@ import {
   appendInjuryHistory,
   buildActiveInjuryFromMatchDetail,
   computeBetweenRoundsFitnessRecovery,
+  ROUNDS_PER_SEASON_INDEX,
 } from './injuryEngine';
 import {
   DEFAULT_WORLD_SEED,
@@ -117,7 +118,7 @@ import {
   buildDeterministicOpponentCoach,
 } from './coachDecisionInfrastructure';
 
-export const TOTAL_SEASON_ROUNDS = 32;
+export const TOTAL_SEASON_ROUNDS = ROUNDS_PER_SEASON_INDEX;
 
 // 22 conflict-free calendar rounds for 12-team Brazilian Série A–D double round-robin
 // (European 8-team leagues use the first 14 slots)
@@ -722,6 +723,7 @@ export function applyMatchResultToState(
         severity: detail.severity,
         bodyArea: detail.bodyArea,
         label: detail.label,
+        origin: 'match',
         season: state.season,
         round: injRound,
         roundsMissed: detail.rounds,
@@ -1062,15 +1064,18 @@ export function advanceRoundAndSimulateOthers(
           isUserClub: isUser,
         });
 
-    const injAdvance = p.activeInjury
-      ? advancePlayerInjuryRecovery(
-          p,
-          working.season,
-          working.currentRound,
-          playerClub?.facilities?.training ?? 2,
-          isUser && hasFitnessCoach,
-        )
-      : null;
+    // Youth academy injuries are ticked solely inside advanceYouthDevelopmentRound()
+    // so both full-season ticks and standalone calls stay free of double-decrement.
+    const injAdvance =
+      !isYouth && p.activeInjury
+        ? advancePlayerInjuryRecovery(
+            p,
+            working.season,
+            working.currentRound,
+            playerClub?.facilities?.training ?? 2,
+            isUser && hasFitnessCoach,
+          )
+        : null;
 
     let nextMorale = p.morale;
 

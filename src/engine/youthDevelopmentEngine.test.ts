@@ -599,11 +599,13 @@ test('5. Overload, injuries, recovery & prevention work coherently in continuous
     calmIds.reduce((s, id) => s + (state.players[id].youthDevelopment?.trainingLoad ?? 0), 0) /
     calmIds.length;
   const stressedOverloadedOrInjured = stressedIds.filter((id) => {
-    const d = state.players[id].youthDevelopment!;
+    const p = state.players[id];
+    const d = p.youthDevelopment!;
+    const seasonInjuries = (p.injuryHistory ?? []).filter((h) => h.season === state.season).length;
     return (
       d.overloadState === 'sobrecarga' ||
       d.overloadState === 'esgotado' ||
-      d.seasonInjuryCount > 0
+      seasonInjuries > 0
     );
   }).length;
 

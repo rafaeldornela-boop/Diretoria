@@ -1105,8 +1105,8 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                         {youthDevDiag.conditionLabel} · {youthDevDiag.recentEvolutionLabel}
                       </div>
                       <div className="text-[11px] text-slate-500 font-mono tabular-nums">
-                        {youthDevDiag.dev.injuryRoundsRemaining > 0
-                          ? `${youthDevDiag.dev.injuryDescription || 'Lesão'} (${youthDevDiag.dev.injuryRoundsRemaining}s)`
+                        {player.activeInjury && player.activeInjury.roundsRemaining > 0
+                          ? `${player.activeInjury.label || 'Lesão'} (${player.activeInjury.roundsRemaining}s)`
                           : `Carga ${youthDevDiag.dev.trainingLoad}% · Fadiga ${youthDevDiag.dev.fatigue}%`}
                       </div>
                     </div>

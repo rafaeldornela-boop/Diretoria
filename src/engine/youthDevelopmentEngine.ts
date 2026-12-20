@@ -4,6 +4,7 @@ import {
   Club,
   FinancialRecord,
   GameState,
+  InjuryFamily,
   Player,
   PlayerAttributes,
   PlayerSpecialTrait,
@@ -36,6 +37,15 @@ import {
   inferPlayingProfile,
   mapProfileToTacticalRole,
 } from './playerIdentityEngine';
+import {
+  advancePlayerInjuryRecovery,
+  appendInjuryHistory,
+  buildActiveInjuryFromTraining,
+  countPlayerInjuriesInSeason,
+  getActiveInjuryRounds,
+  hasActiveInjury,
+  stampInjuryHistoryCleared,
+} from './injuryEngine';
 import { isYouthAcademyPlayer } from './worldPopulationEngine';
 
 // ============================================================================
@@ -305,12 +315,48 @@ const PROFILES_BY_POSITION: Record<Position, PlayingProfile[]> = {
   ATA: ['Centroavante de Referência', 'Atacante Móvel', 'Finalizador'],
 };
 
-const INJURY_LABELS: Array<{ label: string; minRounds: number; maxRounds: number }> = [
-  { label: 'Sobrecarga muscular na coxa', minRounds: 2, maxRounds: 3 },
-  { label: 'Fadiga tendínea de crescimento', minRounds: 2, maxRounds: 4 },
-  { label: 'Estiramento leve no adutor', minRounds: 3, maxRounds: 5 },
-  { label: 'Lesão muscular na panturrilha', minRounds: 3, maxRounds: 5 },
-  { label: 'Entorse no tornozelo sob fadiga', minRounds: 4, maxRounds: 6 },
+const INJURY_LABELS: Array<{
+  label: string;
+  family: InjuryFamily;
+  bodyArea: string;
+  minRounds: number;
+  maxRounds: number;
+}> = [
+  {
+    label: 'Sobrecarga muscular na coxa',
+    family: 'muscular',
+    bodyArea: 'posterior_coxa',
+    minRounds: 2,
+    maxRounds: 3,
+  },
+  {
+    label: 'Fadiga tendínea de crescimento',
+    family: 'ligament_joint',
+    bodyArea: 'joelho',
+    minRounds: 2,
+    maxRounds: 4,
+  },
+  {
+    label: 'Estiramento leve no adutor',
+    family: 'muscular',
+    bodyArea: 'adutor',
+    minRounds: 3,
+    maxRounds: 5,
+  },
+  {
+    label: 'Lesão muscular na panturrilha',
+    family: 'muscular',
+    bodyArea: 'panturrilha',
+    minRounds: 3,
+    maxRounds: 5,
+  },
+  {
+    label: 'Entorse no tornozelo sob fadiga',
+    family: 'ligament_joint',
+    bodyArea: 'tornozelo',
+    minRounds: 4,
+    maxRounds: 6,
+  },
 ];
 
 const CATEGORY_COMPETITION_BASE: Record<YouthCategoryId, number> = {
@@ -610,8 +656,6 @@ export function createInitialYouthDevelopment(
     fatigue: baseFatigue,
     overloadState: deriveOverloadState(baseLoad, baseFatigue),
     confidence: baseConfidence,
-    injuryRoundsRemaining: 0,
-    seasonInjuryCount: 0,
     stagnationRounds: 0,
     seasonAttributeGainPoints: 0,
     seasonOvrGainAccum: 0,
@@ -745,7 +789,7 @@ export function startYouthSpecialProgram(
       message: `${player.name} já está em um programa especial (${dev.activeSpecialProgram.focusLabel}).`,
     };
   }
-  if (dev.injuryRoundsRemaining > 0 && !spec.allowedWhileInjured) {
+  if (hasActiveInjury(player) && !spec.allowedWhileInjured) {
     return {
       state,
       ok: false,
@@ -921,7 +965,22 @@ function resolveCompletedSpecialProgram(params: {
   if (program.type === 'recuperacao_prevencao') {
     const nextLoad = clamp(dev.trainingLoad - 26, 20, 100);
     const nextFatigue = clamp(dev.fatigue - 34, 4, 100);
-    const nextInjury = Math.max(0, dev.injuryRoundsRemaining - 2);
+    let nextActiveInjury = player.activeInjury ?? null;
+    let nextInjuryHistory = Array.isArray(player.injuryHistory) ? [...player.injuryHistory] : [];
+    if (nextActiveInjury && nextActiveInjury.roundsRemaining > 0) {
+      const reducedRounds = Math.max(0, nextActiveInjury.roundsRemaining - 2);
+      if (reducedRounds === 0) {
+        nextInjuryHistory = stampInjuryHistoryCleared(nextInjuryHistory, nextActiveInjury, season, round);
+        nextActiveInjury = null;
+      } else {
+        const progressRatio = reducedRounds / Math.max(1, nextActiveInjury.initialRounds);
+        nextActiveInjury = {
+          ...nextActiveInjury,
+          roundsRemaining: reducedRounds,
+          aggravationRisk: Math.round(clamp(nextActiveInjury.aggravationRisk * progressRatio, 0.1, 0.9) * 100) / 100,
+        };
+      }
+    }
     const record: YouthSpecialProgramRecord = {
       id: program.id,
       type: program.type,
@@ -936,8 +995,6 @@ function resolveCompletedSpecialProgram(params: {
       trainingLoad: nextLoad,
       fatigue: nextFatigue,
       overloadState: deriveOverloadState(nextLoad, nextFatigue),
-      injuryRoundsRemaining: nextInjury,
-      injuryDescription: nextInjury === 0 ? undefined : dev.injuryDescription,
       confidence: clamp(dev.confidence + 5, 30, 96),
       activeSpecialProgram: null,
       specialProgramCooldownRounds: 2,
@@ -954,6 +1011,8 @@ function resolveCompletedSpecialProgram(params: {
       player: {
         ...player,
         fitness: clamp(player.fitness + 14, 70, 100),
+        activeInjury: nextActiveInjury,
+        injuryHistory: nextInjuryHistory,
         youthDevelopment: nextDev,
       },
       dev: nextDev,
@@ -1140,7 +1199,7 @@ function computeYouthMatchdayMinutes(
   dev: YouthIndividualDevelopment,
   rng: () => number,
 ): { minutes: number; rating: number; opponentLevel: number; naturalRole: boolean; pressure: boolean } {
-  if (dev.injuryRoundsRemaining > 0 || player.fitness < 58 || dev.overloadState === 'esgotado') {
+  if (hasActiveInjury(player) || player.fitness < 58 || dev.overloadState === 'esgotado') {
     return { minutes: 0, rating: 0, opponentLevel: CATEGORY_COMPETITION_BASE[categoryId], naturalRole: true, pressure: false };
   }
 
@@ -1155,7 +1214,7 @@ function computeYouthMatchdayMinutes(
           : 'ATA';
   const mySector = sectorOf(player.position);
   const sectorMates = categoryRoster
-    .filter((p) => sectorOf(p.position) === mySector && (p.youthDevelopment?.injuryRoundsRemaining ?? 0) === 0)
+    .filter((p) => sectorOf(p.position) === mySector && !hasActiveInjury(p))
     .sort((a, b) => b.overall - a.overall || b.age - a.age);
 
   const rankIdx = Math.max(0, sectorMates.findIndex((p) => p.id === player.id));
@@ -1278,25 +1337,47 @@ export function advanceYouthDevelopmentRound(state: GameState): GameState {
       const compat = evaluatePlanCompatibility(player, dev.currentPlan, dev.intensity, dev.targetProfile);
       let nextEvents = dev.recentEvents;
 
-      // 1. Handle existing injury recovery
-      if (dev.injuryRoundsRemaining > 0) {
+      // 1. Handle existing injury recovery via unified medical system
+      if (hasActiveInjury(player) && player.activeInjury) {
+        const previousLabel = player.activeInjury.label || 'lesão muscular';
+        const hadActive = player.activeInjury;
+        const recovery = advancePlayerInjuryRecovery(
+          player,
+          season,
+          round,
+          club.facilities?.training ?? 2,
+          false,
+        );
+        let nextActiveInjury = recovery.activeInjury;
+        let nextInjuryHistory = recovery.injuryHistory;
         const extraHeal = dev.activeSpecialProgram?.type === 'recuperacao_prevencao' ? 1 : 0;
-        const nextInj = Math.max(0, dev.injuryRoundsRemaining - 1 - (extraHeal && rng() < 0.45 ? 1 : 0));
+        if (nextActiveInjury && extraHeal && rng() < 0.45) {
+          const acceleratedRounds = Math.max(0, nextActiveInjury.roundsRemaining - 1);
+          if (acceleratedRounds === 0) {
+            nextInjuryHistory = stampInjuryHistoryCleared(nextInjuryHistory, nextActiveInjury, season, round);
+            nextActiveInjury = null;
+          } else {
+            const progressRatio = acceleratedRounds / Math.max(1, nextActiveInjury.initialRounds);
+            nextActiveInjury = {
+              ...nextActiveInjury,
+              roundsRemaining: acceleratedRounds,
+              aggravationRisk: Math.round(clamp(nextActiveInjury.aggravationRisk * progressRatio, 0.1, 0.9) * 100) / 100,
+            };
+          }
+        }
         const nextLoad = clamp(dev.trainingLoad - (10 + facYouth), 15, 100);
         const nextFatigue = clamp(dev.fatigue - (12 + facYouth), 4, 100);
-        if (nextInj === 0) {
+        if (!nextActiveInjury && hadActive) {
           nextEvents = appendDevEvent(nextEvents, {
             season,
             round,
             kind: 'recuperacao',
             title: 'Liberado pelo departamento médico',
-            detail: `${player.name} recuperou-se de ${dev.injuryDescription || 'lesão muscular'} e retomou os treinos.`,
+            detail: `${player.name} recuperou-se de ${previousLabel} e retomou os treinos.`,
           });
         }
         dev = {
           ...dev,
-          injuryRoundsRemaining: nextInj,
-          injuryDescription: nextInj === 0 ? undefined : dev.injuryDescription,
           trainingLoad: nextLoad,
           fatigue: nextFatigue,
           overloadState: deriveOverloadState(nextLoad, nextFatigue),
@@ -1304,13 +1385,19 @@ export function advanceYouthDevelopmentRound(state: GameState): GameState {
           specialProgramCooldownRounds: Math.max(0, dev.specialProgramCooldownRounds - 1),
           recentEvents: nextEvents,
         };
+        player = {
+          ...player,
+          activeInjury: nextActiveInjury,
+          injuryHistory: nextInjuryHistory,
+          youthDevelopment: dev,
+        };
 
         // Tick active recovery special program while injured
         if (dev.activeSpecialProgram) {
           const rem = dev.activeSpecialProgram.roundsRemaining - 1;
           if (rem <= 0) {
             const resolved = resolveCompletedSpecialProgram({
-              player: { ...player, youthDevelopment: dev },
+              player,
               dev,
               program: dev.activeSpecialProgram,
               club,
@@ -1325,10 +1412,11 @@ export function advanceYouthDevelopmentRound(state: GameState): GameState {
               ...dev,
               activeSpecialProgram: { ...dev.activeSpecialProgram, roundsRemaining: rem },
             };
+            player = { ...player, youthDevelopment: dev };
           }
         }
 
-        nextPlayers[player.id] = { ...player, youthDevelopment: dev };
+        nextPlayers[player.id] = player;
         continue;
       }
 
@@ -1411,8 +1499,8 @@ export function advanceYouthDevelopmentRound(state: GameState): GameState {
 
       // 4. Condition-driven Injury Check (occurs when overload/fatigue accumulate)
       let injuryRounds = 0;
-      let injuryDesc: string | undefined;
-      let seasonInjuryCount = dev.seasonInjuryCount;
+      let nextActiveInjury = player.activeInjury ?? null;
+      let nextInjuryHistory = player.injuryHistory;
       let continuity = dev.continuityRounds + 1;
 
       if (nextOverload === 'sobrecarga' || nextOverload === 'esgotado' || nextFatigue >= 66) {
@@ -1428,8 +1516,29 @@ export function advanceYouthDevelopmentRound(state: GameState): GameState {
           injuryRounds =
             pickedInj.minRounds +
             Math.floor(rng() * (pickedInj.maxRounds - pickedInj.minRounds + 1));
-          injuryDesc = pickedInj.label;
-          seasonInjuryCount += 1;
+          const builtTrainingInjury = buildActiveInjuryFromTraining({
+            playerId: player.id,
+            family: pickedInj.family,
+            bodyArea: pickedInj.bodyArea,
+            label: pickedInj.label,
+            season,
+            round,
+            rounds: injuryRounds,
+            severity: 'incapacitating',
+            origin: 'training',
+          });
+          nextActiveInjury = builtTrainingInjury;
+          nextInjuryHistory = appendInjuryHistory(nextInjuryHistory, {
+            id: builtTrainingInjury.id,
+            family: builtTrainingInjury.family,
+            severity: builtTrainingInjury.severity,
+            bodyArea: builtTrainingInjury.bodyArea,
+            label: builtTrainingInjury.label,
+            origin: 'training',
+            season,
+            round,
+            roundsMissed: injuryRounds,
+          });
           continuity = 0;
           nextConfidence = clamp(nextConfidence - 8, 25, 95);
           nextLoad = clamp(nextLoad - 14, 20, 100);
@@ -1479,9 +1588,6 @@ export function advanceYouthDevelopmentRound(state: GameState): GameState {
         fatigue: nextFatigue,
         overloadState: nextOverload,
         confidence: nextConfidence,
-        injuryRoundsRemaining: injuryRounds,
-        injuryDescription: injuryDesc,
-        seasonInjuryCount,
         stagnationRounds: nextStagnation,
         specialProgramCooldownRounds: Math.max(0, dev.specialProgramCooldownRounds - 1),
         competitiveLog: nextCompLog,
@@ -1490,6 +1596,8 @@ export function advanceYouthDevelopmentRound(state: GameState): GameState {
 
       let workingPlayer: Player = {
         ...player,
+        ...(nextActiveInjury !== (player.activeInjury ?? null) ? { activeInjury: nextActiveInjury } : {}),
+        ...(nextInjuryHistory !== player.injuryHistory ? { injuryHistory: nextInjuryHistory } : {}),
         fitness: clamp(
           player.fitness - Math.round(nextFatigue * 0.08) + (nextOverload === 'ideal' ? 3 : 0),
           55,
@@ -1707,8 +1815,9 @@ function runAIYouthPlayerManagement(params: {
     const isObservableStandout =
       player.overall >= clamp(club.reputation - 18, 48, 68) || avgRating >= 7.0;
 
+    const activeInjRounds = getActiveInjuryRounds(player);
     if (
-      (nextDev.overloadState === 'esgotado' || nextDev.injuryRoundsRemaining >= 3) &&
+      (nextDev.overloadState === 'esgotado' || activeInjRounds >= 3) &&
       isObservableStandout &&
       rng() < 0.3
     ) {
@@ -1731,7 +1840,7 @@ function runAIYouthPlayerManagement(params: {
         spentCost = cost;
       }
     } else if (
-      nextDev.injuryRoundsRemaining === 0 &&
+      activeInjRounds === 0 &&
       nextDev.stagnationRounds < 4 &&
       nextDev.overloadState === 'ideal' &&
       isObservableStandout &&
@@ -1781,6 +1890,7 @@ function evolveYouthIdentityFromTrajectory(params: {
   attrs: PlayerAttributes;
   dev: YouthIndividualDevelopment;
   trend: YouthDevelopmentTrend;
+  seasonInjuries: number;
   avgRating: number;
   pressureMatches: number;
   rng: () => number;
@@ -1795,7 +1905,7 @@ function evolveYouthIdentityFromTrajectory(params: {
   profileChange?: { from: PlayingProfile; to: PlayingProfile };
   traitDeveloped?: PlayerSpecialTrait;
 } {
-  const { player, attrs, dev, trend, avgRating, pressureMatches, rng } = params;
+  const { player, attrs, dev, trend, seasonInjuries, avgRating, pressureMatches, rng } = params;
 
   let nextPosition = player.position;
   let nextSecondaries = [...player.secondaryPositions];
@@ -1875,7 +1985,7 @@ function evolveYouthIdentityFromTrajectory(params: {
   if (trend === 'surpresa' || trend === 'acelerada') {
     pers.composure = clamp(pers.composure + 2, 22, 96);
     pers.consistency = clamp(pers.consistency + 2, 22, 96);
-  } else if (trend === 'estagnada' || dev.seasonInjuryCount >= 2) {
+  } else if (trend === 'estagnada' || seasonInjuries >= 2) {
     pers.consistency = clamp(pers.consistency - 2, 22, 96);
   }
 
@@ -2006,7 +2116,7 @@ export function developYouthPlayerIndividualSeason(
   let avgOpponentLevel: number;
   let pressureMatches: number;
   let youthMatches: number;
-  let seasonInjuries = dev.seasonInjuryCount;
+  let seasonInjuries = countPlayerInjuriesInSeason(player, finishedSeason);
 
   if (hasRealLog) {
     estimatedMinutes = dev.competitiveLog.minutes;
@@ -2257,6 +2367,7 @@ export function developYouthPlayerIndividualSeason(
     attrs: nextAttrs,
     dev,
     trend,
+    seasonInjuries,
     avgRating,
     pressureMatches,
     rng,
@@ -2366,9 +2477,6 @@ export function developYouthPlayerIndividualSeason(
     trainingLoad: clamp(Math.round(34 + (dev.intensity === 'intensa' ? 10 : 0)), 24, 52),
     fatigue: clamp(Math.round(12 - infraRecoveryBonus * 0.5), 4, 22),
     overloadState: 'ideal',
-    injuryRoundsRemaining: 0,
-    injuryDescription: undefined,
-    seasonInjuryCount: 0,
     stagnationRounds: trend === 'estagnada' ? 2 : 0,
     seasonAttributeGainPoints: 0,
     seasonOvrGainAccum: 0,
@@ -2457,10 +2565,13 @@ export function getYouthDevelopmentDiagnostic(
   const intSpec = INTENSITY_LABELS[dev.intensity];
   const compat = evaluatePlanCompatibility(player, dev.currentPlan, dev.intensity, dev.targetProfile);
 
+  const activeInjury = hasActiveInjury(player) ? player.activeInjury : null;
+  const activeInjuryRounds = activeInjury?.roundsRemaining ?? 0;
+
   // Condition & Load qualitative label
   let conditionLabel: YouthDevelopmentDiagnostic['conditionLabel'] = 'Ótima';
   let conditionTone: YouthDevelopmentDiagnostic['conditionTone'] = 'emerald';
-  if (dev.injuryRoundsRemaining > 0) {
+  if (activeInjuryRounds > 0) {
     conditionLabel = 'Lesionado';
     conditionTone = 'rose';
   } else if (dev.overloadState === 'esgotado' || dev.overloadState === 'sobrecarga') {
@@ -2478,7 +2589,7 @@ export function getYouthDevelopmentDiagnostic(
   const lastSeason = player.youthDevelopmentHistory?.[player.youthDevelopmentHistory.length - 1];
   let recentEvolutionLabel: YouthDevelopmentDiagnostic['recentEvolutionLabel'] = 'Ritmo Discreto';
   let recentEvolutionTone: YouthDevelopmentDiagnostic['recentEvolutionTone'] = 'slate';
-  if (dev.injuryRoundsRemaining > 0) {
+  if (activeInjuryRounds > 0) {
     recentEvolutionLabel = 'Em Recuperação';
     recentEvolutionTone = 'amber';
   } else if (dev.stagnationRounds >= 5 || lastSeason?.trend === 'estagnada') {
@@ -2560,9 +2671,9 @@ export function getYouthDevelopmentDiagnostic(
 
   // Actionable coaching recommendations
   const staffRecommendations: string[] = [];
-  if (dev.injuryRoundsRemaining > 0) {
+  if (activeInjuryRounds > 0) {
     staffRecommendations.push(
-      `Recuperando-se de ${dev.injuryDescription || 'lesão'} (${dev.injuryRoundsRemaining} sem.). Considere Recuperação & Prevenção para evitar recaída.`,
+      `Recuperando-se de ${activeInjury?.label || 'lesão'} (${activeInjuryRounds} sem.). Considere Recuperação & Prevenção para evitar recaída.`,
     );
   } else if (dev.overloadState === 'sobrecarga' || dev.overloadState === 'esgotado') {
     staffRecommendations.push(
@@ -2583,7 +2694,7 @@ export function getYouthDevelopmentDiagnostic(
   if (
     dev.stagnationRounds >= 5 &&
     dev.overloadState === 'ideal' &&
-    dev.injuryRoundsRemaining === 0
+    activeInjuryRounds === 0
   ) {
     staffRecommendations.push(
       'Resposta estagnada nas últimas semanas. Evite gastos extras sem antes ajustar plano ou espaço em campo.',

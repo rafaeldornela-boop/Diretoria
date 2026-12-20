@@ -305,9 +305,6 @@ export interface YouthIndividualDevelopment {
   fatigue: number; // 0-100
   overloadState: YouthOverloadState;
   confidence: number; // 0-100
-  injuryRoundsRemaining: number;
-  injuryDescription?: string;
-  seasonInjuryCount: number;
   stagnationRounds: number;
   seasonAttributeGainPoints: number; // tracks in-season gains to prevent double-counting at season end
   seasonOvrGainAccum: number; // tracks net in-season OVR shift
@@ -692,7 +689,11 @@ export type InjurySeverity = 'discomfort' | 'monitoring' | 'incapacitating' | 'l
 export interface PlayerPhysicalProfile {
   injuryProneness: number; // 0-100 (higher = higher injury susceptibility)
   muscleRecovery: number; // 0-100 (between-match fitness recovery, distinct from stamina)
+  impactResistance: number; // 0-100 (resistance to impacts and trauma; higher = better)
+  jointStability: number; // 0-100 (joint/ligament stability; higher = better)
 }
+
+export type InjuryOrigin = 'match' | 'training';
 
 export interface ActivePlayerInjury {
   id: string;
@@ -700,6 +701,7 @@ export interface ActivePlayerInjury {
   severity: InjurySeverity;
   bodyArea: string;
   label: string;
+  origin?: InjuryOrigin;
   startedSeason: number;
   startedRound: number;
   initialRounds: number;
@@ -715,6 +717,7 @@ export interface InjuryHistoryEntry {
   severity: InjurySeverity;
   bodyArea: string;
   label: string;
+  origin?: InjuryOrigin;
   season: number;
   round: number;
   roundsMissed: number;

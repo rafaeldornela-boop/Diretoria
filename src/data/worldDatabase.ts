@@ -20,6 +20,7 @@ import {
   mapProfileToTacticalRole,
   sampleProceduralPlayerLevel,
 } from '../engine/playerIdentityEngine';
+import { ensurePlayerPhysicalProfile } from '../engine/injuryEngine';
 import {
   BRAZILIAN_CLUB_SEEDS,
   ClubSeed,
@@ -1157,6 +1158,12 @@ export function generateWorldDatabase(customClub?: CustomClubOptions) {
         specialTraits,
         personality,
         ambition,
+        physicalProfile: ensurePlayerPhysicalProfile({
+          id,
+          age: star.age,
+          position: star.pos,
+          specialTraits,
+        }),
         clubId: seed.id,
         isTransferListed: false,
         careerStatus: 'active',
@@ -1240,6 +1247,12 @@ export function generateWorldDatabase(customClub?: CustomClubOptions) {
         specialTraits,
         personality,
         ambition,
+        physicalProfile: ensurePlayerPhysicalProfile({
+          id,
+          age,
+          position: pos,
+          specialTraits,
+        }),
         clubId: seed.id,
         isTransferListed: rand() < 0.14,
         careerStatus: 'active',
@@ -1375,6 +1388,12 @@ export function generateWorldDatabase(customClub?: CustomClubOptions) {
         specialTraits,
         personality,
         ambition,
+        physicalProfile: ensurePlayerPhysicalProfile({
+          id,
+          age,
+          position: pos,
+          specialTraits,
+        }),
         clubId: null,
         isTransferListed: true,
         careerStatus: 'active',

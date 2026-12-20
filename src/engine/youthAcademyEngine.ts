@@ -1162,8 +1162,6 @@ export function promoteYouthPlayerToSenior(
       ? {
           ...player.youthDevelopment,
           activeSpecialProgram: null,
-          injuryRoundsRemaining: 0,
-          injuryDescription: undefined,
           recentEvents: [
             ...player.youthDevelopment.recentEvents,
             {

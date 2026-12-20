@@ -29,6 +29,7 @@ import {
 } from './playerIdentityEngine';
 import { autoPickBestLineup } from './tacticsEngine';
 import { isSeniorSquadPlayer } from './worldPopulationEngine';
+import { ensurePlayerPhysicalProfile } from './injuryEngine';
 import {
   getClubYouthPlayers,
   getYouthObservableAssessment,
@@ -957,6 +958,12 @@ export function resolveExecutiveProposal(
       specialTraits,
       personality,
       ambition,
+      physicalProfile: ensurePlayerPhysicalProfile({
+        id: newId,
+        age: yc.age,
+        position: yc.position,
+        specialTraits,
+      }),
       clubId: club.id,
       squadLevel: 'senior',
       isTransferListed: false,
@@ -1337,6 +1344,12 @@ export function promoteHeirToSquad(state: GameState, heirId: string): GameState 
     specialTraits,
     personality,
     ambition,
+    physicalProfile: ensurePlayerPhysicalProfile({
+      id: newId,
+      age: heir.age,
+      position: 'MEI',
+      specialTraits,
+    }),
     clubId: club.id,
     squadLevel: 'senior',
     isTransferListed: false,

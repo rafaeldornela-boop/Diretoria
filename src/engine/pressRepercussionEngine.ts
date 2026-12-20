@@ -1045,7 +1045,7 @@ export function evaluatePublicPromisesForRound(
           note = 'Jovens da base ganharam minutagem real nas partidas recentes.';
         } else if (isPastOrAtDeadline) {
           const healthyYouth = squad.filter(
-            (p) => p.age <= 21 && (p.youthDevelopment?.injuryRoundsRemaining ?? 0) === 0,
+            (p) => p.age <= 21 && (p.activeInjury?.roundsRemaining ?? 0) === 0,
           );
           if (healthyYouth.length === 0) {
             outcome = 'condicao_alterada';

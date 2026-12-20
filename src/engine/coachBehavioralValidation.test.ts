@@ -870,7 +870,12 @@ test('7. Positional fit single source, 3-window substitution rule (+45 HT), and 
   for (const id of noBenchClubs.flamengo.tactics.starterIds) {
     if (noBenchPlayers[id]) {
       noBenchPlayers[id].fitness = 54;
-      noBenchPlayers[id].physicalProfile = { injuryProneness: 88, muscleRecovery: 30 };
+      noBenchPlayers[id].physicalProfile = {
+        injuryProneness: 88,
+        muscleRecovery: 30,
+        impactResistance: 55,
+        jointStability: 55,
+      };
     }
   }
   const fx = state.fixtures.find((f) => f.homeClubId === 'flamengo' && f.round >= 4) ?? state.fixtures[0];
@@ -915,12 +920,12 @@ test('8. Injury system covers 3 families, 4 severities, injuryProneness effect, 
   // Proneness effect: high (85) vs low (18) muscular injury frequency
   const highProne: Player = {
     ...structuredClone(samplePlayer),
-    physicalProfile: { injuryProneness: 85, muscleRecovery: 50 },
+    physicalProfile: { injuryProneness: 85, muscleRecovery: 50, impactResistance: 55, jointStability: 55 },
     injuryHistory: [],
   };
   const lowProne: Player = {
     ...structuredClone(samplePlayer),
-    physicalProfile: { injuryProneness: 18, muscleRecovery: 50 },
+    physicalProfile: { injuryProneness: 18, muscleRecovery: 50, impactResistance: 55, jointStability: 55 },
     injuryHistory: [],
   };
 
@@ -1018,12 +1023,12 @@ test('8. Injury system covers 3 families, 4 severities, injuryProneness effect, 
   const highRecLowStam: Player = {
     ...structuredClone(samplePlayer),
     attributes: { ...samplePlayer.attributes, stamina: 45 },
-    physicalProfile: { injuryProneness: 45, muscleRecovery: 92 },
+    physicalProfile: { injuryProneness: 45, muscleRecovery: 92, impactResistance: 55, jointStability: 55 },
   };
   const lowRecHighStam: Player = {
     ...structuredClone(samplePlayer),
     attributes: { ...samplePlayer.attributes, stamina: 95 },
-    physicalProfile: { injuryProneness: 45, muscleRecovery: 28 },
+    physicalProfile: { injuryProneness: 45, muscleRecovery: 28, impactResistance: 55, jointStability: 55 },
   };
   const recA = computeBetweenRoundsFitnessRecovery({
     player: highRecLowStam,

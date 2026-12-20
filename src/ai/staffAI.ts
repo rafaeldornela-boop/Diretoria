@@ -836,11 +836,11 @@ export function buildStaffContextSnapshot(
     .map((p) => `${p.name} (${p.position}, físico ${p.fitness}%)`);
 
   const injuredYouthPlayers = youthPlayers
-    .filter((p) => (p.youthDevelopment?.injuryRoundsRemaining ?? 0) > 0)
+    .filter((p) => (p.activeInjury?.roundsRemaining ?? 0) > 0)
     .slice(0, 4)
     .map(
       (p) =>
-        `${p.name} (${p.position}, ${p.youthDevelopment?.injuryRoundsRemaining ?? 0} rod. fora)`,
+        `${p.name} (${p.position}, ${p.activeInjury?.roundsRemaining ?? 0} rod. fora)`,
     );
 
   const goalkeepers = seniorPlayers

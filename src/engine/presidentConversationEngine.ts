@@ -37,6 +37,7 @@ import {
 import { isPlayerRefusingRenewalDueToPromise } from './negotiationEngine';
 import { getBehavioralRenewalModifiers, recordPlayerMemory } from './playerBehaviorEngine';
 import { enrichExecutiveProposal } from './governanceEngine';
+import { ensurePlayerPhysicalProfile } from './injuryEngine';
 
 export const COACH_CONTACT_ID = 'head_coach';
 
@@ -948,6 +949,12 @@ export function executePresidentConversation(
         specialTraits,
         personality,
         ambition,
+        physicalProfile: ensurePlayerPhysicalProfile({
+          id: newId,
+          age: 17,
+          position: pos,
+          specialTraits,
+        }),
         clubId: club.id,
         squadLevel: 'senior',
         isTransferListed: false,

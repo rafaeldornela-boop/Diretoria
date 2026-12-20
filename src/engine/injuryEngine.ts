@@ -4,6 +4,7 @@ import {
   GameState,
   InjuryFamily,
   InjuryHistoryEntry,
+  InjuryOrigin,
   InjurySeverity,
   MatchPlayerInjuryDetail,
   Player,
@@ -11,15 +12,18 @@ import {
 } from '../types/game';
 import { clamp, createSeededRng } from './playerIdentityEngine';
 
-export const MAX_INJURY_HISTORY = 12;
-const ROUNDS_PER_SEASON_INDEX = 46;
+export const ROUNDS_PER_SEASON_INDEX = 32;
 
 function round2(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
-function toAbsoluteRound(season: number, round: number): number {
-  return Math.max(0, season) * ROUNDS_PER_SEASON_INDEX + Math.max(0, round);
+function toAbsoluteRound(
+  season: number,
+  round: number,
+  roundsPerSeason: number = ROUNDS_PER_SEASON_INDEX,
+): number {
+  return Math.max(0, season) * roundsPerSeason + Math.max(0, round);
 }
 
 interface InjuryCatalogEntry {
@@ -195,85 +199,265 @@ function rollDurationRounds(
 }
 
 /**
- * Deterministically ensures a player's physical profile (injuryProneness & muscleRecovery).
- * Preserves existing values (clamped) for idempotent migrations.
+ * Deterministically ensures a player's 4-attribute physical profile:
+ * injuryProneness, muscleRecovery, impactResistance, and jointStability (0-100 scale).
+ * Preserves existing valid values (clamped) and fills only missing/invalid fields
+ * using independent deterministic RNG streams keyed by player.id.
  */
 export function ensurePlayerPhysicalProfile(
-  player: Pick<Player, 'id' | 'age' | 'position' | 'specialTraits' | 'physicalProfile'>,
+  player: Pick<Player, 'id' | 'age' | 'position' | 'specialTraits'> & {
+    physicalProfile?: Partial<PlayerPhysicalProfile>;
+  },
 ): PlayerPhysicalProfile {
-  if (
-    player.physicalProfile &&
-    Number.isFinite(player.physicalProfile.injuryProneness) &&
-    Number.isFinite(player.physicalProfile.muscleRecovery)
-  ) {
+  const existing = player.physicalProfile;
+  const hasProne = existing != null && Number.isFinite(existing.injuryProneness);
+  const hasRec = existing != null && Number.isFinite(existing.muscleRecovery);
+  const hasImpact = existing != null && Number.isFinite(existing.impactResistance);
+  const hasJoint = existing != null && Number.isFinite(existing.jointStability);
+
+  if (hasProne && hasRec && hasImpact && hasJoint) {
     return {
-      injuryProneness: clamp(Math.round(player.physicalProfile.injuryProneness), 15, 88),
-      muscleRecovery: clamp(Math.round(player.physicalProfile.muscleRecovery), 25, 95),
+      injuryProneness: clamp(Math.round(existing!.injuryProneness!), 15, 88),
+      muscleRecovery: clamp(Math.round(existing!.muscleRecovery!), 25, 95),
+      impactResistance: clamp(Math.round(existing!.impactResistance!), 0, 100),
+      jointStability: clamp(Math.round(existing!.jointStability!), 0, 100),
     };
   }
 
-  const rng = createSeededRng(`${player.id}_phys`);
   const isModelPro = Boolean(player.specialTraits?.includes('Profissional exemplar'));
 
-  // Bell-shaped distribution centered around 45
-  const proneBell = (rng() + rng() + rng()) / 3 - 0.5; // [-0.5, 0.5]
-  let injuryProneness = 45 + proneBell * 58;
-  if (player.age > 30) {
-    injuryProneness += (player.age - 30) * 2.2;
-  } else if (player.age <= 20) {
-    injuryProneness -= 3;
-  }
-  if (isModelPro) {
-    injuryProneness -= 6;
-  }
-  if (player.position === 'GOL') {
-    injuryProneness -= 4;
+  // Keep original RNG stream untouched so injuryProneness & muscleRecovery stay
+  // strictly deterministic and backward compatible for legacy saves.
+  let injuryProneness: number;
+  let muscleRecovery: number;
+  if (!hasProne || !hasRec) {
+    const rng = createSeededRng(`${player.id}_phys`);
+
+    // Bell-shaped distribution centered around 45
+    const proneBell = (rng() + rng() + rng()) / 3 - 0.5; // [-0.5, 0.5]
+    let genProne = 45 + proneBell * 58;
+    if (player.age > 30) {
+      genProne += (player.age - 30) * 2.2;
+    } else if (player.age <= 20) {
+      genProne -= 3;
+    }
+    if (isModelPro) {
+      genProne -= 6;
+    }
+    if (player.position === 'GOL') {
+      genProne -= 4;
+    }
+
+    // Bell-shaped distribution centered around 62, fully independent of attributes.stamina
+    const recBell = (rng() + rng() + rng()) / 3 - 0.5; // [-0.5, 0.5]
+    let genRec = 62 + recBell * 56;
+    if (player.age < 23) {
+      genRec += 6;
+    } else if (player.age > 31) {
+      genRec -= (player.age - 31) * 2.5;
+    }
+    if (isModelPro) {
+      genRec += 6;
+    }
+
+    injuryProneness = hasProne
+      ? clamp(Math.round(existing!.injuryProneness!), 15, 88)
+      : clamp(Math.round(genProne), 15, 88);
+    muscleRecovery = hasRec
+      ? clamp(Math.round(existing!.muscleRecovery!), 25, 95)
+      : clamp(Math.round(genRec), 25, 95);
+  } else {
+    injuryProneness = clamp(Math.round(existing!.injuryProneness!), 15, 88);
+    muscleRecovery = clamp(Math.round(existing!.muscleRecovery!), 25, 95);
   }
 
-  // Bell-shaped distribution centered around 62, fully independent of attributes.stamina
-  const recBell = (rng() + rng() + rng()) / 3 - 0.5; // [-0.5, 0.5]
-  let muscleRecovery = 62 + recBell * 56;
-  if (player.age < 23) {
-    muscleRecovery += 6;
-  } else if (player.age > 31) {
-    muscleRecovery -= (player.age - 31) * 2.5;
+  // Independent RNG streams for impactResistance and jointStability:
+  // bell-shaped around ~58 and ~60, avoiding excessive extremes and with no age penalty
+  // and zero coupling to overall or traditional player attributes.
+  let impactResistance: number;
+  if (hasImpact) {
+    impactResistance = clamp(Math.round(existing!.impactResistance!), 0, 100);
+  } else {
+    const impactRng = createSeededRng(`${player.id}_phys_impact`);
+    const impactBell = (impactRng() + impactRng() + impactRng()) / 3 - 0.5; // [-0.5, 0.5]
+    let genImpact = 58 + impactBell * 56;
+    if (player.position === 'GOL') {
+      genImpact += 2;
+    }
+    impactResistance = clamp(Math.round(genImpact), 25, 92);
   }
-  if (isModelPro) {
-    muscleRecovery += 6;
+
+  let jointStability: number;
+  if (hasJoint) {
+    jointStability = clamp(Math.round(existing!.jointStability!), 0, 100);
+  } else {
+    const jointRng = createSeededRng(`${player.id}_phys_joint`);
+    const jointBell = (jointRng() + jointRng() + jointRng()) / 3 - 0.5; // [-0.5, 0.5]
+    let genJoint = 60 + jointBell * 56;
+    if (isModelPro) {
+      genJoint += 3;
+    }
+    jointStability = clamp(Math.round(genJoint), 25, 92);
   }
 
   return {
-    injuryProneness: clamp(Math.round(injuryProneness), 15, 88),
-    muscleRecovery: clamp(Math.round(muscleRecovery), 25, 95),
+    injuryProneness,
+    muscleRecovery,
+    impactResistance,
+    jointStability,
   };
 }
 
+interface LegacyYouthInjuryFields {
+  injuryRoundsRemaining?: number;
+  injuryDescription?: string;
+  seasonInjuryCount?: number;
+}
+
+function classifyLegacyYouthInjury(description?: string): {
+  family: InjuryFamily;
+  bodyArea: string;
+  label: string;
+} {
+  const label = (description && description.trim()) || 'Lesão muscular em treinamento';
+  const lower = label.toLowerCase();
+  if (lower.includes('tornozelo')) {
+    return { family: 'ligament_joint', bodyArea: 'tornozelo', label };
+  }
+  if (lower.includes('tend') || lower.includes('joelho') || lower.includes('ligament')) {
+    return { family: 'ligament_joint', bodyArea: 'joelho', label };
+  }
+  if (lower.includes('adutor')) {
+    return { family: 'muscular', bodyArea: 'adutor', label };
+  }
+  if (lower.includes('panturrilha')) {
+    return { family: 'muscular', bodyArea: 'panturrilha', label };
+  }
+  if (lower.includes('coxa')) {
+    return { family: 'muscular', bodyArea: 'posterior_coxa', label };
+  }
+  return { family: 'muscular', bodyArea: 'posterior_coxa', label };
+}
+
 /**
- * Idempotent migration for legacy saves: populates physicalProfile, activeInjury, and injuryHistory.
+ * Idempotent migration for legacy saves: populates physicalProfile, activeInjury, and injuryHistory,
+ * and converts legacy youthDevelopment injury fields into the unified medical model.
  */
 export function migrateInjurySystemState(state: GameState): GameState {
   if (!state || !state.players) return state;
 
   let changed = false;
   const migratedPlayers: Record<string, Player> = {};
+  const season = state.season ?? 1;
+  const round = state.currentRound ?? 1;
 
   for (const [id, p] of Object.entries(state.players)) {
     const profile = ensurePlayerPhysicalProfile(p);
     const hasProfile =
       p.physicalProfile != null &&
       p.physicalProfile.injuryProneness === profile.injuryProneness &&
-      p.physicalProfile.muscleRecovery === profile.muscleRecovery;
-    const normalizedActive: ActivePlayerInjury | null = p.activeInjury ?? null;
+      p.physicalProfile.muscleRecovery === profile.muscleRecovery &&
+      p.physicalProfile.impactResistance === profile.impactResistance &&
+      p.physicalProfile.jointStability === profile.jointStability;
+    let normalizedActive: ActivePlayerInjury | null = p.activeInjury ?? null;
     const hasNormalizedActive = p.activeInjury !== undefined;
-    const normalizedHistory: InjuryHistoryEntry[] = Array.isArray(p.injuryHistory)
-      ? p.injuryHistory.length > MAX_INJURY_HISTORY
-        ? p.injuryHistory.slice(-MAX_INJURY_HISTORY)
-        : p.injuryHistory
+    let normalizedHistory: InjuryHistoryEntry[] = Array.isArray(p.injuryHistory)
+      ? p.injuryHistory
       : [];
-    const hasNormalizedHistory =
-      Array.isArray(p.injuryHistory) && p.injuryHistory.length <= MAX_INJURY_HISTORY;
+    const hasNormalizedHistory = Array.isArray(p.injuryHistory);
 
-    if (hasProfile && hasNormalizedActive && hasNormalizedHistory) {
+    const rawDev = p.youthDevelopment as (typeof p.youthDevelopment & LegacyYouthInjuryFields) | undefined;
+    const hasLegacyFields =
+      rawDev != null &&
+      ('injuryRoundsRemaining' in rawDev ||
+        'injuryDescription' in rawDev ||
+        'seasonInjuryCount' in rawDev);
+
+    let nextYouthDev = p.youthDevelopment;
+    let migratedLegacyYouth = false;
+
+    if (hasLegacyFields && rawDev) {
+      migratedLegacyYouth = true;
+      const legacyRounds = Math.max(0, Math.round(rawDev.injuryRoundsRemaining ?? 0));
+      const legacyDesc = rawDev.injuryDescription;
+      const legacySeasonCount = Math.max(0, Math.round(rawDev.seasonInjuryCount ?? 0));
+
+      const nextHistory = [...normalizedHistory];
+
+      if (legacyRounds > 0) {
+        const classified = classifyLegacyYouthInjury(legacyDesc);
+        const legacyActiveId = `inj_legacy_youth_${p.id}_s${season}_r${round}`;
+        if (!normalizedActive) {
+          normalizedActive = {
+            id: legacyActiveId,
+            family: classified.family,
+            severity: 'incapacitating',
+            bodyArea: classified.bodyArea,
+            label: classified.label,
+            origin: 'training',
+            startedSeason: season,
+            startedRound: round,
+            initialRounds: legacyRounds,
+            roundsRemaining: legacyRounds,
+            unavailableForMatch: true,
+            aggravationRisk: 0.65,
+          };
+        }
+        const alreadyInHistory = nextHistory.some(
+          (h) =>
+            h.id === legacyActiveId ||
+            (h.origin === 'training' && h.clearedSeason == null && h.label === classified.label),
+        );
+        if (!alreadyInHistory) {
+          nextHistory.push({
+            id: legacyActiveId,
+            family: classified.family,
+            severity: 'incapacitating',
+            bodyArea: classified.bodyArea,
+            label: classified.label,
+            origin: 'training',
+            season,
+            round,
+            roundsMissed: legacyRounds,
+          });
+        }
+      }
+
+      if (legacySeasonCount > 0) {
+        const currentSeasonCount = nextHistory.filter((h) => h.season === season).length;
+        const missing = Math.max(0, legacySeasonCount - currentSeasonCount);
+        for (let i = 0; i < missing; i++) {
+          const histId = `inj_legacy_youth_hist_${p.id}_s${season}_${i + 1}`;
+          if (!nextHistory.some((h) => h.id === histId)) {
+            nextHistory.push({
+              id: histId,
+              family: 'muscular',
+              severity: 'incapacitating',
+              bodyArea: 'posterior_coxa',
+              label: 'Lesão muscular em treinamento (histórico migrado)',
+              origin: 'training',
+              season,
+              round,
+              roundsMissed: 2,
+              clearedSeason: season,
+              clearedRound: round,
+            });
+          }
+        }
+      }
+
+      normalizedHistory = nextHistory;
+
+      const {
+        injuryRoundsRemaining: _legacyRounds,
+        injuryDescription: _legacyDesc,
+        seasonInjuryCount: _legacyCount,
+        ...cleanDev
+      } = rawDev;
+      nextYouthDev = cleanDev;
+    }
+
+    if (hasProfile && hasNormalizedActive && hasNormalizedHistory && !migratedLegacyYouth) {
       migratedPlayers[id] = p;
     } else {
       changed = true;
@@ -282,6 +466,7 @@ export function migrateInjurySystemState(state: GameState): GameState {
         physicalProfile: profile,
         activeInjury: normalizedActive,
         injuryHistory: normalizedHistory,
+        ...(migratedLegacyYouth ? { youthDevelopment: nextYouthDev } : {}),
       };
     }
   }
@@ -295,6 +480,8 @@ export function migrateInjurySystemState(state: GameState): GameState {
 
 /**
  * Computes temporary recurrence risk multiplier with round-based decay.
+ * Considers individual history, family, body area, temporal proximity across seasons
+ * (using the game's actual 32-round season index), and number of relevant prior episodes.
  * Capped at 2.3x so players never enter permanent/irreversible injury spirals.
  */
 export function computeRecurrenceMultiplier(
@@ -304,29 +491,68 @@ export function computeRecurrenceMultiplier(
   season: number,
   round: number,
   currentFitness: number,
+  roundsPerSeason: number = ROUNDS_PER_SEASON_INDEX,
 ): { multiplier: number; matchedInjuryId?: string } {
   if (!Array.isArray(history) || history.length === 0) {
     return { multiplier: 1.0 };
   }
 
-  const currentAbs = toAbsoluteRound(season, round);
+  const effectiveRoundsPerSeason =
+    Number.isFinite(roundsPerSeason) && roundsPerSeason > 0
+      ? roundsPerSeason
+      : ROUNDS_PER_SEASON_INDEX;
+  const currentAbs = toAbsoluteRound(season, round, effectiveRoundsPerSeason);
   let bestBoost = 0;
+  let bestSameArea = false;
+  let additionalBoost = 0;
   let matchedInjuryId: string | undefined;
+
+  // Evaluate matching episodes within active decay window
+  const matching: Array<{
+    id: string;
+    boost: number;
+    decay: number;
+    sameArea: boolean;
+  }> = [];
 
   for (const entry of history) {
     if (entry.family !== family) continue;
     if (entry.severity === 'discomfort' && entry.roundsMissed === 0) continue;
 
-    const clearedAbs =
-      entry.clearedSeason != null && entry.clearedRound != null
-        ? toAbsoluteRound(entry.clearedSeason, entry.clearedRound)
-        : toAbsoluteRound(entry.season, entry.round) + Math.max(1, entry.roundsMissed);
+    const sameArea = entry.bodyArea === bodyArea;
+    // Contusions (impact trauma) only recur on the exact same anatomical area
+    if (family === 'contusion' && !sameArea) continue;
+
+    let clearedAbs: number | null = null;
+    if (
+      entry.clearedSeason != null &&
+      entry.clearedRound != null &&
+      Number.isFinite(entry.clearedSeason) &&
+      Number.isFinite(entry.clearedRound)
+    ) {
+      clearedAbs = toAbsoluteRound(
+        entry.clearedSeason,
+        entry.clearedRound,
+        effectiveRoundsPerSeason,
+      );
+    } else if (
+      Number.isFinite(entry.season) &&
+      Number.isFinite(entry.round) &&
+      entry.season > 0 &&
+      entry.round > 0
+    ) {
+      // Read-only temporal fallback for legacy entries without clinical clearance dates
+      clearedAbs =
+        toAbsoluteRound(entry.season, entry.round, effectiveRoundsPerSeason) +
+        Math.max(1, entry.roundsMissed || 0);
+    }
+
+    if (clearedAbs === null) continue;
 
     const roundsSinceReturn = Math.max(0, currentAbs - clearedAbs);
-    const sameArea = entry.bodyArea === bodyArea;
     const windowRounds = sameArea ? 8 : 5;
 
-    if (roundsSinceReturn > windowRounds) continue;
+    if (roundsSinceReturn >= windowRounds) continue;
 
     const decay = (windowRounds - roundsSinceReturn) / windowRounds; // 1.0 -> 0.0
     let boost = sameArea ? 0.68 * decay : 0.24 * decay;
@@ -334,20 +560,34 @@ export function computeRecurrenceMultiplier(
       boost += 0.22 * decay;
     }
 
-    if (boost > bestBoost) {
-      bestBoost = boost;
-      matchedInjuryId = entry.id;
-    }
+    matching.push({ id: entry.id, boost, decay, sameArea });
   }
 
-  if (bestBoost <= 0) {
+  if (matching.length === 0) {
     return { multiplier: 1.0 };
   }
 
+  // Pick strongest episode as primary anchor; additional relevant episodes add bounded, decaying risk
+  matching.sort((a, b) => b.boost - a.boost || Number(b.sameArea) - Number(a.sameArea));
+  bestBoost = matching[0].boost;
+  bestSameArea = matching[0].sameArea;
+  matchedInjuryId = matching[0].id;
+
+  for (let i = 1; i < matching.length; i++) {
+    const extra = matching[i];
+    const perEpisodeWeight = extra.sameArea ? 0.16 : 0.06;
+    additionalBoost += perEpisodeWeight * extra.decay;
+  }
+
+  const boundedAdditionalBoost = clamp(additionalBoost, 0, bestSameArea ? 0.42 : 0.18);
   const incompleteReturnBoost =
     currentFitness < 78 ? clamp((78 - currentFitness) / 42, 0, 0.42) : 0;
 
-  const multiplier = clamp(1.0 + bestBoost + incompleteReturnBoost, 1.0, 2.3);
+  const multiplier = clamp(
+    1.0 + bestBoost + boundedAdditionalBoost + incompleteReturnBoost,
+    1.0,
+    2.3,
+  );
   return {
     multiplier: round2(multiplier),
     matchedInjuryId: multiplier > 1.05 ? matchedInjuryId : undefined,
@@ -656,6 +896,7 @@ export function buildActiveInjuryFromMatchDetail(
     severity: detail.severity,
     bodyArea: detail.bodyArea,
     label: detail.label,
+    origin: 'match',
     startedSeason: season,
     startedRound: round,
     initialRounds: detail.rounds,
@@ -667,14 +908,88 @@ export function buildActiveInjuryFromMatchDetail(
 }
 
 /**
- * Appends an injury history entry while capping history length to keep saves lightweight.
+ * Builds a unified ActivePlayerInjury for a training injury (e.g., youth academy overload).
+ */
+export function buildActiveInjuryFromTraining(params: {
+  playerId: string;
+  family: InjuryFamily;
+  bodyArea: string;
+  label: string;
+  season: number;
+  round: number;
+  rounds: number;
+  severity?: InjurySeverity;
+  origin?: InjuryOrigin;
+}): ActivePlayerInjury {
+  const {
+    playerId,
+    family,
+    bodyArea,
+    label,
+    season,
+    round,
+    rounds,
+    severity = 'incapacitating',
+    origin = 'training',
+  } = params;
+  return {
+    id: `inj_train_${playerId}_${season}_${round}`,
+    family,
+    severity,
+    bodyArea,
+    label,
+    origin,
+    startedSeason: season,
+    startedRound: round,
+    initialRounds: rounds,
+    roundsRemaining: rounds,
+    unavailableForMatch: rounds > 0,
+    aggravationRisk: severity === 'long_term' ? 0.85 : severity === 'incapacitating' ? 0.65 : 0.4,
+  };
+}
+
+/**
+ * Stamps clearance season/round on the matching injuryHistory entry.
+ */
+export function stampInjuryHistoryCleared(
+  history: InjuryHistoryEntry[] | undefined,
+  active: ActivePlayerInjury,
+  season: number,
+  round: number,
+): InjuryHistoryEntry[] {
+  const list = Array.isArray(history) ? history : [];
+  if (list.length === 0) return [];
+  let idx = list.findIndex((h) => h.id === active.id);
+  if (idx === -1) {
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (
+        list[i].family === active.family &&
+        list[i].bodyArea === active.bodyArea &&
+        list[i].clearedSeason == null
+      ) {
+        idx = i;
+        break;
+      }
+    }
+  }
+  if (idx === -1) return [...list];
+  const updated = [...list];
+  updated[idx] = {
+    ...updated[idx],
+    clearedSeason: season,
+    clearedRound: round,
+  };
+  return updated;
+}
+
+/**
+ * Appends an injury history entry permanently without discarding prior career records.
  */
 export function appendInjuryHistory(
   history: InjuryHistoryEntry[] | undefined,
   entry: InjuryHistoryEntry,
 ): InjuryHistoryEntry[] {
-  const list = Array.isArray(history) ? [...history, entry] : [entry];
-  return list.length > MAX_INJURY_HISTORY ? list.slice(-MAX_INJURY_HISTORY) : list;
+  return Array.isArray(history) ? [...history, entry] : [entry];
 }
 
 export interface BetweenRoundsFitnessRecoveryInput {
@@ -750,30 +1065,8 @@ export function advancePlayerInjuryRecovery(
     return { activeInjury: null, injuryHistory: history, recovered: false };
   }
 
-  const stampClearedInHistory = (): InjuryHistoryEntry[] => {
-    if (history.length === 0) return history;
-    let idx = history.findIndex((h) => h.id === active.id);
-    if (idx === -1) {
-      for (let i = history.length - 1; i >= 0; i--) {
-        if (
-          history[i].family === active.family &&
-          history[i].bodyArea === active.bodyArea &&
-          history[i].clearedSeason == null
-        ) {
-          idx = i;
-          break;
-        }
-      }
-    }
-    if (idx === -1) return history;
-    const updated = [...history];
-    updated[idx] = {
-      ...updated[idx],
-      clearedSeason: season,
-      clearedRound: round,
-    };
-    return updated;
-  };
+  const stampClearedInHistory = (): InjuryHistoryEntry[] =>
+    stampInjuryHistoryCleared(history, active, season, round);
 
   if (active.roundsRemaining <= 0) {
     return {
@@ -816,6 +1109,40 @@ export function advancePlayerInjuryRecovery(
     injuryHistory: history,
     recovered: false,
   };
+}
+
+/**
+ * Returns remaining rounds on the player's active injury (0 if healthy).
+ */
+export function getActiveInjuryRounds(
+  player: Pick<Player, 'activeInjury'> | null | undefined,
+): number {
+  const rounds = player?.activeInjury?.roundsRemaining ?? 0;
+  return rounds > 0 ? rounds : 0;
+}
+
+/**
+ * Returns true if the player has any active injury with remaining rounds > 0.
+ */
+export function hasActiveInjury(
+  player: Pick<Player, 'activeInjury'> | null | undefined,
+): boolean {
+  return getActiveInjuryRounds(player) > 0;
+}
+
+/**
+ * Counts recorded injuries in injuryHistory for a specific season (single source of truth).
+ */
+export function countPlayerInjuriesInSeason(
+  player: Pick<Player, 'injuryHistory'> | null | undefined,
+  season: number,
+): number {
+  if (!Array.isArray(player?.injuryHistory)) return 0;
+  let count = 0;
+  for (const entry of player.injuryHistory) {
+    if (entry.season === season) count += 1;
+  }
+  return count;
 }
 
 /**

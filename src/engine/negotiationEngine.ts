@@ -2223,7 +2223,7 @@ export function processRoundNegotiationConsequences(
 
       // Context protection: fatigue/injury or poor form excuses benching!
       const isPhysicallyLimited =
-        p.fitness < 72 || (p.youthDevelopment?.injuryRoundsRemaining ?? 0) > 0;
+        p.fitness < 72 || (p.activeInjury?.roundsRemaining ?? 0) > 0;
       const isPoorSportingForm = !started && p.seasonStats.ratingCount >= 3 && avgRating < 6.0;
 
       if (!isPhysicallyLimited) {

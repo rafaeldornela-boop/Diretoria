@@ -580,8 +580,8 @@ export function buildPlayerDialogueContext(
 
   // Physical & medical
   const activeInjuryLabel =
-    player.youthDevelopment && player.youthDevelopment.injuryRoundsRemaining > 0
-      ? `${player.youthDevelopment.injuryDescription || 'Lesão em recuperação'} (${player.youthDevelopment.injuryRoundsRemaining} sem. restantes)`
+    player.activeInjury && player.activeInjury.roundsRemaining > 0
+      ? `${player.activeInjury.label || 'Lesão em recuperação'} (${player.activeInjury.roundsRemaining} sem. restantes)`
       : null;
   const fitnessLabel =
     activeInjuryLabel

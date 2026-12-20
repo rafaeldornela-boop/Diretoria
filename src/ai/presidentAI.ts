@@ -879,10 +879,10 @@ export function buildPresidentClubContext(state: GameState): PresidentClubContex
     }
   }
   for (const yp of youthSquad) {
-    if ((yp.youthDevelopment?.injuryRoundsRemaining || 0) > 0) {
+    if ((yp.activeInjury?.roundsRemaining || 0) > 0) {
       injuriesAndFitnessIssues.push(
         `${yp.name} (Base ${yp.youthCategory?.toUpperCase() || ''}): lesionado (${
-          yp.youthDevelopment?.injuryRoundsRemaining
+          yp.activeInjury?.roundsRemaining
         } sem.)`,
       );
     }

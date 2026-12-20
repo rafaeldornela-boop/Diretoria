@@ -161,7 +161,7 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
     for (const p of allYouth) {
       const diag = diagnosticsById[p.id];
       if (!diag) continue;
-      if (diag.dev.injuryRoundsRemaining > 0) injured++;
+      if ((p.activeInjury?.roundsRemaining ?? 0) > 0) injured++;
       else if (diag.dev.overloadState === 'sobrecarga' || diag.dev.overloadState === 'esgotado') {
         overloaded++;
       }
@@ -181,7 +181,7 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
         const diag = diagnosticsById[p.id];
         if (statusFilter === 'alerts') {
           if (
-            diag.dev.injuryRoundsRemaining === 0 &&
+            (p.activeInjury?.roundsRemaining ?? 0) === 0 &&
             diag.dev.overloadState !== 'sobrecarga' &&
             diag.dev.overloadState !== 'esgotado' &&
             diag.compatibility.level !== 'baixa'
@@ -212,11 +212,11 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
         const da = diagnosticsById[a.id];
         const db = diagnosticsById[b.id];
         const aUrg =
-          (da.dev.injuryRoundsRemaining > 0 ? 3 : 0) +
+          ((a.activeInjury?.roundsRemaining ?? 0) > 0 ? 3 : 0) +
           (da.dev.overloadState === 'esgotado' || da.dev.overloadState === 'sobrecarga' ? 2 : 0) +
           (da.dev.activeSpecialProgram ? 1 : 0);
         const bUrg =
-          (db.dev.injuryRoundsRemaining > 0 ? 3 : 0) +
+          ((b.activeInjury?.roundsRemaining ?? 0) > 0 ? 3 : 0) +
           (db.dev.overloadState === 'esgotado' || db.dev.overloadState === 'sobrecarga' ? 2 : 0) +
           (db.dev.activeSpecialProgram ? 1 : 0);
         if (bUrg !== aUrg) return bUrg - aUrg;
@@ -644,8 +644,8 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                     />
                   </div>
                   <div className="text-[11px] text-slate-500 font-mono tabular-nums">
-                    {selectedDiag.dev.injuryRoundsRemaining > 0
-                      ? `${selectedDiag.dev.injuryDescription || 'Lesão'} · ${selectedDiag.dev.injuryRoundsRemaining} sem.`
+                    {selectedPlayer.activeInjury && selectedPlayer.activeInjury.roundsRemaining > 0
+                      ? `${selectedPlayer.activeInjury.label || 'Lesão'} · ${selectedPlayer.activeInjury.roundsRemaining} sem.`
                       : `Carga ${selectedDiag.dev.trainingLoad}% · Fadiga ${selectedDiag.dev.fatigue}%`}
                   </div>
                 </div>
@@ -968,7 +968,7 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
                     const cost = getSpecialProgramCost(club, progType);
                     const isRecovery = progType === 'recuperacao_prevencao';
                     const blockedByInjury =
-                      selectedDiag.dev.injuryRoundsRemaining > 0 && !spec.allowedWhileInjured;
+                      (selectedPlayer.activeInjury?.roundsRemaining ?? 0) > 0 && !spec.allowedWhileInjured;
                     const blockedByCooldown =
                       selectedDiag.dev.specialProgramCooldownRounds > 0 && !isRecovery;
                     const blockedBySeasonCap =

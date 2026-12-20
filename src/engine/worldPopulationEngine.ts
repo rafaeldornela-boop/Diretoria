@@ -34,6 +34,7 @@ import {
   mapProfileToTacticalRole,
 } from './playerIdentityEngine';
 import { autoPickBestLineup } from './tacticsEngine';
+import { ensurePlayerPhysicalProfile } from './injuryEngine';
 
 export const DEFAULT_WORLD_SEED = 20260712;
 
@@ -482,6 +483,12 @@ export function generateProceduralPlayer(params: GenerateProceduralPlayerParams)
     specialTraits,
     personality,
     ambition,
+    physicalProfile: ensurePlayerPhysicalProfile({
+      id,
+      age,
+      position,
+      specialTraits,
+    }),
     clubId,
     isTransferListed: clubId === null && !isYouth,
     isHomegrown,
