@@ -1068,18 +1068,32 @@ function countExecutedActions(
   return count;
 }
 
+function getExecutedFormationChange(
+  rec: DeepReadonly<CoachDecisionRecord>,
+): FormationKey | null {
+  if (!rec.executed) return null;
+  if (rec.decision.type === 'formation_change') {
+    return rec.decision.newFormation;
+  }
+  if (rec.decision.type === 'substitution' && rec.decision.newFormation !== undefined) {
+    return rec.decision.newFormation;
+  }
+  return null;
+}
+
+function isStructuralFormationDecision(decision: DeepReadonly<CoachDecision>): boolean {
+  return (
+    decision.type === 'formation_change' ||
+    (decision.type === 'substitution' && decision.newFormation !== undefined)
+  );
+}
+
 function countExecutedFormationChanges(
   previousRecords: readonly DeepReadonly<CoachDecisionRecord>[],
 ): number {
   let count = 0;
   for (const r of previousRecords) {
-    if (!r.executed) continue;
-    if (r.decision.type === 'formation_change') {
-      count++;
-    } else if (
-      r.decision.type === 'substitution' &&
-      r.decision.newFormation !== undefined
-    ) {
+    if (getExecutedFormationChange(r) !== null) {
       count++;
     }
   }
@@ -1092,11 +1106,7 @@ function hasRecentFormationChange(
 ): boolean {
   for (let i = previousRecords.length - 1; i >= 0; i--) {
     const r = previousRecords[i];
-    if (!r.executed) continue;
-    const changedFormation =
-      r.decision.type === 'formation_change' ||
-      (r.decision.type === 'substitution' && r.decision.newFormation !== undefined);
-    if (changedFormation && currentMinute - r.minute < 30) {
+    if (getExecutedFormationChange(r) !== null && currentMinute - r.minute < 30) {
       return true;
     }
   }
@@ -1112,12 +1122,21 @@ function wasRecentlyProposed(
   const patienceScale = 0.8 + (patience / 100) * 0.45; // 0.8..1.25
   for (let i = previousRecords.length - 1; i >= 0; i--) {
     const rec = previousRecords[i];
+
+    // Structural formation cooldowns and realized formation history only count executed decisions.
     if (decision.type === 'formation_change') {
-      if (rec.executed && rec.decision.type === 'formation_change') {
+      const executedFormation = getExecutedFormationChange(rec);
+      if (executedFormation !== null) {
         if (currentMinute - rec.minute < 30) return true;
-        if (rec.decision.newFormation === decision.newFormation) return true;
+        if (executedFormation === decision.newFormation) return true;
       }
       continue;
+    }
+    if (decision.type === 'substitution' && decision.newFormation !== undefined) {
+      const executedFormation = getExecutedFormationChange(rec);
+      if (executedFormation !== null && currentMinute - rec.minute < 30) {
+        return true;
+      }
     }
     if (decision.type === 'role_or_position_adjustment') {
       if (
@@ -1165,10 +1184,14 @@ function computeHistoryConsequenceAdjustment(
   normJudgment: number,
 ): number {
   let adjustment = 0;
+  const targetIsStructural = isStructuralFormationDecision(decision);
   for (let i = previousRecords.length - 1; i >= 0; i--) {
     const rec = previousRecords[i];
     if (!rec.executed || !rec.consequences) continue;
-    if (rec.decision.type !== decision.type) continue;
+    const sameCategory =
+      rec.decision.type === decision.type ||
+      (targetIsStructural && isStructuralFormationDecision(rec.decision));
+    if (!sameCategory) continue;
     const c = rec.consequences;
     const netXgSwing = c.xgForDelta - c.xgAgainstDelta;
     // Positive consequence reinforces similar calm approach; negative warns against repeating type blindly
@@ -2709,6 +2732,7 @@ function evaluateAndSelectDecision(
   // Formation changes: hard cap of 2 per match and strict 30-min cooldown
   const hasStructuralTrigger =
     formationChangesUsed < 2 &&
+    !recentFormationLock &&
     minute >= 35 &&
     ((scoreDiff < 0 && minute >= 50) ||
       (scoreDiff > 0 && minute >= 65) ||

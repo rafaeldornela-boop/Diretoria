@@ -1727,6 +1727,7 @@ export interface CoachPersonalityTraits {
 }
 
 export interface ClubStaffCoach {
+  id?: string;
   name: string;
   style: 'Ofensivo' | 'Equilibrado' | 'Posse & Base' | 'Defesa Sólida';
   rating: number; // 65-95

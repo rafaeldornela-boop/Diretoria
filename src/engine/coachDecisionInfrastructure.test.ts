@@ -214,7 +214,12 @@ test('opponent coach continuity holds across season rollover, explicit replaceme
     },
   };
   const season3State = startNextSeason(replacedState);
-  assert.deepEqual(season3State.clubs[sampleOppId].coach, explicitCoach);
+  const s3Coach = season3State.clubs[sampleOppId].coach!;
+  assert.ok(typeof s3Coach.id === 'string' && s3Coach.id.length > 0);
+  assert.notEqual(s3Coach.id, beforeByClub.get(sampleOppId)!.id);
+  const { id: _s3CoachId, ...s3CoachWithoutId } = s3Coach;
+  void _s3CoachId;
+  assert.deepEqual(s3CoachWithoutId, explicitCoach);
 
   // (5) Save reload does not alter persisted coaches and migration is strictly idempotent
   const reloaded = ensureStaffMarketState(JSON.parse(JSON.stringify(season3State)));
@@ -441,3 +446,116 @@ test('advanceRoundAndSimulateOthers integrates home and away coach profiles and 
   assert.equal(homeMem.evaluationsCount, awayMem.evaluationsCount);
   assert.ok(homeMem.evaluationsCount >= 8 || homeMem.records.some((r) => r.trigger === 'post_goal'));
 });
+
+test('Stage 2 (1-7): coachId adversário permanece estável entre temporadas, único entre clubes, muda em substituição legítima e preserva migração/determinismo', () => {
+  const state = createNewGameState('fla', undefined, {
+    ownerName: 'Presidente Teste',
+    worldSeed: 202607,
+  });
+  const oppIds = Object.keys(state.clubs).filter((id) => id !== state.userClubId);
+  assert.ok(oppIds.length >= 90);
+
+  // (1 & 2) Sem colisões entre treinadores diferentes e mesmo coachId após startNextSeason
+  const s1Ids = new Set<string>();
+  const idByClubS1 = new Map<string, string>();
+  const coachBefore = new Map<string, string>();
+  for (const clubId of oppIds) {
+    const coach = buildDeterministicOpponentCoach(state.clubs[clubId], state.season, state.worldSeed);
+    const prof = buildCoachMatchProfile(coach, {
+      clubId,
+      side: 'away',
+      season: state.season,
+      isUserClub: false,
+    });
+    assert.ok(prof.coachId.length > 0);
+    assert.equal(prof.coachId.includes(`_s${state.season}`), false, `coachId não deve conter sufixo sazonal: ${prof.coachId}`);
+    assert.equal(s1Ids.has(prof.coachId), false, `colisão de coachId detectada: ${prof.coachId}`);
+    s1Ids.add(prof.coachId);
+    idByClubS1.set(clubId, prof.coachId);
+    coachBefore.set(clubId, JSON.stringify(state.clubs[clubId].coach));
+  }
+
+  const nextState = startNextSeason(state);
+  for (const clubId of oppIds) {
+    // (5) Persistência de Club.coach intacta
+    assert.equal(JSON.stringify(nextState.clubs[clubId].coach), coachBefore.get(clubId));
+    const profS2 = buildCoachMatchProfile(
+      buildDeterministicOpponentCoach(nextState.clubs[clubId], nextState.season, nextState.worldSeed),
+      { clubId, side: 'away', season: nextState.season, isUserClub: false },
+    );
+    // (1) Mesmo coachId na virada de temporada
+    assert.equal(profS2.coachId, idByClubS1.get(clubId));
+  }
+
+  // (3) Substituição legítima produz nova identidade (mesmo se atributos/nome coincidirem)
+  const sampleClub = nextState.clubs[oppIds[0]];
+  const oldId = idByClubS1.get(oppIds[0])!;
+  const replacedDiff = replaceClubCoach(sampleClub, {
+    name: 'Novo Treinador Substituto',
+    style: 'Ofensivo',
+    rating: 78,
+    preferredFormation: '4-3-3',
+    weeklyWage: 50_000,
+  });
+  const replacedDiffProf = buildCoachMatchProfile(replacedDiff.coach!, {
+    clubId: sampleClub.id,
+    side: 'away',
+    season: nextState.season,
+    isUserClub: false,
+  });
+  assert.notEqual(replacedDiffProf.coachId, oldId);
+
+  const replacedClone = replaceClubCoach(sampleClub, {
+    ...sampleClub.coach!,
+  });
+  assert.notEqual(replacedClone.coach!.id, sampleClub.coach!.id);
+
+  // (4) Saves antigos sem coach.id migram de forma estável e idempotente
+  const legacyCoach = { ...sampleClub.coach! };
+  delete legacyCoach.id;
+  const legacyState = {
+    ...state,
+    clubs: {
+      ...state.clubs,
+      [sampleClub.id]: { ...sampleClub, coach: legacyCoach },
+    },
+  };
+  const migrated1 = ensureStaffMarketState(legacyState);
+  const migratedId1 = migrated1.clubs[sampleClub.id].coach!.id;
+  assert.ok(migratedId1 && !migratedId1.includes('_s1'));
+  const migrated2 = ensureStaffMarketState(migrated1);
+  assert.equal(migrated2.clubs[sampleClub.id].coach!.id, migratedId1);
+  assert.equal(migrated2.clubs[sampleClub.id].coach, migrated1.clubs[sampleClub.id].coach);
+
+  // (4b) Mesmo sem migrar previamente, buildCoachMatchProfile mantém ID estável entre temporadas
+  const legacyProfS1 = buildCoachMatchProfile(legacyCoach, {
+    clubId: sampleClub.id,
+    side: 'away',
+    season: 1,
+    isUserClub: false,
+  });
+  const legacyProfS3 = buildCoachMatchProfile(legacyCoach, {
+    clubId: sampleClub.id,
+    side: 'away',
+    season: 3,
+    isUserClub: false,
+  });
+  assert.equal(legacyProfS1.coachId, legacyProfS3.coachId);
+
+  // (6 & 7) Determinismo preservado na simulação de partida
+  const fx = state.fixtures.find((f) => f.leagueId === 'br_a' && !f.isKnockout)!;
+  const hc = buildCoachMatchProfile(
+    buildDeterministicOpponentCoach(state.clubs[fx.homeClubId], 1, state.worldSeed),
+    { clubId: fx.homeClubId, side: 'home', season: 1, isUserClub: false },
+  );
+  const ac = buildCoachMatchProfile(
+    buildDeterministicOpponentCoach(state.clubs[fx.awayClubId], 1, state.worldSeed),
+    { clubId: fx.awayClubId, side: 'away', season: 1, isUserClub: false },
+  );
+  const simA = simulateMatch(fx, state.clubs, state.players, { season: 1, worldSeed: 4242, homeCoach: hc, awayCoach: ac });
+  const simB = simulateMatch(fx, state.clubs, state.players, { season: 1, worldSeed: 4242, homeCoach: hc, awayCoach: ac });
+  assert.equal(simA.homeGoals, simB.homeGoals);
+  assert.equal(simA.awayGoals, simB.awayGoals);
+  assert.deepEqual(simA.coachMemory, simB.coachMemory);
+});
+

@@ -1195,3 +1195,334 @@ test('Etapa 2 (compatibilidade): substituição estratégica simples de mesma po
   assert.equal(res.decision.newFormation, undefined);
   assert.equal(res.decision.slotAssignments, undefined);
 });
+
+// =========================================================================
+// Stage 1 (Cooldown & repeat unification across formation_change & Etapa 2)
+// =========================================================================
+function makeStage1Record(
+  minute: number,
+  decision: CoachDecision,
+  opts: { accepted?: boolean; executed?: boolean; rejectionReason?: string } = {},
+): CoachDecisionRecord {
+  const accepted = opts.accepted ?? true;
+  const executed = opts.executed ?? accepted;
+  return {
+    recordId: `rec_s1_${minute}_${decision.decisionId}`,
+    evaluationId: `eval_s1_${minute}`,
+    minute,
+    side: 'home',
+    coachId: 'coach_s1',
+    coachName: 'Treinador S1',
+    observation: {
+      minute,
+      scoreDiff: -1,
+      possessionPct: 50,
+      xgFor: 0.8,
+      xgAgainst: 0.9,
+      shotsFor: 7,
+      shotsAgainst: 8,
+      averageFitness: 84,
+      summary: 'Teste',
+      signals: [],
+    },
+    decision,
+    rationale: decision.reason || 'Teste',
+    confidence: 0.75,
+    validationStatus: accepted ? 'accepted' : 'rejected',
+    accepted,
+    rejectionReason: opts.rejectionReason,
+    executed,
+    consequences: null,
+  };
+}
+
+test('Stage 1 (1): formation_change executado impede nova reorganização com troca de formação antes do cooldown', () => {
+  const coach = makeCoach('Cooldown FC->Sub', 'Ofensivo');
+  const snap = makeReorgSnapshot({
+    formation: '4-3-3',
+    minute: 75,
+    scoreDiff: -1,
+    benchPlayers: [
+      makePlayer('b_ata', 'ATA', 'Centroavante Fixo', null, {
+        fitness: 96,
+        overall: 82,
+        playingProfile: 'Centroavante de Referência',
+      }),
+    ],
+  });
+  const prev = [
+    makeStage1Record(55, {
+      type: 'formation_change',
+      decisionId: 'fc_55',
+      newFormation: '4-3-3',
+      reason: 'Mudança prévia',
+      confidence: 0.75,
+    }),
+  ];
+  const res = judgeMatchDecision(snap, coach, emptyAnalysis(75), prev, NEUTRAL_ENTROPY);
+  if (res.decision.type === 'substitution') {
+    assert.equal(res.decision.newFormation, undefined, 'Não pode trocar formação antes de 30 min');
+  } else {
+    assert.notEqual(res.decision.type, 'formation_change');
+  }
+});
+
+test('Stage 1 (2): substitution.newFormation executada impede novo formation_change antes do cooldown', () => {
+  const coach = makeCoach('Cooldown Sub->FC', 'Ofensivo');
+  const snap = makeReorgSnapshot({
+    formation: '4-4-2',
+    minute: 75,
+    scoreDiff: -1,
+    benchPlayers: [],
+  });
+  const prev = [
+    makeStage1Record(55, {
+      type: 'substitution',
+      decisionId: 'sub_reorg_55',
+      outPlayerId: 'p_5_vol',
+      inPlayerId: 'b_ata_prev',
+      newFormation: '4-4-2',
+      reason: 'Reorganização prévia',
+      confidence: 0.75,
+    }),
+  ];
+  const res = judgeMatchDecision(snap, coach, emptyAnalysis(75), prev, NEUTRAL_ENTROPY);
+  assert.notEqual(res.decision.type, 'formation_change', 'Etapa 2 executada deve travar formation_change por 30 min');
+});
+
+test('Stage 1 (3): substitution.newFormation executada impede outra reorganização prematura com troca de formação', () => {
+  const coach = makeCoach('Cooldown Sub->Sub', 'Ofensivo');
+  const snap = makeReorgSnapshot({
+    formation: '4-4-2',
+    minute: 76,
+    scoreDiff: -1,
+    benchPlayers: [
+      makePlayer('b_ata2', 'ATA', 'Centroavante Fixo', null, {
+        fitness: 96,
+        overall: 83,
+        playingProfile: 'Centroavante de Referência',
+      }),
+    ],
+  });
+  const prev = [
+    makeStage1Record(58, {
+      type: 'substitution',
+      decisionId: 'sub_reorg_58',
+      outPlayerId: 'p_5_vol',
+      inPlayerId: 'b_ata_prev',
+      newFormation: '4-4-2',
+      reason: 'Reorganização prévia',
+      confidence: 0.75,
+    }),
+  ];
+  const res = judgeMatchDecision(snap, coach, emptyAnalysis(76), prev, NEUTRAL_ENTROPY);
+  if (res.decision.type === 'substitution') {
+    assert.equal(res.decision.newFormation, undefined, 'Etapa 2 não pode trocar formação de novo dentro de 30 min');
+  } else {
+    assert.notEqual(res.decision.type, 'formation_change');
+  }
+});
+
+test('Stage 1 (4): proposta estrutural rejeitada não inicia cooldown de formação', () => {
+  const coach = makeCoach('Rejeitada Sem Cooldown', 'Ofensivo');
+  const snap = makeReorgSnapshot({
+    formation: '4-3-3',
+    minute: 78,
+    scoreDiff: -1,
+    benchPlayers: [
+      makePlayer('b_ata_r', 'ATA', 'Centroavante Fixo', null, {
+        fitness: 96,
+        overall: 84,
+        playingProfile: 'Centroavante de Referência',
+      }),
+    ],
+  });
+  const baseline = judgeMatchDecision(snap, coach, emptyAnalysis(78), [], NEUTRAL_ENTROPY);
+  const prevWithRejected = [
+    makeStage1Record(
+      70,
+      {
+        type: 'substitution',
+        decisionId: 'sub_rej_70',
+        outPlayerId: 'p_other_sub',
+        inPlayerId: 'b_ata_r',
+        newFormation: '4-4-2',
+        reason: 'Rejeitada',
+        confidence: 0.7,
+      },
+      { accepted: false, executed: false, rejectionReason: 'Erro simulado' },
+    ),
+    makeStage1Record(
+      71,
+      {
+        type: 'formation_change',
+        decisionId: 'fc_rej_71',
+        newFormation: '4-4-2',
+        reason: 'Rejeitada',
+        confidence: 0.7,
+      },
+      { accepted: false, executed: false, rejectionReason: 'Erro simulado' },
+    ),
+  ];
+  const withRejected = judgeMatchDecision(
+    snap,
+    coach,
+    emptyAnalysis(78),
+    prevWithRejected,
+    NEUTRAL_ENTROPY,
+  );
+  assert.deepEqual(withRejected.decision, baseline.decision);
+});
+
+test('Stage 1 (5): proposta estrutural aprovada porém não executada não inicia cooldown', () => {
+  const coach = makeCoach('Aprovada Nao Exec', 'Ofensivo');
+  const snap = makeReorgSnapshot({
+    formation: '4-3-3',
+    minute: 78,
+    scoreDiff: -1,
+    benchPlayers: [
+      makePlayer('b_ata_a', 'ATA', 'Centroavante Fixo', null, {
+        fitness: 96,
+        overall: 84,
+        playingProfile: 'Centroavante de Referência',
+      }),
+    ],
+  });
+  const baseline = judgeMatchDecision(snap, coach, emptyAnalysis(78), [], NEUTRAL_ENTROPY);
+  const prevApprovedNotExec = [
+    makeStage1Record(
+      72,
+      {
+        type: 'formation_change',
+        decisionId: 'fc_acc_72',
+        newFormation: '4-4-2',
+        reason: 'Não executada',
+        confidence: 0.7,
+      },
+      { accepted: true, executed: false, rejectionReason: 'Cancelada' },
+    ),
+  ];
+  const res = judgeMatchDecision(
+    snap,
+    coach,
+    emptyAnalysis(78),
+    prevApprovedNotExec,
+    NEUTRAL_ENTROPY,
+  );
+  assert.deepEqual(res.decision, baseline.decision);
+});
+
+test('Stage 1 (6): após término do cooldown (30 min), mudança estrutural volta a ser elegível', () => {
+  const coach = makeCoach('Pos Cooldown', 'Ofensivo');
+  const snap = makeReorgSnapshot({
+    formation: '4-3-3',
+    minute: 80,
+    scoreDiff: -1,
+    benchPlayers: [
+      makePlayer('b_ata_post', 'ATA', 'Centroavante Fixo', null, {
+        fitness: 96,
+        overall: 84,
+        playingProfile: 'Centroavante de Referência',
+      }),
+    ],
+  });
+  const prev = [
+    makeStage1Record(50, {
+      type: 'substitution',
+      decisionId: 'sub_old_50',
+      outPlayerId: 'p_5_vol',
+      inPlayerId: 'b_old_in',
+      newFormation: '4-3-3',
+      reason: 'Mudança há exatos 30 min',
+      confidence: 0.75,
+    }),
+  ];
+  const res = judgeMatchDecision(snap, coach, emptyAnalysis(80), prev, NEUTRAL_ENTROPY);
+  const changed =
+    res.decision.type === 'formation_change' ||
+    (res.decision.type === 'substitution' && res.decision.newFormation !== undefined);
+  assert.equal(changed, true, 'Após 30 min completos, nova mudança estrutural deve ser elegível');
+});
+
+test('Stage 1 (7): limite estrutural de 2 mudanças de formação continua respeitado somando formation_change + Etapa 2', () => {
+  const coach = makeCoach('Cap 2 Estrutural', 'Ofensivo');
+  const snap = makeReorgSnapshot({
+    formation: '4-4-2',
+    minute: 88,
+    scoreDiff: -2,
+    benchPlayers: [
+      makePlayer('b_ata_cap', 'ATA', 'Centroavante Fixo', null, {
+        fitness: 96,
+        overall: 85,
+        playingProfile: 'Centroavante de Referência',
+      }),
+    ],
+  });
+  const prev = [
+    makeStage1Record(20, {
+      type: 'formation_change',
+      decisionId: 'fc_20',
+      newFormation: '4-3-3',
+      reason: '1ª mudança',
+      confidence: 0.75,
+    }),
+    makeStage1Record(55, {
+      type: 'substitution',
+      decisionId: 'sub_55',
+      outPlayerId: 'p_5_vol',
+      inPlayerId: 'b_prev',
+      newFormation: '4-4-2',
+      reason: '2ª mudança (Etapa 2)',
+      confidence: 0.75,
+    }),
+  ];
+  const res = judgeMatchDecision(snap, coach, emptyAnalysis(88), prev, NEUTRAL_ENTROPY);
+  assert.notEqual(res.decision.type, 'formation_change');
+  if (res.decision.type === 'substitution') {
+    assert.equal(res.decision.newFormation, undefined);
+  }
+});
+
+test('Stage 1 (8): lote de partidas Ofensivo (reprodução da auditoria) gera zero rejeições por cooldown e zero perda/duplicidade', () => {
+  const state = createNewGameState('flamengo', undefined, { worldSeed: 2026 });
+  const fixtures = state.fixtures
+    .filter((f) => f.leagueId === 'br_a' && !f.isKnockout)
+    .slice(0, 60);
+  let cooldownRejections = 0;
+
+  for (let i = 0; i < fixtures.length; i++) {
+    const fx = fixtures[i];
+    const homeCoach = buildCoachMatchProfile(
+      {
+        name: 'Audit Stage 1 Ofensivo',
+        style: 'Ofensivo',
+        rating: 72,
+        preferredFormation: '4-3-3',
+        weeklyWage: 50_000,
+        trust: 75,
+        competencies: { perception: 72, judgment: 72, execution: 72 },
+        personalityTraits: { adaptability: 50, patience: 50, riskAppetite: 50, demandingness: 50 },
+      },
+      { clubId: fx.homeClubId, side: 'home', season: 1, isUserClub: true },
+    );
+    const out = simulateMatch(fx, state.clubs, state.players, {
+      season: 1,
+      worldSeed: 50000 + i * 137,
+      homeCoach,
+      onSnapshotObservation: (s) => {
+        if (s.ownSide !== 'home') return;
+        const active = s.ownTeam.players.filter((p) => p.onPitch);
+        assert.ok(active.length <= 11);
+        assert.equal(new Set(active.map((p) => p.playerId)).size, active.length);
+        assert.equal(new Set(active.map((p) => p.slotIndex)).size, active.length);
+      },
+    });
+    for (const r of out.coachMemory!.home.records) {
+      if (!r.accepted && (r.rejectionReason ?? '').includes('Intervalo mínimo')) {
+        cooldownRejections++;
+      }
+    }
+  }
+  assert.equal(cooldownRejections, 0);
+});
+

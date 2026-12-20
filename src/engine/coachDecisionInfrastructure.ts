@@ -323,13 +323,69 @@ function isValidPersistedClubCoach(coach: unknown): coach is ClubStaffCoach {
 }
 
 /**
+ * Produces a deterministic, season-independent persistent identifier for an opponent coach.
+ * Pure string hash — never consumes RNG and stays stable across seasons.
+ */
+export function deriveStableOpponentCoachId(
+  clubId: string,
+  coach: Pick<ClubStaffCoach, 'name' | 'style' | 'preferredFormation'>,
+): string {
+  const sig = `${clubId}|${coach.name.trim().toLowerCase()}|${coach.style}|${coach.preferredFormation}`;
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < sig.length; i++) {
+    hash ^= sig.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  const hex = (hash >>> 0).toString(16).padStart(8, '0');
+  return `opp_coach_${clubId}_${hex}`;
+}
+
+function ensurePersistentOpponentCoachId(
+  clubId: string,
+  coach: ClubStaffCoach,
+): ClubStaffCoach {
+  const normalized = ensureCoachPersonalityTraits(ensureCoachCompetencies(coach));
+  if (typeof normalized.id === 'string' && normalized.id.trim().length > 0) {
+    return normalized;
+  }
+  return {
+    ...normalized,
+    id: deriveStableOpponentCoachId(clubId, normalized),
+  };
+}
+
+/**
  * Explicitly replaces a club's persisted coach (for hiring/dismissal/event flows),
- * normalizing missing competencies and personality traits without overwriting valid values.
+ * normalizing missing competencies and personality traits and guaranteeing a distinct
+ * persistent id when replacing an existing coach.
  */
 export function replaceClubCoach(club: Club, nextCoach: ClubStaffCoach): Club {
+  const normalized = ensureCoachPersonalityTraits(ensureCoachCompetencies(nextCoach));
+  const previousId =
+    typeof club.coach?.id === 'string' && club.coach.id.trim().length > 0
+      ? club.coach.id.trim()
+      : club.coach && isValidPersistedClubCoach(club.coach)
+        ? deriveStableOpponentCoachId(club.id, club.coach)
+        : null;
+
+  let nextId =
+    typeof normalized.id === 'string' && normalized.id.trim().length > 0
+      ? normalized.id.trim()
+      : deriveStableOpponentCoachId(club.id, normalized);
+
+  if (previousId !== null && nextId === previousId) {
+    const base = nextId.replace(/_r(\d+)$/, '');
+    const revMatch = nextId.match(/_r(\d+)$/);
+    const nextRev = revMatch ? Number(revMatch[1]) + 1 : 2;
+    nextId = `${base}_r${nextRev}`;
+  }
+
   return {
     ...club,
-    coach: ensureCoachPersonalityTraits(ensureCoachCompetencies(nextCoach)),
+    coach: {
+      ...normalized,
+      id: nextId,
+    },
   };
 }
 
@@ -343,7 +399,7 @@ export function ensureClubCoach(
   season = 1,
 ): ClubStaffCoach {
   if (isValidPersistedClubCoach(club.coach)) {
-    return ensureCoachPersonalityTraits(ensureCoachCompetencies(club.coach));
+    return ensurePersistentOpponentCoachId(club.id, club.coach);
   }
   return buildDeterministicOpponentCoach(club, season, worldSeed);
 }
@@ -358,7 +414,7 @@ export function buildDeterministicOpponentCoach(
   worldSeed = 2026,
 ): ClubStaffCoach {
   if (isValidPersistedClubCoach(club.coach)) {
-    return ensureCoachPersonalityTraits(ensureCoachCompetencies(club.coach));
+    return ensurePersistentOpponentCoachId(club.id, club.coach);
   }
 
   const seed = deriveMatchSeed(`opp_coach:${club.id}`, season, worldSeed);
@@ -406,6 +462,7 @@ export function buildDeterministicOpponentCoach(
   });
 
   return {
+    id: deriveStableOpponentCoachId(club.id, { name, style, preferredFormation }),
     name,
     style,
     rating,
@@ -433,9 +490,15 @@ export function buildCoachMatchProfile(
 ): CoachMatchProfile {
   const normalized = ensureCoachPersonalityTraits(ensureCoachCompetencies(coach));
   const personality = buildCoachPersonalityProfile(normalized);
-  const coachId = options.isUserClub
-    ? `user_coach_${options.clubId}`
-    : `opp_coach_${options.clubId}_s${options.season}`;
+  const explicitId =
+    typeof normalized.id === 'string' && normalized.id.trim().length > 0
+      ? normalized.id.trim()
+      : null;
+  const coachId =
+    explicitId ??
+    (options.isUserClub
+      ? `user_coach_${options.clubId}`
+      : deriveStableOpponentCoachId(options.clubId, normalized));
 
   return {
     coachId,
