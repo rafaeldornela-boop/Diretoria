@@ -47,6 +47,7 @@ import type {
   CoachMatchSnapshot,
   CoachPlayerSnapshot,
   CoachTeamSnapshot,
+  CoachEvaluationTrigger,
   OpponentObservedSignals,
   ReadonlyCoachMatchSnapshot,
 } from '../types/coachDecision';
@@ -2122,6 +2123,7 @@ function buildCoachMatchSnapshot(params: {
   isKnockout: boolean;
   minute: number;
   evaluationIndex: number;
+  trigger?: CoachEvaluationTrigger;
   ownRt: TeamRuntime;
   oppRt: TeamRuntime;
   ownGoals: number;
@@ -2162,6 +2164,7 @@ function buildCoachMatchSnapshot(params: {
       params.evaluationIndex,
     ),
     evaluationIndex: params.evaluationIndex,
+    trigger: params.trigger ?? 'scheduled',
     fixtureId: params.fixtureId,
     season: params.season,
     minute: params.minute,
@@ -3176,7 +3179,12 @@ export function simulateMatch(
     rng: createCoachRngStream(seed, 'away'),
     executedDecisionIds: new Set<string>(),
   };
-  let nextEvaluationIdx = 0;
+  let nextScheduledIdx = 0;
+  let evaluationCounter = 0;
+  let lastEvalMinute = -1;
+  let pendingPostGoalEval = false;
+  let lastEvalHomeGoals = 0;
+  let lastEvalAwayGoals = 0;
   const injuryRng = createMatchRng(deriveInjuryStreamSeed(seed));
   const injuryRound = fixture.round ?? 1;
 
@@ -3470,6 +3478,7 @@ export function simulateMatch(
       });
 
       addMomentum(minute, attRt.side, 22);
+      pendingPostGoalEval = true;
     } else if (roll < conversionProb + (isPenalty ? 0.14 : 0.34)) {
       // Saved by GK
       attRt.stats.shotsOnTarget++;
@@ -3732,21 +3741,22 @@ export function simulateMatch(
       }
     }
 
-    // 8-checkpoint coach evaluation schedule (15', 25', 35', 45', 55', 65', 75', 85')
+    // Single shared coach evaluation runner used for both scheduled checkpoints and post-goal re-evaluations.
     // Phase 3D: Compute BOTH snapshots & decisions before executing either via applyCoachDecision().
-    while (
-      nextEvaluationIdx < COACH_EVALUATION_MINUTES.length &&
-      minute >= COACH_EVALUATION_MINUTES[nextEvaluationIdx]
-    ) {
-      nextEvaluationIdx++;
-      const evalIndex = nextEvaluationIdx;
+    const runCoachEvaluationCycle = (
+      evalMinute: number,
+      trigger: CoachEvaluationTrigger,
+    ) => {
+      evaluationCounter++;
+      const evalIndex = evaluationCounter;
 
       const homeSnap = buildCoachMatchSnapshot({
         fixtureId: fixture.id,
         season,
         isKnockout: Boolean(fixture.isKnockout),
-        minute,
+        minute: evalMinute,
         evaluationIndex: evalIndex,
+        trigger,
         ownRt: homeRt,
         oppRt: awayRt,
         ownGoals: homeGoals,
@@ -3757,8 +3767,9 @@ export function simulateMatch(
         fixtureId: fixture.id,
         season,
         isKnockout: Boolean(fixture.isKnockout),
-        minute,
+        minute: evalMinute,
         evaluationIndex: evalIndex,
+        trigger,
         ownRt: awayRt,
         oppRt: homeRt,
         ownGoals: awayGoals,
@@ -3807,7 +3818,7 @@ export function simulateMatch(
         homeRt,
         homeCoachCtx,
         players,
-        minute,
+        evalMinute,
         events,
       );
       const awayExec = applyCoachDecision(
@@ -3815,14 +3826,15 @@ export function simulateMatch(
         awayRt,
         awayCoachCtx,
         players,
-        minute,
+        evalMinute,
         events,
       );
 
       homeCoachCtx.memory = appendCoachDecisionRecord(homeCoachCtx.memory, {
-        recordId: createCoachRecordId(fixture.id, 'home', minute, evalIndex),
+        recordId: createCoachRecordId(fixture.id, 'home', evalMinute, evalIndex),
         evaluationId: homeSnap.evaluationId,
-        minute,
+        trigger,
+        minute: evalMinute,
         side: 'home',
         coachId: homeCoachCtx.profile.coachId,
         coachName: homeCoachCtx.profile.name,
@@ -3843,9 +3855,10 @@ export function simulateMatch(
       });
 
       awayCoachCtx.memory = appendCoachDecisionRecord(awayCoachCtx.memory, {
-        recordId: createCoachRecordId(fixture.id, 'away', minute, evalIndex),
+        recordId: createCoachRecordId(fixture.id, 'away', evalMinute, evalIndex),
         evaluationId: awaySnap.evaluationId,
-        minute,
+        trigger,
+        minute: evalMinute,
         side: 'away',
         coachId: awayCoachCtx.profile.coachId,
         coachName: awayCoachCtx.profile.name,
@@ -3865,6 +3878,10 @@ export function simulateMatch(
         consequences: null,
       });
 
+      lastEvalMinute = evalMinute;
+      lastEvalHomeGoals = homeGoals;
+      lastEvalAwayGoals = awayGoals;
+
       if (context.onSnapshotObservation) {
         try {
           context.onSnapshotObservation(cloneCoachMatchSnapshot(homeSnap));
@@ -3877,7 +3894,7 @@ export function simulateMatch(
           // Callback failure must never interrupt match simulation
         }
       }
-    }
+    };
 
     const isClutch = minute >= 68 && Math.abs(homeGoals - awayGoals) <= 1;
     const hStr = computeLiveStrength(homeRt, isBigMatch, isClutch, homeGoals - awayGoals, minute);
@@ -4565,6 +4582,39 @@ export function simulateMatch(
           controversyType: 'erro_arbitragem',
         });
       }
+    }
+
+    // Post-goal extraordinary re-evaluation (with updated score/stats) & 8-checkpoint schedule.
+    // Runs at the end of the sequence so a goal at a checkpoint minute is evaluated once with the new score.
+    const scoreChangedSinceLastEval =
+      homeGoals !== lastEvalHomeGoals || awayGoals !== lastEvalAwayGoals;
+    if (
+      pendingPostGoalEval &&
+      scoreChangedSinceLastEval &&
+      minute < 90 &&
+      minute > lastEvalMinute
+    ) {
+      runCoachEvaluationCycle(minute, 'post_goal');
+      pendingPostGoalEval = false;
+      // Absorb any scheduled checkpoint already passed or immediately adjacent (<= 2 min) to avoid churn
+      while (
+        nextScheduledIdx < COACH_EVALUATION_MINUTES.length &&
+        COACH_EVALUATION_MINUTES[nextScheduledIdx] <= minute + 2
+      ) {
+        nextScheduledIdx++;
+      }
+    } else if (
+      nextScheduledIdx < COACH_EVALUATION_MINUTES.length &&
+      minute >= COACH_EVALUATION_MINUTES[nextScheduledIdx] &&
+      minute > lastEvalMinute
+    ) {
+      while (
+        nextScheduledIdx < COACH_EVALUATION_MINUTES.length &&
+        minute >= COACH_EVALUATION_MINUTES[nextScheduledIdx]
+      ) {
+        nextScheduledIdx++;
+      }
+      runCoachEvaluationCycle(minute, 'scheduled');
     }
   }
 

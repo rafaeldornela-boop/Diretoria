@@ -313,22 +313,27 @@ test('coach RNG streams are independent from main match RNG and match outcomes a
   const r2 = createCoachRngStream(baseline.seed, 'home')();
   assert.equal(r1, r2);
 
-  // Verify 8 evaluations for both coaches even without callback
-  assert.equal(baseline.coachMemory?.home.evaluationsCount, 8);
-  assert.equal(baseline.coachMemory?.away.evaluationsCount, 8);
-  assert.equal(withInfra.coachMemory?.home.evaluationsCount, 8);
-  assert.equal(withInfra.coachMemory?.away.evaluationsCount, 8);
+  // Verify matching scheduled + post_goal evaluations for both coaches even without callback
+  const baseHomeCount = baseline.coachMemory!.home.evaluationsCount;
+  assert.ok(baseHomeCount >= 8 || baseline.coachMemory!.home.records.some((r) => r.trigger === 'post_goal'));
+  assert.equal(baseline.coachMemory?.away.evaluationsCount, baseHomeCount);
+  assert.equal(withInfra.coachMemory?.home.evaluationsCount, baseHomeCount);
+  assert.equal(withInfra.coachMemory?.away.evaluationsCount, baseHomeCount);
 
-  // Verify 8 checkpoints at [15, 25, 35, 45, 55, 65, 75, 85] for both coaches
+  // Verify checkpoint ordering and symmetric minutes for both coaches (no same-minute duplicates)
   const homeSnaps = observedSnapshots.filter((s) => s.ownSide === 'home');
   const awaySnaps = observedSnapshots.filter((s) => s.ownSide === 'away');
-  assert.equal(homeSnaps.length, 8);
-  assert.equal(awaySnaps.length, 8);
+  assert.equal(homeSnaps.length, baseHomeCount);
+  assert.equal(awaySnaps.length, baseHomeCount);
 
-  const expectedMins = [15, 25, 35, 45, 55, 65, 75, 85];
   homeSnaps.forEach((s, i) => {
-    assert.ok(s.minute >= expectedMins[i], `home snap ${i} minute ${s.minute} >= ${expectedMins[i]}`);
     assert.equal(s.minute, awaySnaps[i].minute, 'home and away evaluated at same minute');
+    if (i > 0) {
+      assert.ok(s.minute > homeSnaps[i - 1].minute, 'evaluation minutes must be strictly increasing');
+    }
+    if ((s.trigger ?? 'scheduled') === 'scheduled') {
+      assert.ok([15, 25, 35, 45, 55, 65, 75, 85].some((m) => s.minute >= m && s.minute <= m + 2));
+    }
   });
 
   assert.equal(homeSnaps[0].deltaFromPrevious, null);
@@ -348,7 +353,7 @@ test('coach RNG streams are independent from main match RNG and match outcomes a
     },
   });
   assert.equal(withThrowingCb.homeGoals, baseline.homeGoals);
-  assert.equal(withThrowingCb.coachMemory?.home.evaluationsCount, 8);
+  assert.equal(withThrowingCb.coachMemory?.home.evaluationsCount, baseHomeCount);
 
   // Same seed & inputs produce equivalent snapshots
   assert.deepEqual(baseline.coachMemory?.home.lastSnapshot, withInfra.coachMemory?.home.lastSnapshot);
@@ -428,6 +433,11 @@ test('advanceRoundAndSimulateOthers integrates home and away coach profiles and 
   }
   const playedFx = state.fixtures.find((f) => f.id === userFx.id)!;
   assert.equal(playedFx.played, true);
-  assert.equal(playedFx.report?.coachMemory?.home.evaluationsCount, 8);
-  assert.equal(playedFx.report?.coachMemory?.away.evaluationsCount, 8);
+  const homeMem = playedFx.report?.coachMemory?.home;
+  const awayMem = playedFx.report?.coachMemory?.away;
+  assert.ok(homeMem && awayMem);
+  assert.equal(homeMem.evaluationsCount, homeMem.records.length);
+  assert.equal(awayMem.evaluationsCount, awayMem.records.length);
+  assert.equal(homeMem.evaluationsCount, awayMem.evaluationsCount);
+  assert.ok(homeMem.evaluationsCount >= 8 || homeMem.records.some((r) => r.trigger === 'post_goal'));
 });

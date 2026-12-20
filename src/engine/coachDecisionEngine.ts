@@ -355,6 +355,10 @@ export function buildPerceivedObservation(
 
   return {
     evaluationId: snapshot.evaluationId,
+    trigger: snapshot.trigger ?? 'scheduled',
+    minutesSincePreviousEvaluation: deltaFromPrevious?.minutesElapsed,
+    recentGoalsForDelta: deltaFromPrevious?.goalsForDelta ?? 0,
+    recentGoalsAgainstDelta: deltaFromPrevious?.goalsAgainstDelta ?? 0,
     minute,
     scoreDiff,
     isKnockout: snapshot.isKnockout,
@@ -661,10 +665,15 @@ export function diagnoseMatchFromObservation(
     const noise = getPerceptionNoise(perception, roll);
     const ownXg = obs.perceivedXgFor;
     const ownShots = obs.perceivedShotsFor;
+    const hasFullInterval = (obs.minutesSincePreviousEvaluation ?? 10) >= 5;
     const poorRate = minute >= 25 && ownShots <= Math.floor(minute / 16) && ownXg < 0.35;
     const possessionWithoutShots =
       minute >= 30 && obs.perceivedPossessionPct >= 54 && ownXg < 0.45 && ownShots <= 4;
-    const stalledInterval = minute >= 35 && obs.perceivedShotsForDelta === 0 && obs.perceivedXgForDelta < 0.08;
+    const stalledInterval =
+      hasFullInterval &&
+      minute >= 35 &&
+      obs.perceivedShotsForDelta === 0 &&
+      obs.perceivedXgForDelta < 0.08;
 
     if (poorRate || possessionWithoutShots || stalledInterval) {
       const evidence: string[] = [];
@@ -723,9 +732,10 @@ export function diagnoseMatchFromObservation(
   {
     const roll = safeRoll(entropy.perceptionRolls, 5);
     const noise = getPerceptionNoise(perception, roll);
+    const hasFullInterval = (obs.minutesSincePreviousEvaluation ?? 10) >= 5;
     const intervalPoss = obs.perceivedIntervalPossessionPct;
     const passAcc = obs.perceivedPassAccuracyPct;
-    const lowIntervalPoss = intervalPoss !== null && intervalPoss <= 40;
+    const lowIntervalPoss = hasFullInterval && intervalPoss !== null && intervalPoss <= 40;
     const poorCirculation = passAcc < 70 && minute >= 20;
 
     if (lowIntervalPoss || poorCirculation) {
@@ -788,26 +798,51 @@ export function diagnoseMatchFromObservation(
   {
     const roll = safeRoll(entropy.perceptionRolls, 7);
     const noise = getPerceptionNoise(perception, roll);
+    const isPostGoal = obs.trigger === 'post_goal';
+    const concededGoal = (obs.recentGoalsAgainstDelta ?? 0) > 0;
+    const scoredGoal = (obs.recentGoalsForDelta ?? 0) > 0;
     const trailingLate = scoreDiff < 0 && minute >= 55;
+    const trailingPostGoal = isPostGoal && concededGoal && scoreDiff < 0 && minute < 55;
     const protectingLeadLate = scoreDiff > 0 && minute >= 65;
     const knockoutTieLate = obs.isKnockout && scoreDiff === 0 && minute >= 65;
 
-    if (trailingLate || protectingLeadLate || knockoutTieLate) {
+    if (trailingLate || trailingPostGoal || protectingLeadLate || knockoutTieLate) {
       let rawSeverity = 40;
       const evidence: string[] = [];
 
       if (trailingLate) {
         rawSeverity = clamp(45 + (minute - 50) * 1.1 + Math.abs(scoreDiff) * 10, 45, 95);
-        evidence.push(`Equipe em desvantagem por ${Math.abs(scoreDiff)} gol(s) aos ${minute}'.`);
+        evidence.push(
+          isPostGoal && concededGoal
+            ? `Gol sofrido aos ${minute}'; equipe em desvantagem por ${Math.abs(scoreDiff)} gol(s).`
+            : `Equipe em desvantagem por ${Math.abs(scoreDiff)} gol(s) aos ${minute}'.`,
+        );
+      } else if (trailingPostGoal) {
+        rawSeverity = clamp(
+          32 + (Math.abs(scoreDiff) - 1) * 12 + (minute >= 35 ? 8 : 0),
+          28,
+          62,
+        );
+        evidence.push(
+          `Gol sofrido aos ${minute}'; equipe passa a perder por ${Math.abs(scoreDiff)} gol(s).`,
+        );
       } else if (protectingLeadLate) {
         rawSeverity = clamp(36 + (minute - 60) * 1.0 - (scoreDiff >= 2 ? 12 : 0), 28, 76);
-        evidence.push(`Vantagem de ${scoreDiff} gol(s) na reta final (${minute}').`);
+        evidence.push(
+          isPostGoal && scoredGoal
+            ? `Gol marcado aos ${minute}'; vantagem de ${scoreDiff} gol(s) na reta final.`
+            : `Vantagem de ${scoreDiff} gol(s) na reta final (${minute}').`,
+        );
       } else {
         rawSeverity = clamp(48 + (minute - 60) * 0.9, 44, 82);
-        evidence.push(`Empate em jogo eliminatório aos ${minute}'.`);
+        evidence.push(
+          isPostGoal && (scoredGoal || concededGoal)
+            ? `Empate após gol aos ${minute}' em jogo eliminatório.`
+            : `Empate em jogo eliminatório aos ${minute}'.`,
+        );
       }
 
-      if (!shouldMissDiagnostic(perception, rawSeverity, roll)) {
+      if ((isPostGoal && (concededGoal || scoredGoal)) || !shouldMissDiagnostic(perception, rawSeverity, roll)) {
         diagnostics.push({
           type: 'game_state',
           severity: Math.round(clamp(rawSeverity + noise.severityAdj, 15, 100)),
@@ -1620,10 +1655,21 @@ function evaluateAndSelectDecision(
     }
   }
 
-  if ((defPressDiag && defPressDiag.severity >= 42) || (scoreDiff > 0 && minute >= 65)) {
+  const allowTrailingContainment =
+    scoreDiff < 0 &&
+    minute < 50 &&
+    profile.style !== 'Ofensivo' &&
+    (defPressDiag?.severity ?? 0) >= 76;
+
+  if (
+    ((defPressDiag && defPressDiag.severity >= 42) || (scoreDiff > 0 && minute >= 65)) &&
+    (scoreDiff >= 0 || allowTrailingContainment)
+  ) {
     const nextMentality: Mentality | undefined =
       tactics.mentality === 'pressao_total'
-        ? 'ofensiva'
+        ? scoreDiff >= 0
+          ? 'ofensiva'
+          : undefined
         : tactics.mentality === 'ofensiva'
           ? 'equilibrada'
           : tactics.mentality === 'equilibrada' &&
@@ -1653,7 +1699,12 @@ function evaluateAndSelectDecision(
         'linha_baixa',
         0.75,
       );
-    } else if (tactics.defensiveLine === 'media' && defPressDiag && defPressDiag.severity >= 62) {
+    } else if (
+      scoreDiff >= 0 &&
+      tactics.defensiveLine === 'media' &&
+      defPressDiag &&
+      defPressDiag.severity >= 62
+    ) {
       pushTactical(
         { defensiveLine: 'baixa' },
         defPressDiag.severity * 0.69 + 4,
@@ -1976,7 +2027,11 @@ function evaluateAndSelectDecision(
 
   // Individual role/position adjustments (max 3 candidates)
   const needAttackRole = (scoreDiff < 0 && minute >= 40) || (lowCreationDiag !== undefined && lowCreationDiag.severity >= 48);
-  const needDefenseRole = (scoreDiff > 0 && minute >= 58) || (defPressDiag !== undefined && defPressDiag.severity >= 48);
+  const needDefenseRole =
+    (scoreDiff > 0 && minute >= 58) ||
+    (defPressDiag !== undefined &&
+      ((scoreDiff >= 0 && defPressDiag.severity >= 48) ||
+        (scoreDiff < 0 && allowTrailingContainment)));
   const needMidfieldRole = midDiag !== undefined && midDiag.severity >= 45;
 
   if (needAttackRole || needDefenseRole || needMidfieldRole) {

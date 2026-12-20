@@ -514,8 +514,17 @@ test('Phase 3D: simulateMatch executes coach decisions, populates consequences, 
   let totalExecuted = 0;
   for (const side of ['home', 'away'] as const) {
     const mem = outA.coachMemory![side];
-    assert.equal(mem.evaluationsCount, 8);
-    assert.equal(mem.records.length, 8);
+    assert.equal(mem.evaluationsCount, mem.records.length);
+    const scheduledCount = mem.records.filter((r) => (r.trigger ?? 'scheduled') === 'scheduled').length;
+    const postGoalCount = mem.records.filter((r) => r.trigger === 'post_goal').length;
+    assert.ok(scheduledCount <= 8);
+    assert.ok(mem.evaluationsCount >= 8 || scheduledCount + postGoalCount === mem.evaluationsCount);
+    assert.equal(scheduledCount + postGoalCount, mem.evaluationsCount);
+    const seenMins = new Set<number>();
+    for (const r of mem.records) {
+      assert.ok(!seenMins.has(r.minute), `${side} must not duplicate evaluation at minute ${r.minute}`);
+      seenMins.add(r.minute);
+    }
 
     const teamSubs = outA.report!.teamStats[side].substitutionsUsed;
     assert.ok(teamSubs <= 5, `${side} substitutionsUsed (${teamSubs}) must be <= 5`);
@@ -558,7 +567,7 @@ test('Phase 3D: simulateMatch executes coach decisions, populates consequences, 
         );
       }
     }
-    assert.equal(outA.report?.coachMemory?.[side].records.length, 8);
+    assert.equal(outA.report?.coachMemory?.[side].records.length, mem.evaluationsCount);
   }
   assert.ok(totalExecuted > 0, 'at least one coach decision should be executed in the match');
 });
@@ -1449,3 +1458,138 @@ test('Correção 1: tied knockout at 80 creates stronger urgency against no_acti
   assert.ok(koRes.confidence < leagueRes.confidence);
 });
 
+test('Correção 2: trailing late under heavy defensive pressure never retreats mentality, defensive line, or roles', () => {
+  const styles: ClubStaffCoach['style'][] = [
+    'Ofensivo',
+    'Equilibrado',
+    'Posse & Base',
+    'Defesa Sólida',
+  ];
+  const heavyPressureAnalysis = {
+    evaluationId: 'eval_trail_late_pressure',
+    minute: 80,
+    diagnostics: [
+      {
+        type: 'defensive_pressure' as const,
+        severity: 88,
+        confidence: 0.9,
+        evidence: ['Pressão adversária elevada.'],
+      },
+      {
+        type: 'game_state' as const,
+        severity: 82,
+        confidence: 0.92,
+        evidence: ['Desvantagem de 1 gol aos 80 minutos.'],
+      },
+    ],
+    primaryConcern: 'defensive_pressure' as const,
+    summary: '',
+  };
+
+  for (const style of styles) {
+    const profile = makeProfileWithTraits(`Coach ${style}`, style, {
+      riskAppetite: 50,
+      patience: 50,
+      adaptability: 50,
+      demandingness: 50,
+    });
+    const snap = makeSnapshot({ minute: 80, scoreDiff: -1 });
+    snap.ownTeam.score = 0;
+    snap.opponentTeam.score = 1;
+    snap.ownTeam.tactics.mentality = 'pressao_total';
+    snap.ownTeam.tactics.defensiveLine = 'alta';
+    snap.ownTeam.tactics.pressing = 'gegenpress';
+    snap.ownTeam.tactics.width = 'larga';
+    snap.ownTeam.tactics.passingStyle = 'direto';
+    snap.ownTeam.substitutionsRemaining = 0;
+    snap.ownTeam.players = snap.ownTeam.players.filter((p) => p.onPitch);
+
+    const res = judgeMatchDecision(snap, profile, heavyPressureAnalysis, [], NEUTRAL_ENTROPY);
+    if (res.decision.type === 'tactical_adjustment') {
+      assert.notEqual(res.decision.changes.mentality, 'ofensiva');
+      assert.notEqual(res.decision.changes.mentality, 'equilibrada');
+      assert.notEqual(res.decision.changes.mentality, 'defensiva');
+      assert.notEqual(res.decision.changes.defensiveLine, 'media');
+      assert.notEqual(res.decision.changes.defensiveLine, 'baixa');
+    }
+    if (res.decision.type === 'role_or_position_adjustment') {
+      assert.notEqual(res.decision.newRole, 'Volante Primeiro');
+      assert.notEqual(res.decision.newRole, 'Ala Invertido');
+      assert.notEqual(res.decision.newRole, 'Extremo Clássico');
+    }
+  }
+});
+
+test('Correção 2: early trailing allows non-Ofensivo stabilization only under severe pressure and never drops to baixa', () => {
+  const offensive = makeProfileWithTraits('Ofensivo Cedo', 'Ofensivo', {
+    riskAppetite: 50,
+    patience: 50,
+    adaptability: 50,
+    demandingness: 50,
+  });
+  const defensive = makeProfileWithTraits('Defesa Cedo', 'Defesa Sólida', {
+    riskAppetite: 50,
+    patience: 50,
+    adaptability: 50,
+    demandingness: 50,
+  });
+
+  const snapEarly = makeSnapshot({ minute: 35, scoreDiff: -1 });
+  snapEarly.ownTeam.score = 0;
+  snapEarly.opponentTeam.score = 1;
+  snapEarly.ownTeam.tactics.mentality = 'ofensiva';
+  snapEarly.ownTeam.tactics.defensiveLine = 'alta';
+  snapEarly.ownTeam.tactics.width = 'larga';
+  snapEarly.ownTeam.substitutionsRemaining = 0;
+  snapEarly.ownTeam.players = snapEarly.ownTeam.players.filter((p) => p.onPitch);
+
+  const severeEarly = {
+    evaluationId: 'eval_early_severe',
+    minute: 35,
+    diagnostics: [
+      {
+        type: 'defensive_pressure' as const,
+        severity: 85,
+        confidence: 0.9,
+        evidence: ['Pressão intensa no 1º tempo.'],
+      },
+    ],
+    primaryConcern: 'defensive_pressure' as const,
+    summary: '',
+  };
+
+  const offRes = judgeMatchDecision(snapEarly, offensive, severeEarly, [], NEUTRAL_ENTROPY);
+  if (offRes.decision.type === 'tactical_adjustment') {
+    assert.notEqual(offRes.decision.changes.mentality, 'equilibrada');
+    assert.notEqual(offRes.decision.changes.defensiveLine, 'media');
+    assert.notEqual(offRes.decision.changes.defensiveLine, 'baixa');
+  }
+  if (offRes.decision.type === 'role_or_position_adjustment') {
+    assert.notEqual(offRes.decision.newRole, 'Volante Primeiro');
+    assert.notEqual(offRes.decision.newRole, 'Ala Invertido');
+    assert.notEqual(offRes.decision.newRole, 'Extremo Clássico');
+  }
+
+  const defSnapMedia = structuredClone(snapEarly);
+  defSnapMedia.ownTeam.tactics.defensiveLine = 'media';
+  defSnapMedia.ownTeam.tactics.mentality = 'equilibrada';
+  const defResMedia = judgeMatchDecision(defSnapMedia, defensive, severeEarly, [], NEUTRAL_ENTROPY);
+  if (defResMedia.decision.type === 'tactical_adjustment') {
+    assert.notEqual(defResMedia.decision.changes.defensiveLine, 'baixa');
+  }
+
+  // Tied / leading still preserve normal defensive response
+  const snapTied = makeSnapshot({ minute: 80, scoreDiff: 0 });
+  snapTied.ownTeam.tactics.defensiveLine = 'media';
+  snapTied.ownTeam.tactics.mentality = 'equilibrada';
+  const defTiedRes = judgeMatchDecision(snapTied, defensive, { ...severeEarly, minute: 80 }, [], NEUTRAL_ENTROPY);
+  assert.ok(
+    (defTiedRes.decision.type === 'tactical_adjustment' &&
+      (defTiedRes.decision.changes.defensiveLine === 'baixa' ||
+        defTiedRes.decision.changes.mentality === 'defensiva')) ||
+      (defTiedRes.decision.type === 'role_or_position_adjustment' &&
+        (defTiedRes.decision.newRole === 'Volante Primeiro' ||
+          defTiedRes.decision.newRole === 'Ala Invertido' ||
+          defTiedRes.decision.newRole === 'Extremo Clássico')),
+  );
+});

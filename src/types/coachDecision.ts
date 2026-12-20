@@ -192,8 +192,14 @@ export interface CoachPerceivedPlayer {
   incapacitated?: boolean;
 }
 
+export type CoachEvaluationTrigger = 'scheduled' | 'post_goal';
+
 export interface CoachPerceivedObservation {
   evaluationId: string;
+  trigger?: CoachEvaluationTrigger;
+  minutesSincePreviousEvaluation?: number;
+  recentGoalsForDelta?: number;
+  recentGoalsAgainstDelta?: number;
   minute: number;
   scoreDiff: number;
   isKnockout: boolean;
@@ -255,6 +261,7 @@ export interface CoachPerformanceDelta {
 export interface CoachMatchSnapshot {
   evaluationId: string;
   evaluationIndex: number;
+  trigger?: CoachEvaluationTrigger;
   fixtureId: string;
   season: number;
   minute: number;
@@ -384,6 +391,7 @@ export type CoachValidationStatus = 'not_validated' | 'accepted' | 'rejected';
 export interface CoachDecisionRecord {
   recordId: string;
   evaluationId: string;
+  trigger?: CoachEvaluationTrigger;
   minute: number;
   side: 'home' | 'away';
   coachId: string;
