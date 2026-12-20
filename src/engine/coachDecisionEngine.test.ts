@@ -1155,3 +1155,297 @@ test('Phase 3D final: integrated match with multiple successive tactical adjustm
     'expected at least one coach to execute multiple successive tactical adjustments across tested seeds',
   );
 });
+
+function makeProfileWithTraits(
+  name: string,
+  style: ClubStaffCoach['style'],
+  traits: NonNullable<ClubStaffCoach['personalityTraits']>,
+  perception = 90,
+  judgment = 90,
+): CoachMatchProfile {
+  return buildCoachMatchProfile(
+    {
+      name,
+      style,
+      rating: Math.round((perception + judgment) / 2),
+      preferredFormation: '4-3-3',
+      weeklyWage: 50_000,
+      trust: 75,
+      competencies: { perception, judgment, execution: 80 },
+      personalityTraits: traits,
+    },
+    { clubId: 'home_club', side: 'home', season: 1, isUserClub: true },
+  );
+}
+
+test('Correção 1: no_action does not stay artificially at 68 when trailing without diagnostics and scales progressively with time and deficit', () => {
+  const balanced = makeProfileWithTraits('Equilibrado Neutro', 'Equilibrado', {
+    riskAppetite: 50,
+    patience: 50,
+    adaptability: 50,
+    demandingness: 50,
+  });
+  const emptyAnalysis = (minute: number) => ({
+    evaluationId: `eval_empty_m${minute}`,
+    minute,
+    diagnostics: [],
+    primaryConcern: undefined,
+    summary: '',
+  });
+
+  // Scenario 1: Trailing by 1 at 30'
+  const snapTrail1At30 = makeSnapshot({ minute: 30, scoreDiff: -1 });
+  snapTrail1At30.ownTeam.score = 0;
+  snapTrail1At30.opponentTeam.score = 1;
+  const resTrail1At30 = judgeMatchDecision(snapTrail1At30, balanced, emptyAnalysis(30), [], NEUTRAL_ENTROPY);
+
+  // Scenario 2: Trailing by 1 at 60'
+  const snapTrail1At60 = makeSnapshot({ minute: 60, scoreDiff: -1 });
+  snapTrail1At60.ownTeam.score = 0;
+  snapTrail1At60.opponentTeam.score = 1;
+  const resTrail1At60 = judgeMatchDecision(snapTrail1At60, balanced, emptyAnalysis(60), [], NEUTRAL_ENTROPY);
+
+  // Scenario 3: Trailing by 1 at 80'
+  const snapTrail1At80 = makeSnapshot({ minute: 80, scoreDiff: -1 });
+  snapTrail1At80.ownTeam.score = 0;
+  snapTrail1At80.opponentTeam.score = 1;
+  const resTrail1At80 = judgeMatchDecision(snapTrail1At80, balanced, emptyAnalysis(80), [], NEUTRAL_ENTROPY);
+
+  // Scenario 4: Trailing by 2 at 60'
+  const snapTrail2At60 = makeSnapshot({ minute: 60, scoreDiff: -2 });
+  snapTrail2At60.ownTeam.score = 0;
+  snapTrail2At60.opponentTeam.score = 2;
+  const resTrail2At60 = judgeMatchDecision(snapTrail2At60, balanced, emptyAnalysis(60), [], NEUTRAL_ENTROPY);
+
+  // Scenario 5: Tied at 80' (league)
+  const snapTieAt80 = makeSnapshot({ minute: 80, scoreDiff: 0, isKnockout: false });
+  const resTieAt80 = judgeMatchDecision(snapTieAt80, balanced, emptyAnalysis(80), [], NEUTRAL_ENTROPY);
+
+  // Scenario 6: Leading at 80'
+  const snapLeadAt80 = makeSnapshot({ minute: 80, scoreDiff: 1 });
+  snapLeadAt80.ownTeam.score = 2;
+  snapLeadAt80.opponentTeam.score = 1;
+  const resLeadAt80 = judgeMatchDecision(snapLeadAt80, balanced, emptyAnalysis(80), [], NEUTRAL_ENTROPY);
+
+  // When winning with no diagnostics, coach keeps the plan cleanly (no artificial penalty)
+  assert.equal(resLeadAt80.decision.type, 'no_action');
+  assert.equal(resTieAt80.decision.type, 'no_action');
+
+  // If no_action wins at 30' trailing without diagnostics, its confidence must already be below the winning/tied baseline
+  assert.ok(
+    resLeadAt80.confidence > resTrail1At30.confidence,
+    `expected trailing -1 at 30' confidence (${resTrail1At30.confidence}) < leading confidence (${resLeadAt80.confidence})`,
+  );
+
+  // Check progressive urgency on no_action when there are no tactical alternatives (e.g., all-out mentality, no bench)
+  const lockedSnap = (minute: number, scoreDiff: number) => {
+    const s = makeSnapshot({ minute, scoreDiff });
+    s.ownTeam.score = Math.max(0, scoreDiff);
+    s.opponentTeam.score = Math.max(0, -scoreDiff);
+    s.ownTeam.tactics.mentality = 'pressao_total';
+    s.ownTeam.tactics.width = 'larga';
+    s.ownTeam.tactics.pressing = 'gegenpress';
+    s.ownTeam.tactics.passingStyle = 'direto';
+    s.ownTeam.substitutionsRemaining = 0;
+    s.ownTeam.players = s.ownTeam.players
+      .filter((p) => p.onPitch)
+      .map((p) =>
+        p.playerId === 'vol'
+          ? { ...p, assignedRole: 'Box-to-Box' }
+          : p.playerId === 'mc1'
+            ? { ...p, assignedRole: 'Armador Avançado' }
+            : p,
+      );
+    return s;
+  };
+  const lock1At30 = judgeMatchDecision(lockedSnap(30, -1), balanced, emptyAnalysis(30), [], NEUTRAL_ENTROPY);
+  const lock1At60 = judgeMatchDecision(lockedSnap(60, -1), balanced, emptyAnalysis(60), [], NEUTRAL_ENTROPY);
+  const lock1At80 = judgeMatchDecision(lockedSnap(80, -1), balanced, emptyAnalysis(80), [], NEUTRAL_ENTROPY);
+  const lock2At60 = judgeMatchDecision(lockedSnap(60, -2), balanced, emptyAnalysis(60), [], NEUTRAL_ENTROPY);
+  const lockTie80 = judgeMatchDecision(lockedSnap(80, 0), balanced, emptyAnalysis(80), [], NEUTRAL_ENTROPY);
+  const lockLead80 = judgeMatchDecision(lockedSnap(80, 1), balanced, emptyAnalysis(80), [], NEUTRAL_ENTROPY);
+
+  assert.equal(lock1At30.decision.type, 'no_action');
+  assert.equal(lock1At60.decision.type, 'no_action');
+  assert.equal(lock1At80.decision.type, 'no_action');
+  assert.equal(lock2At60.decision.type, 'no_action');
+  assert.equal(lockTie80.decision.type, 'no_action');
+  assert.equal(lockLead80.decision.type, 'no_action');
+
+  // Monotonic confidence drop for no_action as urgency increases
+  assert.ok(lockLead80.confidence >= lockTie80.confidence);
+  assert.ok(lockTie80.confidence > lock1At30.confidence);
+  assert.ok(lock1At30.confidence > lock1At60.confidence);
+  assert.ok(lock1At60.confidence > lock1At80.confidence);
+  assert.ok(lock1At60.confidence > lock2At60.confidence);
+
+  // Actual selected decisions in normal context (with diagnostics disabled vs enabled)
+  assert.equal(resTrail1At30.decision.type, 'no_action');
+  assert.notEqual(resTrail1At80.decision.type, 'no_action');
+  assert.notEqual(resTrail2At60.decision.type, 'no_action');
+});
+
+test('Correção 1: different styles and personalities react with distinct intensity across trailing, tied, and leading scenarios', () => {
+  const offensive = makeProfileWithTraits('Ofensivo Ousado', 'Ofensivo', {
+    riskAppetite: 80,
+    patience: 30,
+    adaptability: 65,
+    demandingness: 70,
+  });
+  const balanced = makeProfileWithTraits('Equilibrado Padrão', 'Equilibrado', {
+    riskAppetite: 50,
+    patience: 50,
+    adaptability: 50,
+    demandingness: 50,
+  });
+  const defensive = makeProfileWithTraits('Defensivo Cauteloso', 'Defesa Sólida', {
+    riskAppetite: 30,
+    patience: 70,
+    adaptability: 40,
+    demandingness: 55,
+  });
+  const conservative = makeProfileWithTraits('Conservador Paciente', 'Defesa Sólida', {
+    riskAppetite: 18,
+    patience: 90,
+    adaptability: 25,
+    demandingness: 40,
+  });
+
+  // Scenario: Trailing -1 at 60' with NO diagnostics (audit gap scenario)
+  const empty60 = {
+    evaluationId: 'eval_empty_60',
+    minute: 60,
+    diagnostics: [],
+    primaryConcern: undefined,
+    summary: '',
+  };
+  const snapTrail60 = makeSnapshot({ minute: 60, scoreDiff: -1 });
+  snapTrail60.ownTeam.score = 0;
+  snapTrail60.opponentTeam.score = 1;
+
+  const off60 = judgeMatchDecision(snapTrail60, offensive, empty60, [], NEUTRAL_ENTROPY);
+  const bal60 = judgeMatchDecision(snapTrail60, balanced, empty60, [], NEUTRAL_ENTROPY);
+  const def60 = judgeMatchDecision(snapTrail60, defensive, empty60, [], NEUTRAL_ENTROPY);
+  const con60 = judgeMatchDecision(snapTrail60, conservative, empty60, [], NEUTRAL_ENTROPY);
+
+  // Offensive acts decisively; conservative retains the right to hold structure when no tactical alarm fires
+  assert.notEqual(off60.decision.type, 'no_action');
+  assert.ok(
+    ['no_action', 'tactical_adjustment', 'role_or_position_adjustment', 'formation_change', 'substitution'].includes(
+      bal60.decision.type,
+    ),
+  );
+  assert.ok(
+    ['no_action', 'tactical_adjustment', 'role_or_position_adjustment', 'formation_change', 'substitution'].includes(
+      def60.decision.type,
+    ),
+  );
+  // Conservative is never forced to act blindly at 60' without diagnostics
+  assert.equal(con60.decision.type, 'no_action');
+
+  // Verify no_action confidence ordering under identical empty diagnostics (locked squad so all choose no_action)
+  const lockedTrail60 = makeSnapshot({ minute: 60, scoreDiff: -1 });
+  lockedTrail60.ownTeam.score = 0;
+  lockedTrail60.opponentTeam.score = 1;
+  lockedTrail60.ownTeam.tactics.mentality = 'pressao_total';
+  lockedTrail60.ownTeam.tactics.width = 'larga';
+  lockedTrail60.ownTeam.tactics.pressing = 'gegenpress';
+  lockedTrail60.ownTeam.tactics.passingStyle = 'direto';
+  lockedTrail60.ownTeam.substitutionsRemaining = 0;
+  lockedTrail60.ownTeam.players = lockedTrail60.ownTeam.players
+    .filter((p) => p.onPitch)
+    .map((p) =>
+      p.playerId === 'vol'
+        ? { ...p, assignedRole: 'Box-to-Box' }
+        : p.playerId === 'mc1'
+          ? { ...p, assignedRole: 'Armador Avançado' }
+          : p,
+    );
+
+  const lOff = judgeMatchDecision(lockedTrail60, offensive, empty60, [], NEUTRAL_ENTROPY);
+  const lBal = judgeMatchDecision(lockedTrail60, balanced, empty60, [], NEUTRAL_ENTROPY);
+  const lDef = judgeMatchDecision(lockedTrail60, defensive, empty60, [], NEUTRAL_ENTROPY);
+  const lCon = judgeMatchDecision(lockedTrail60, conservative, empty60, [], NEUTRAL_ENTROPY);
+
+  assert.equal(lOff.decision.type, 'no_action');
+  assert.equal(lBal.decision.type, 'no_action');
+  assert.equal(lDef.decision.type, 'no_action');
+  assert.equal(lCon.decision.type, 'no_action');
+
+  assert.ok(lOff.confidence < lBal.confidence, 'offensive must penalize no_action more than balanced');
+  assert.ok(lBal.confidence < lDef.confidence, 'balanced must penalize no_action more than defensive');
+  assert.ok(lDef.confidence <= lCon.confidence, 'defensive must penalize no_action at least as much as conservative');
+
+  // Full evaluateCoachDecision check: trailing by 2 at 60' with real diagnostics triggers action for offensive, balanced, and defensive
+  const snapTrail2At60 = makeSnapshot({ minute: 60, scoreDiff: -2 });
+  snapTrail2At60.ownTeam.score = 0;
+  snapTrail2At60.opponentTeam.score = 2;
+  const fullOff2 = evaluateCoachDecision({ snapshot: snapTrail2At60, profile: offensive, previousRecords: [], entropy: NEUTRAL_ENTROPY });
+  const fullBal2 = evaluateCoachDecision({ snapshot: snapTrail2At60, profile: balanced, previousRecords: [], entropy: NEUTRAL_ENTROPY });
+  const fullDef2 = evaluateCoachDecision({ snapshot: snapTrail2At60, profile: defensive, previousRecords: [], entropy: NEUTRAL_ENTROPY });
+  assert.notEqual(fullOff2.decision.type, 'no_action');
+  assert.notEqual(fullBal2.decision.type, 'no_action');
+  assert.notEqual(fullDef2.decision.type, 'no_action');
+
+  // Winning at 80' without critical pressure keeps offensive/balanced calm (no over-aggressive churn)
+  const snapLead80 = makeSnapshot({ minute: 80, scoreDiff: 1 });
+  snapLead80.ownTeam.score = 2;
+  snapLead80.opponentTeam.score = 1;
+  const empty80 = {
+    evaluationId: 'eval_empty_80',
+    minute: 80,
+    diagnostics: [],
+    primaryConcern: undefined,
+    summary: '',
+  };
+  const offLead80 = judgeMatchDecision(snapLead80, offensive, empty80, [], NEUTRAL_ENTROPY);
+  const conLead80 = judgeMatchDecision(snapLead80, conservative, empty80, [], NEUTRAL_ENTROPY);
+  assert.equal(offLead80.decision.type, 'no_action');
+  assert.equal(conLead80.decision.type, 'no_action');
+
+  // Trailing at 80' in a realistic evaluation: offensive & balanced & defensive stay active, conservative still considers urgency
+  const snapTrail1At80 = makeSnapshot({ minute: 80, scoreDiff: -1 });
+  snapTrail1At80.ownTeam.score = 0;
+  snapTrail1At80.opponentTeam.score = 1;
+  const conTrail80 = evaluateCoachDecision({
+    snapshot: snapTrail1At80,
+    profile: conservative,
+    previousRecords: [],
+    entropy: NEUTRAL_ENTROPY,
+  });
+  assert.notEqual(conTrail80.decision.type, 'no_action');
+});
+
+test('Correção 1: tied knockout at 80 creates stronger urgency against no_action than tied league match', () => {
+  const balanced = makeProfileWithTraits('Equilibrado Copa', 'Equilibrado', {
+    riskAppetite: 50,
+    patience: 50,
+    adaptability: 50,
+    demandingness: 50,
+  });
+  const empty80 = {
+    evaluationId: 'eval_empty_80',
+    minute: 80,
+    diagnostics: [],
+    primaryConcern: undefined,
+    summary: '',
+  };
+  const leagueSnap = makeSnapshot({ minute: 80, scoreDiff: 0, isKnockout: false });
+  leagueSnap.ownTeam.tactics.mentality = 'pressao_total';
+  leagueSnap.ownTeam.tactics.width = 'larga';
+  leagueSnap.ownTeam.tactics.pressing = 'gegenpress';
+  leagueSnap.ownTeam.tactics.passingStyle = 'direto';
+  leagueSnap.ownTeam.substitutionsRemaining = 0;
+  leagueSnap.ownTeam.players = leagueSnap.ownTeam.players.filter((p) => p.onPitch);
+
+  const koSnap = structuredClone(leagueSnap);
+  koSnap.isKnockout = true;
+
+  const leagueRes = judgeMatchDecision(leagueSnap, balanced, empty80, [], NEUTRAL_ENTROPY);
+  const koRes = judgeMatchDecision(koSnap, balanced, empty80, [], NEUTRAL_ENTROPY);
+
+  assert.equal(leagueRes.decision.type, 'no_action');
+  assert.equal(koRes.decision.type, 'no_action');
+  assert.ok(koRes.confidence < leagueRes.confidence);
+});
+

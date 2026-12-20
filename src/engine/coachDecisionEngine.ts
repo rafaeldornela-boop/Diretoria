@@ -886,7 +886,7 @@ function getStyleBias(
       } else if (tag === 'mentalidade_defensiva' || tag === 'linha_baixa' || tag === 'pressao_contencao') {
         bias = scoreDiff > 0 && minute >= 75 ? 1 : -10;
       } else if (tag === 'no_action') {
-        bias = scoreDiff < 0 ? -4 : 0;
+        bias = scoreDiff < 0 ? -4 : scoreDiff === 0 && minute >= 75 ? -3 : 0;
       }
       break;
     case 'Defesa Sólida':
@@ -895,7 +895,7 @@ function getStyleBias(
       } else if (tag === 'mentalidade_ofensiva' || tag === 'pressao_alta') {
         bias = scoreDiff < 0 && minute >= 65 ? 2 : -10;
       } else if (tag === 'no_action') {
-        bias = scoreDiff >= 0 ? 5 : 0;
+        bias = scoreDiff >= 0 ? 5 : minute >= 75 ? -2 : 0;
       }
       break;
     case 'Posse & Base':
@@ -903,11 +903,14 @@ function getStyleBias(
         bias = 8;
       } else if (tag === 'passe_direto') {
         bias = -8;
+      } else if (tag === 'no_action') {
+        bias = scoreDiff < 0 && minute >= 65 ? -2 : scoreDiff >= 0 ? 2 : 0;
       }
       break;
     case 'Equilibrado':
-      if (tag === 'no_action') bias = 5;
-      else if (tag === 'mentalidade_equilibrada' || tag === 'sub_fresh') bias = 4;
+      if (tag === 'no_action') {
+        bias = scoreDiff < 0 ? (minute >= 70 ? -2 : 0) : 5;
+      } else if (tag === 'mentalidade_equilibrada' || tag === 'sub_fresh') bias = 4;
       break;
   }
 
@@ -923,6 +926,76 @@ function getStyleBias(
   }
 
   return bias;
+}
+
+/**
+ * Evaluates the cost of remaining passive (`no_action`) given the current scoreline,
+ * remaining match time, competition stakes, coach style, and personality traits.
+ */
+function computeNoActionScoreTimeAdjustment(
+  scoreDiff: number,
+  minute: number,
+  isKnockout: boolean,
+  style: ClubStaffCoach['style'],
+  traits: CoachPersonalityTraits,
+  hasGameStateDiagnostic: boolean,
+): { benefitPenalty: number; opportunityCost: number; urgencyFactor: number } {
+  const styleFactor =
+    style === 'Ofensivo'
+      ? 1.2
+      : style === 'Equilibrado'
+        ? 1.0
+        : style === 'Posse & Base'
+          ? 0.92
+          : 0.78; // Defesa Sólida
+  const riskMod = (traits.riskAppetite - 50) / 50; // -1..+1
+  const patienceMod = (traits.patience - 50) / 50; // -1..+1
+  const adaptMod = (traits.adaptability - 50) / 50; // -1..+1
+  const demandMod = (traits.demandingness - 50) / 50; // -1..+1
+  const urgencyFactor = clamp(
+    styleFactor + riskMod * 0.16 + adaptMod * 0.08 + demandMod * 0.08 - patienceMod * 0.14,
+    0.5,
+    1.45,
+  );
+
+  // Trailing: urgency rises progressively with deficit and shrinking time remaining
+  if (scoreDiff < 0) {
+    const deficit = Math.abs(scoreDiff);
+    const deficitFactor = clamp(1 + (deficit - 1) * 0.45, 1, 2.2);
+    const timeProgress = clamp((minute - 15) / 75, 0, 1);
+    const timeCurve = Math.pow(timeProgress, 1.25);
+    const rawPenalty = (4 + timeCurve * 28) * deficitFactor;
+    // Scale down when `game_state` is already captured in `maxSeverity` to avoid forcing churn
+    const diagOverlapScale = hasGameStateDiagnostic ? 0.35 : 1.0;
+    const benefitPenalty = clamp(rawPenalty * urgencyFactor * diagOverlapScale, 0, 46);
+    const opportunityCost =
+      minute >= 40
+        ? clamp(((minute - 35) / 55) * (6 + (deficit - 1) * 4), 0, 14) * urgencyFactor
+        : 0;
+    return { benefitPenalty, opportunityCost, urgencyFactor };
+  }
+
+  // Tied late: stronger urgency in knockout matches; mild push to chase a win for proactive coaches
+  if (scoreDiff === 0 && minute >= 65) {
+    const lateProgress = clamp((minute - 60) / 30, 0, 1);
+    if (isKnockout) {
+      const rawPenalty = lateProgress * 12;
+      const diagOverlapScale = hasGameStateDiagnostic ? 0.35 : 1.0;
+      return {
+        benefitPenalty: clamp(rawPenalty * urgencyFactor * diagOverlapScale, 0, 18),
+        opportunityCost: lateProgress * 4 * urgencyFactor,
+        urgencyFactor,
+      };
+    }
+    const winPushFactor = Math.max(0, urgencyFactor - 0.85);
+    return {
+      benefitPenalty: clamp(lateProgress * 10 * winPushFactor, 0, 8),
+      opportunityCost: 0,
+      urgencyFactor,
+    };
+  }
+
+  return { benefitPenalty: 0, opportunityCost: 0, urgencyFactor };
 }
 
 function countExecutedActions(
@@ -1295,9 +1368,18 @@ function evaluateAndSelectDecision(
 
   // Legitimate first-class `no_action` option
   const maxSeverity = analysis.diagnostics.reduce((m, d) => Math.max(m, d.severity), 0);
+  const hasGameStateDiagnostic = diagMap.has('game_state');
   const settlingBonus = obs.tacticalTransitionInProgress ? 14 : 0;
   const churnStabilityBonus = executedCount >= 3 ? Math.min(14, (executedCount - 2) * 4.5) : 0;
-  const noActionBenefit =
+  const noActionUrgency = computeNoActionScoreTimeAdjustment(
+    scoreDiff,
+    minute,
+    obs.isKnockout,
+    profile.style,
+    traits,
+    hasGameStateDiagnostic,
+  );
+  const rawNoActionBenefit =
     analysis.diagnostics.length === 0
       ? 68
       : clamp(
@@ -1305,6 +1387,13 @@ function evaluateAndSelectDecision(
           12,
           68,
         );
+  const noActionBenefit = clamp(
+    rawNoActionBenefit - noActionUrgency.benefitPenalty,
+    12,
+    68,
+  );
+  const noActionOpportunityCost =
+    (maxSeverity >= 72 ? (maxSeverity - 60) * 0.35 : 0) + noActionUrgency.opportunityCost;
 
   candidates.push({
     decision: {
@@ -1312,7 +1401,9 @@ function evaluateAndSelectDecision(
       decisionId,
       reason:
         analysis.diagnostics.length === 0
-          ? 'Sem necessidade de intervenção: equipe cumpre o plano atual.'
+          ? scoreDiff < 0
+            ? 'Sem sinais táticos críticos além do placar adverso; manter plano por enquanto.'
+            : 'Sem necessidade de intervenção: equipe cumpre o plano atual.'
           : obs.tacticalTransitionInProgress
             ? 'Aguardar estabilização da mudança recente antes de nova intervenção.'
             : 'Aguardar evolução do jogo antes de realizar uma mudança.',
@@ -1320,12 +1411,14 @@ function evaluateAndSelectDecision(
     },
     expectedBenefit: noActionBenefit,
     disruptionCost: 0,
-    opportunityCost: maxSeverity >= 72 ? (maxSeverity - 60) * 0.35 : 0,
+    opportunityCost: noActionOpportunityCost,
     styleAlignment: getStyleBias(profile.style, traits, 'no_action', scoreDiff, minute),
     historyAdjustment: 0,
     rationale:
       analysis.diagnostics.length === 0
-        ? 'Análise não apontou problemas relevantes; manter estrutura atual.'
+        ? scoreDiff < 0
+          ? 'Sem sinais táticos críticos; comissão mantém a estrutura apesar da desvantagem.'
+          : 'Análise não apontou problemas relevantes; manter estrutura atual.'
         : 'Benefício imediato de intervenção ainda não supera o custo de desorganização.',
     confidence: round2(clamp(0.55 + (noActionBenefit / 130) * 0.35, 0.35, 0.94)),
     tag: 'no_action',
