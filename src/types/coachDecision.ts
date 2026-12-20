@@ -131,6 +131,10 @@ export interface CoachTeamSnapshot {
   formation: FormationKey;
   tactics: TacticsConfig;
   effectiveTactics?: TacticalMetrics;
+  /** Runtime team cohesion factor (0.90..1.00) after structural/individual changes. */
+  formationCohesionFactor?: number;
+  /** Mean assimilation percentage (0..100) of tactical instructions toward intended tactics. */
+  tacticalAssimilationPct?: number;
   substitutionsUsed: number;
   substitutionsRemaining: number;
   subWindowsUsed?: number;

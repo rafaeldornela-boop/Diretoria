@@ -24,6 +24,7 @@ import { formatMoney } from '../utils/format';
 import {
   deriveCoachCompetencies,
   deriveCoachPersonalityTraits,
+  ensureClubCoach,
   ensureCoachCompetencies,
   ensureCoachPersonalityTraits,
 } from './coachDecisionInfrastructure';
@@ -752,14 +753,41 @@ export function generateStaffMarket(params: {
   };
 }
 
+function normalizeOpponentClubCoaches(state: GameState): {
+  clubs: Record<string, Club>;
+  changed: boolean;
+} {
+  let changed = false;
+  const worldSeed = state.worldSeed ?? 2026;
+  const nextClubs: Record<string, Club> = {};
+
+  for (const [clubId, club] of Object.entries(state.clubs)) {
+    if (clubId === state.userClubId) {
+      nextClubs[clubId] = club;
+      continue;
+    }
+    const ensured = ensureClubCoach(club, worldSeed, state.season);
+    if (ensured !== club.coach) {
+      changed = true;
+      nextClubs[clubId] = { ...club, coach: ensured };
+    } else {
+      nextClubs[clubId] = club;
+    }
+  }
+
+  return changed ? { clubs: nextClubs, changed: true } : { clubs: state.clubs, changed: false };
+}
+
 /**
- * Idempotent migration ensuring every save has a populated `staffMarket`.
+ * Idempotent migration ensuring every save has a populated `staffMarket`
+ * and a persisted coach on every non-user club.
  */
 export function ensureStaffMarketState(state: GameState): GameState {
   const normalizedCoach = state.owner?.coach
     ? ensureCoachPersonalityTraits(ensureCoachCompetencies(state.owner.coach))
     : state.owner?.coach;
   const coachChanged = normalizedCoach !== state.owner?.coach;
+  const opponentCoaches = normalizeOpponentClubCoaches(state);
 
   if (
     state.staffMarket &&
@@ -774,11 +802,12 @@ export function ensureStaffMarketState(state: GameState): GameState {
       if (nextC !== c) anyCandidateChanged = true;
       return nextC;
     });
-    if (!coachChanged && !anyCandidateChanged) {
+    if (!coachChanged && !anyCandidateChanged && !opponentCoaches.changed) {
       return state;
     }
     return {
       ...state,
+      clubs: opponentCoaches.changed ? opponentCoaches.clubs : state.clubs,
       owner: coachChanged ? { ...state.owner, coach: normalizedCoach } : state.owner,
       staffMarket: anyCandidateChanged
         ? { ...state.staffMarket, coaches: normalizedCoaches }
@@ -786,11 +815,14 @@ export function ensureStaffMarketState(state: GameState): GameState {
     };
   }
 
-  const club = state.clubs[state.userClubId];
+  const club = opponentCoaches.clubs[state.userClubId];
   if (!club) {
-    return coachChanged
-      ? { ...state, owner: { ...state.owner, coach: normalizedCoach } }
-      : state;
+    if (!coachChanged && !opponentCoaches.changed) return state;
+    return {
+      ...state,
+      clubs: opponentCoaches.changed ? opponentCoaches.clubs : state.clubs,
+      owner: coachChanged ? { ...state.owner, coach: normalizedCoach } : state.owner,
+    };
   }
 
   const excludeNames = [
@@ -811,6 +843,7 @@ export function ensureStaffMarketState(state: GameState): GameState {
 
   return {
     ...state,
+    clubs: opponentCoaches.changed ? opponentCoaches.clubs : state.clubs,
     owner: coachChanged ? { ...state.owner, coach: normalizedCoach } : state.owner,
     staffMarket,
   };

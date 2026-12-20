@@ -628,16 +628,21 @@ test('Phase 3D: different competencies.execution produces observable, non-retroa
     assert.ok(validTempos.has(finalTactics.tempo));
     assert.ok(validPassing.has(finalTactics.passingStyle));
 
-    // Find first executed tactical adjustment by home coach
+    // Find first executed decision by home coach (sub, role, formation, or tactical adjustment)
+    const firstExec = outLow.coachMemory!.home.records.find(
+      (r) => r.executed && r.decision.type !== 'no_action',
+    );
     const firstTac = outLow.coachMemory!.home.records.find(
       (r) => r.decision.type === 'tactical_adjustment' && r.executed,
     );
+    if (firstExec) {
+      // Events BEFORE the first executed decision minute must be identical (no retroactive change)
+      const lowBefore = outLow.events.filter((e) => e.minute < firstExec.minute);
+      const highBefore = outHigh.events.filter((e) => e.minute < firstExec.minute);
+      assert.deepEqual(lowBefore, highBefore);
+    }
     if (firstTac) {
       foundTacticalAdjustment = true;
-      // Events BEFORE the first tactical adjustment minute must be identical (no retroactive change)
-      const lowBefore = outLow.events.filter((e) => e.minute < firstTac.minute);
-      const highBefore = outHigh.events.filter((e) => e.minute < firstTac.minute);
-      assert.deepEqual(lowBefore, highBefore);
 
       // Compare observable team/spatial stats over the full match
       const statsDiffer =

@@ -330,19 +330,22 @@ export function buildPerceivedObservation(
     possessionPctObserved: clamp(rawOpp.possessionPctObserved - possErr, 20, 80),
   };
 
-  const recentExecuted = previousRecords.filter(
-    (r) =>
-      r.executed &&
-      r.decision.type !== 'no_action' &&
-      minute - r.minute <= 14 &&
-      minute >= r.minute,
-  );
-  const tacticalTransitionInProgress = recentExecuted.some(
-    (r) =>
-      r.decision.type === 'formation_change' ||
-      r.decision.type === 'tactical_adjustment' ||
-      r.decision.type === 'role_or_position_adjustment',
-  );
+  const hasRuntimeStabilization =
+    typeof ownTeam.formationCohesionFactor === 'number' ||
+    typeof ownTeam.tacticalAssimilationPct === 'number';
+  const tacticalTransitionInProgress = hasRuntimeStabilization
+    ? (ownTeam.formationCohesionFactor ?? 1.0) < 0.996 ||
+      (ownTeam.tacticalAssimilationPct ?? 100) < 98.5
+    : previousRecords.some(
+        (r) =>
+          r.executed &&
+          r.decision.type !== 'no_action' &&
+          minute - r.minute <= 14 &&
+          minute >= r.minute &&
+          (r.decision.type === 'formation_change' ||
+            r.decision.type === 'tactical_adjustment' ||
+            r.decision.type === 'role_or_position_adjustment'),
+      );
 
   // Subtle borderline misread for lower-perception coaches
   const falsePositiveCount =

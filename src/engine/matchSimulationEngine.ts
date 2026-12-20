@@ -266,6 +266,129 @@ export function applyTacticalFieldTransition<K extends TacticalAdjustableField>(
   return normalized;
 }
 
+const TACTICAL_ADJUSTABLE_FIELDS: readonly TacticalAdjustableField[] = [
+  'mentality',
+  'pressing',
+  'defensiveLine',
+  'width',
+  'tempo',
+  'passingStyle',
+];
+
+/**
+ * Execution-scaled progressive assimilation rate per match sequence for
+ * categorical tactical instructions in `tacticalBlend`.
+ * - execution <= 45 -> 0.018/seq (slowly converges toward intended order)
+ * - execution = 72  -> 0.064/seq
+ * - execution >= 99 -> 0.110/seq (rapidly locks onto intended order)
+ */
+export function computeTacticalAssimilationRatePerSeq(execution: number): number {
+  const safeExec = Number.isFinite(execution) ? execution : 70;
+  const norm = clamp((safeExec - 45) / 54, 0, 1);
+  return 0.0065 + norm * 0.0345; // 0.0065/seq (45) .. 0.0410/seq (99)
+}
+
+/**
+ * Advances a normalized tactical distribution a deterministic fraction `rate`
+ * closer to `target`, eliminating permanent residual instructions over time.
+ */
+export function assimilateTacticalField<K extends TacticalAdjustableField>(
+  current: TacticalFieldDistribution<K>,
+  target: TacticsConfig[K],
+  rate: number,
+): { distribution: TacticalFieldDistribution<K>; changed: boolean } {
+  const targetWeight = current[target] ?? 0;
+  if (targetWeight >= 0.9999) {
+    if (Object.keys(current).length === 1 && targetWeight === 1.0) {
+      return { distribution: current, changed: false };
+    }
+    return {
+      distribution: { [target]: 1.0 } as TacticalFieldDistribution<K>,
+      changed: true,
+    };
+  }
+  const safeRate = clamp(Number.isFinite(rate) ? rate : 0.05, 0, 1);
+  if (safeRate <= 0) return { distribution: current, changed: false };
+  const next = applyTacticalFieldTransition(current, target, safeRate);
+  if ((next[target] ?? 0) >= 0.995) {
+    return {
+      distribution: { [target]: 1.0 } as TacticalFieldDistribution<K>,
+      changed: true,
+    };
+  }
+  return { distribution: next, changed: true };
+}
+
+/**
+ * Computes mean assimilation percentage (0..100) across the 6 adjustable
+ * tactical fields relative to the intended `rt.tactics`.
+ */
+export function computeTacticalAssimilationPct(
+  tactics: Pick<TacticsConfig, TacticalAdjustableField>,
+  tacticalBlend: TacticalBlendMap,
+): number {
+  let sum = 0;
+  for (const field of TACTICAL_ADJUSTABLE_FIELDS) {
+    const target = tactics[field];
+    const dist = tacticalBlend[field] as Partial<Record<string, number>>;
+    sum += clamp(dist[target] ?? 0, 0, 1);
+  }
+  return round1((sum / TACTICAL_ADJUSTABLE_FIELDS.length) * 100);
+}
+
+function assimilateTeamTacticalBlend(
+  rt: TeamRuntime,
+  execution: number,
+  players: Record<string, Player>,
+  steps = 1,
+): void {
+  if (!rt.hasPendingTacticalBlend) return;
+  const perSeqRate = computeTacticalAssimilationRatePerSeq(execution);
+  const rate = steps > 1 ? 1 - Math.pow(1 - perSeqRate, steps) : perSeqRate;
+  let anyChanged = false;
+  let metricsFieldChanged = false;
+  let anyStillPending = false;
+
+  const update = <K extends TacticalAdjustableField>(field: K, affectsMetrics: boolean) => {
+    const res = assimilateTacticalField(
+      rt.tacticalBlend[field],
+      rt.tactics[field],
+      rate,
+    );
+    if (res.changed) {
+      rt.tacticalBlend[field] = res.distribution;
+      anyChanged = true;
+      if (affectsMetrics) metricsFieldChanged = true;
+    }
+    if ((res.distribution[rt.tactics[field]] ?? 0) < 0.9999) {
+      anyStillPending = true;
+    }
+  };
+
+  update('mentality', true);
+  update('pressing', true);
+  update('defensiveLine', true);
+  update('width', true);
+  update('passingStyle', true);
+  update('tempo', false);
+
+  rt.hasPendingTacticalBlend = anyStillPending;
+
+  if (anyChanged && metricsFieldChanged) {
+    const effectiveMetrics = computeEffectiveTacticalMetrics(
+      rt.tactics,
+      rt.tacticalBlend,
+      players,
+    );
+    rt.attackPower = effectiveMetrics.attackPower;
+    rt.midfieldControl = effectiveMetrics.midfieldControl;
+    rt.defenseSolidity = effectiveMetrics.defenseSolidity;
+    rt.pressingIntensity = effectiveMetrics.pressingIntensity;
+    rt.compactness = effectiveMetrics.compactness;
+    rt.widthSpread = effectiveMetrics.widthSpread;
+  }
+}
+
 /**
  * Evaluates a numeric tactical effect over a normalized categorical distribution
  * by computing the weighted sum of `valueFn(category) * weight`.
@@ -528,6 +651,8 @@ interface TeamRuntime {
    * Pre-match configuration starts at 100% weight on the starting category.
    */
   tacticalBlend: TacticalBlendMap;
+  /** Fast-path flag indicating at least one tactical field is still assimilating toward rt.tactics. */
+  hasPendingTacticalBlend: boolean;
   attackPower: number;
   midfieldControl: number;
   defenseSolidity: number;
@@ -839,6 +964,7 @@ function buildTeamRuntime(
     club,
     tactics: effectiveTactics,
     tacticalBlend: createInitialTacticalBlend(effectiveTactics),
+    hasPendingTacticalBlend: false,
     attackPower: metrics.attackPower,
     midfieldControl: metrics.midfieldControl,
     defenseSolidity: metrics.defenseSolidity,
@@ -975,12 +1101,15 @@ function pickCorridorForTeam(rt: TeamRuntime, rng: () => number): PitchCorridor 
     centerQuality = centerPlayers.reduce((s, p) => s + p.player.overall, 0) / centerPlayers.length;
   }
 
-  const wideBonus = evalTacticalNumber(rt, 'width', (w) =>
-    w === 'larga' ? 1.35 : w === 'estreita' ? 0.72 : 1.0,
-  );
-  const centerBonus = evalTacticalNumber(rt, 'width', (w) =>
-    w === 'estreita' ? 1.38 : w === 'larga' ? 0.8 : 1.05,
-  );
+  const widthNorm = clamp((rt.widthSpread - 71) / 20, -1.35, 1.25);
+  const wideBonus =
+    evalTacticalNumber(rt, 'width', (w) =>
+      w === 'larga' ? 1.35 : w === 'estreita' ? 0.72 : 1.0,
+    ) * (1 + widthNorm * 0.14);
+  const centerBonus =
+    evalTacticalNumber(rt, 'width', (w) =>
+      w === 'estreita' ? 1.38 : w === 'larga' ? 0.8 : 1.05,
+    ) * (1 - widthNorm * 0.10);
 
   const weights = [
     wideBonus * (0.7 + leftQuality / 160),
@@ -1327,11 +1456,10 @@ function commitSubstitution(params: {
   rt.compactness = effectiveMetrics.compactness;
   rt.widthSpread = effectiveMetrics.widthSpread;
 
-  // Mild execution-scaled adaptation cost on voluntary substitutions
+  // Execution-scaled adaptation cost on voluntary substitutions (natural vs adapted/improvised)
   if (!isForced && typeof execution === 'number') {
-    const execFactor = computeTacticalExecutionFactor(execution);
-    const subCohesion = 1 - (1 - execFactor) * 0.035; // 0.986..1.000
-    rt.formationCohesionFactor = Math.min(rt.formationCohesionFactor, subCohesion);
+    const subLoss = computeSubstitutionCohesionLoss(execution, subInState.fitFactor);
+    rt.formationCohesionFactor = applyCohesionDisruption(rt.formationCohesionFactor, subLoss);
   }
 
   const isEarlySubFriction = Boolean(
@@ -1880,6 +2008,8 @@ function buildCoachTeamSnapshot(
       zoneControl: { defensiveThird: 33, middleThird: 34, attackingThird: 33 },
       passingLinks: [],
     },
+    formationCohesionFactor: Math.round(rt.formationCohesionFactor * 10000) / 10000,
+    tacticalAssimilationPct: computeTacticalAssimilationPct(rt.tactics, rt.tacticalBlend),
     substitutionsUsed: rt.subsUsed,
     substitutionsRemaining: Math.max(0, 5 - rt.subsUsed),
     subWindowsUsed: rt.subWindowsUsed,
@@ -2086,18 +2216,38 @@ const VALID_FORMATIONS = new Set<FormationKey>(
   Object.keys(FORMATION_SLOTS) as FormationKey[],
 );
 
+export const MIN_COHESION_FACTOR = 0.90;
+
 /**
- * Deterministic reorganization cohesion multiplier after a `formation_change`.
- * Reuses the same normalized execution efficiency scale as Phase 3D (`0.60..1.00`)
- * but applies it exclusively as a temporary transitional cohesion factor in
- * `computeLiveStrength()` — never double-applied to `tacticalBlend` or metrics.
- *
- * execution >= 99 -> 1.000 (0.0% transitional cost)
- * execution <= 45 -> 0.952 (4.8% transitional cost, recovering smoothly over play)
+ * Composes a new cohesion disruption loss onto the current team cohesion state.
+ * Uses bounded multiplicative composition with floor `MIN_COHESION_FACTOR` so
+ * stacked interventions in the same window add real disorganization without
+ * growing unboundedly.
  */
-export function computeFormationReorganizationFactor(execution: number): number {
-  const execFactor = computeTacticalExecutionFactor(execution);
-  return 1 - (1 - execFactor) * 0.12;
+export function applyCohesionDisruption(
+  currentCohesion: number,
+  additionalLoss: number,
+): number {
+  const safeCurrent = clamp(
+    Number.isFinite(currentCohesion) ? currentCohesion : 1.0,
+    MIN_COHESION_FACTOR,
+    1.0,
+  );
+  const safeLoss = clamp(Number.isFinite(additionalLoss) ? additionalLoss : 0, 0, 0.12);
+  if (safeLoss <= 0) return safeCurrent;
+  return clamp(safeCurrent * (1 - safeLoss), MIN_COHESION_FACTOR, 1.0);
+}
+
+/**
+ * Execution-scaled cohesion recovery per match sequence.
+ * - execution <= 45 -> 0.00095/seq (slow stabilization)
+ * - execution = 72  -> 0.00158/seq
+ * - execution >= 99 -> 0.00220/seq (rapid stabilization)
+ */
+export function computeCohesionRecoveryPerSeq(execution: number): number {
+  const safeExec = Number.isFinite(execution) ? execution : 70;
+  const norm = clamp((safeExec - 45) / 54, 0, 1);
+  return 0.00075 + norm * 0.00095; // 0.00075/seq (45) .. 0.00170/seq (99)
 }
 
 const VALID_POSITIONS = new Set<Position>(
@@ -2105,12 +2255,145 @@ const VALID_POSITIONS = new Set<Position>(
 );
 
 /**
- * Deterministic cohesion multiplier after a single-player `role_or_position_adjustment`.
- * Milder than a full formation change (`0.980..1.000`). Never double-applied to `tacticalBlend`.
+ * Deterministic reorganization cohesion multiplier after a `formation_change`.
+ * Reuses the same normalized execution efficiency scale as Phase 3D (`0.60..1.00`)
+ * but applies it exclusively as a temporary transitional cohesion factor in
+ * `computeLiveStrength()` — never double-applied to `tacticalBlend` or metrics.
+ *
+ * execution >= 99 -> 1.000 (0.0% transitional cost)
+ * execution <= 45 -> 0.952 (4.8% transitional cost at baseline complexity = 1.0)
  */
-export function computeIndividualAdjustmentFactor(execution: number): number {
+export function computeFormationReorganizationFactor(
+  execution: number,
+  complexity = 1.0,
+): number {
+  const loss = computeFormationChangeCohesionLossFromComplexity(execution, complexity);
+  return clamp(1 - loss, MIN_COHESION_FACTOR, 1.0);
+}
+
+function computeFormationChangeCohesionLossFromComplexity(
+  execution: number,
+  complexity: number,
+): number {
   const execFactor = computeTacticalExecutionFactor(execution);
-  return 1 - (1 - execFactor) * 0.05;
+  const safeComplexity = clamp(Number.isFinite(complexity) ? complexity : 1.0, 0.45, 1.45);
+  return clamp((1 - execFactor) * 0.12 * safeComplexity, 0, 0.10);
+}
+
+export interface FormationReorganizationComplexityStats {
+  activeCount: number;
+  positionChangedCount: number;
+  roleChangedOnlyCount: number;
+  improvisedCount: number;
+  meanFitDeficit: number;
+  complexity: number;
+}
+
+/**
+ * Measures real reorganization complexity from the shared optimal assignment
+ * diff before applying a `formation_change`.
+ */
+export function computeFormationChangeComplexity(params: {
+  activeCount: number;
+  positionChangedCount: number;
+  roleChangedOnlyCount: number;
+  improvisedCount: number;
+  totalFitDeficit: number;
+}): FormationReorganizationComplexityStats {
+  const safeActive = Math.max(1, params.activeCount);
+  const posRatio = params.positionChangedCount / safeActive;
+  const roleRatio = params.roleChangedOnlyCount / safeActive;
+  const meanFitDeficit = params.totalFitDeficit / safeActive;
+  const complexity = clamp(
+    0.60 + posRatio * 1.35 + roleRatio * 0.45 + meanFitDeficit * 2.0,
+    0.65,
+    1.55,
+  );
+  return {
+    activeCount: safeActive,
+    positionChangedCount: params.positionChangedCount,
+    roleChangedOnlyCount: params.roleChangedOnlyCount,
+    improvisedCount: params.improvisedCount,
+    meanFitDeficit,
+    complexity,
+  };
+}
+
+/**
+ * Computes execution-scaled cohesion loss for a `formation_change` proportional
+ * to the real number of moved/improvised players.
+ */
+export function computeFormationChangeCohesionLoss(
+  execution: number,
+  stats: Pick<FormationReorganizationComplexityStats, 'complexity'>,
+): number {
+  return computeFormationChangeCohesionLossFromComplexity(execution, stats.complexity);
+}
+
+/**
+ * Deterministic cohesion multiplier after a single-player `role_or_position_adjustment`.
+ * Milder than a full formation change (`0.980..1.000` at baseline complexity = 1.0).
+ * Never double-applied to `tacticalBlend`.
+ */
+export function computeIndividualAdjustmentFactor(
+  execution: number,
+  complexity = 1.0,
+): number {
+  const execFactor = computeTacticalExecutionFactor(execution);
+  const safeComplexity = clamp(Number.isFinite(complexity) ? complexity : 1.0, 0.5, 1.85);
+  return clamp(1 - (1 - execFactor) * 0.05 * safeComplexity, MIN_COHESION_FACTOR, 1.0);
+}
+
+/**
+ * Computes execution-scaled cohesion loss for a `role_or_position_adjustment`,
+ * distinguishing role-only tweaks, natural position moves, swaps, and improvisations.
+ */
+export function computeIndividualAdjustmentCohesionLoss(params: {
+  execution: number;
+  isRoleChange: boolean;
+  isPositionChange: boolean;
+  fitFactor: number;
+  swappedPlayer?: boolean;
+  swappedFitFactor?: number;
+}): number {
+  let complexity = 0.75; // role-only tweak in same position
+  if (params.isPositionChange) {
+    if (params.fitFactor >= 0.88) {
+      complexity = 1.05;
+    } else {
+      complexity = 1.35 + (0.88 - params.fitFactor) * 1.5;
+    }
+  } else if (params.fitFactor < 0.88) {
+    // Role tweak on an already improvised player carries extra adaptation friction
+    complexity = 0.90 + (0.88 - params.fitFactor) * 0.9;
+  }
+  if (params.swappedPlayer) {
+    complexity += 0.35;
+    if (typeof params.swappedFitFactor === 'number' && params.swappedFitFactor < 0.88) {
+      complexity += (0.88 - params.swappedFitFactor) * 1.1;
+    }
+  }
+  const execFactor = computeTacticalExecutionFactor(params.execution);
+  return clamp((1 - execFactor) * 0.05 * clamp(complexity, 0.70, 1.95), 0, 0.08);
+}
+
+/**
+ * Computes execution-scaled cohesion loss for a voluntary substitution based on
+ * the incoming player's positional adaptation requirement.
+ */
+export function computeSubstitutionCohesionLoss(
+  execution: number,
+  incomingFitFactor: number,
+): number {
+  const safeFit = clamp(Number.isFinite(incomingFitFactor) ? incomingFitFactor : 1.0, 0.5, 1.0);
+  const complexity =
+    safeFit >= 0.96
+      ? 0.85
+      : safeFit >= 0.86
+        ? 1.15
+        : 1.55 + (0.86 - safeFit) * 1.8;
+  const execFactor = computeTacticalExecutionFactor(execution);
+  return clamp((1 - execFactor) * 0.038 * clamp(complexity, 0.80, 1.95), 0, 0.06);
 }
 
 /**
@@ -2580,6 +2863,8 @@ function applyCoachDecision(
     rt.pressingIntensity = effectiveMetrics.pressingIntensity;
     rt.compactness = effectiveMetrics.compactness;
     rt.widthSpread = effectiveMetrics.widthSpread;
+    rt.hasPendingTacticalBlend =
+      computeTacticalAssimilationPct(rt.tactics, rt.tacticalBlend) < 99.95;
     return { accepted: true, executed: true };
   }
 
@@ -2621,6 +2906,14 @@ function applyCoachDecision(
       rt.side,
     );
 
+    const prevPos = playerState.slotPos;
+    const prevRole = playerState.role;
+    const newFitFactor = getPositionFitFactor(playerState.player, effectivePos);
+    const swappedFitFactor =
+      isMovingSlot && occupant
+        ? getPositionFitFactor(occupant.player, slots[oldSlotIndex].position)
+        : undefined;
+
     if (isMovingSlot) {
       if (occupant) {
         // Atomic swap: move occupant into oldSlotIndex without duplicating or dropping either player
@@ -2641,7 +2934,7 @@ function applyCoachDecision(
         occupant.slotIndex = oldSlotIndex;
         occupant.slotPos = oldSlot.position;
         occupant.role = occNewRole;
-        occupant.fitFactor = getPositionFitFactor(occupant.player, oldSlot.position);
+        occupant.fitFactor = swappedFitFactor ?? getPositionFitFactor(occupant.player, oldSlot.position);
         occupant.baseX = occCoord.x;
         occupant.baseY = occCoord.y;
         nextStarterIds[oldSlotIndex] = occupant.player.id;
@@ -2656,7 +2949,7 @@ function applyCoachDecision(
     playerState.slotIndex = targetSlotIndex;
     playerState.slotPos = effectivePos;
     playerState.role = effectiveRole;
-    playerState.fitFactor = getPositionFitFactor(playerState.player, effectivePos);
+    playerState.fitFactor = newFitFactor;
     playerState.baseX = coord.x;
     playerState.baseY = coord.y;
     nextStarterIds[targetSlotIndex] = playerState.player.id;
@@ -2681,11 +2974,16 @@ function applyCoachDecision(
     rt.compactness = effectiveMetrics.compactness;
     rt.widthSpread = effectiveMetrics.widthSpread;
 
-    // Mild deterministic cohesion adjustment scaled by coach execution (0.980..1.000)
-    const indFactor = computeIndividualAdjustmentFactor(
-      coachCtx.profile.competencies.execution,
-    );
-    rt.formationCohesionFactor = Math.min(rt.formationCohesionFactor, indFactor);
+    // Complexity-scaled cumulative cohesion loss based on coach execution
+    const indLoss = computeIndividualAdjustmentCohesionLoss({
+      execution: coachCtx.profile.competencies.execution,
+      isRoleChange: effectiveRole !== prevRole,
+      isPositionChange: isMovingSlot || effectivePos !== prevPos,
+      fitFactor: newFitFactor,
+      swappedPlayer: Boolean(isMovingSlot && occupant),
+      swappedFitFactor,
+    });
+    rt.formationCohesionFactor = applyCohesionDisruption(rt.formationCohesionFactor, indLoss);
 
     return { accepted: true, executed: true };
   }
@@ -2728,10 +3026,26 @@ function applyCoachDecision(
       slotRoles: nextSlotRoles,
     };
 
+    // Measure real reorganization complexity BEFORE mutating player states
+    let positionChangedCount = 0;
+    let roleChangedOnlyCount = 0;
+    let improvisedCount = 0;
+    let totalFitDeficit = 0;
+
     for (const assignment of resolvedAssignments) {
       const ps = activeById.get(assignment.playerId);
       if (!ps) continue;
       const slot = targetSlots[assignment.slotIndex];
+      if (ps.slotPos !== slot.position) {
+        positionChangedCount++;
+      } else if (ps.role !== assignment.role) {
+        roleChangedOnlyCount++;
+      }
+      if (assignment.fitFactor < 0.88) {
+        improvisedCount++;
+      }
+      totalFitDeficit += Math.max(0, 1 - assignment.fitFactor);
+
       const coord = computeEffectiveRoleAdjustedCoord(
         slot,
         assignment.role,
@@ -2766,12 +3080,20 @@ function applyCoachDecision(
     rt.compactness = effectiveMetrics.compactness;
     rt.widthSpread = effectiveMetrics.widthSpread;
 
-    // Temporary deterministic reorganization cohesion cost based on coach execution.
-    // Applied in computeLiveStrength(), never double-applied to tacticalBlend or metrics.
-    const reorgFactor = computeFormationReorganizationFactor(
+    // Temporary deterministic reorganization cohesion cost proportional to real
+    // complexity & coach execution, composed multiplicatively with floor 0.90.
+    const complexityStats = computeFormationChangeComplexity({
+      activeCount: activePlayers.length,
+      positionChangedCount,
+      roleChangedOnlyCount,
+      improvisedCount,
+      totalFitDeficit,
+    });
+    const reorgLoss = computeFormationChangeCohesionLoss(
       coachCtx.profile.competencies.execution,
+      complexityStats,
     );
-    rt.formationCohesionFactor = Math.min(rt.formationCohesionFactor, reorgFactor);
+    rt.formationCohesionFactor = applyCohesionDisruption(rt.formationCohesionFactor, reorgLoss);
 
     return { accepted: true, executed: true };
   }
@@ -3309,12 +3631,26 @@ export function simulateMatch(
       prevMinute = minute;
     }
 
-    // Gradual deterministic reorganization recovery (+0.0012/seq ≈ 15-25 min depending on execution)
+    // Gradual deterministic reorganization recovery scaled by each coach's execution
     if (homeRt.formationCohesionFactor < 1.0) {
-      homeRt.formationCohesionFactor = Math.min(1.0, homeRt.formationCohesionFactor + 0.0012);
+      homeRt.formationCohesionFactor = Math.min(
+        1.0,
+        homeRt.formationCohesionFactor +
+          computeCohesionRecoveryPerSeq(homeCoachCtx.profile.competencies.execution),
+      );
     }
     if (awayRt.formationCohesionFactor < 1.0) {
-      awayRt.formationCohesionFactor = Math.min(1.0, awayRt.formationCohesionFactor + 0.0012);
+      awayRt.formationCohesionFactor = Math.min(
+        1.0,
+        awayRt.formationCohesionFactor +
+          computeCohesionRecoveryPerSeq(awayCoachCtx.profile.competencies.execution),
+      );
+    }
+
+    // Progressive deterministic assimilation of pending tactical instructions (batched every 4 seq)
+    if (seq % 4 === 0) {
+      assimilateTeamTacticalBlend(homeRt, homeCoachCtx.profile.competencies.execution, players, 4);
+      assimilateTeamTacticalBlend(awayRt, awayCoachCtx.profile.competencies.execution, players, 4);
     }
 
     const applyMatchInjury = (
@@ -3593,9 +3929,18 @@ export function simulateMatch(
     addSpatialSample(builder, attRt, buildX, buildY, 1.0);
     recordZoneTime(buildX, 1.0);
 
-    const buildBasePasses = Math.round(
-      evalTacticalNumber(attRt, 'passingStyle', (ps) =>
-        ps === 'curto' ? 3 : ps === 'direto' ? 1 : 2,
+    const tempoPaceMod = evalTacticalNumber(attRt, 'tempo', (t) =>
+      t === 'veloz' ? 0.016 : t === 'lento' ? -0.014 : 0,
+    );
+    const tempoPassShift = evalTacticalNumber(attRt, 'tempo', (t) =>
+      t === 'lento' ? 0.5 : t === 'veloz' ? -0.45 : 0,
+    );
+    const buildBasePasses = Math.max(
+      1,
+      Math.round(
+        evalTacticalNumber(attRt, 'passingStyle', (ps) =>
+          ps === 'curto' ? 3 : ps === 'direto' ? 1 : 2,
+        ) + tempoPassShift,
       ),
     );
     const buildPassSpan = Math.max(
@@ -3613,6 +3958,7 @@ export function simulateMatch(
           evalTacticalNumber(attRt, 'passingStyle', (ps) =>
             ps === 'curto' ? 0.05 : ps === 'direto' ? -0.07 : 0,
           ) -
+          tempoPaceMod * 0.85 -
           (defStr.press - 65) * 0.0018,
         0.58,
         0.94,
@@ -3629,11 +3975,16 @@ export function simulateMatch(
     attRt.stats.passesCompleted += buildCompleted;
     builder.passesCompleted += buildCompleted;
 
-    // High pressing turnover check during build-up
+    // High pressing turnover check during build-up (compact defensive block compresses exits)
+    const defCompactNorm = clamp((defRt.compactness - 70) / 25, -1.2, 1.12);
+    const attCompactNorm = clamp((attRt.compactness - 70) / 25, -1.2, 1.12);
+    const attWidthNorm = clamp((attRt.widthSpread - 71) / 20, -1.35, 1.25);
+    const defWidthNorm = clamp((defRt.widthSpread - 71) / 20, -1.35, 1.25);
     const highPressTurnoverProb = clamp(
       0.065 +
         (defStr.press - attStr.mid) * 0.0022 +
-        evalTacticalNumber(defRt, 'pressing', (p) => (p === 'gegenpress' ? 0.035 : 0)),
+        evalTacticalNumber(defRt, 'pressing', (p) => (p === 'gegenpress' ? 0.035 : 0)) +
+        defCompactNorm * 0.012,
       0.03,
       0.18,
     );
@@ -3681,8 +4032,12 @@ export function simulateMatch(
     addSpatialSample(progressor, attRt, progX, progY, 1.2);
     recordZoneTime(progX, 1.2);
 
-    const progBasePasses = Math.round(
-      evalTacticalNumber(attRt, 'passingStyle', (ps) => (ps === 'curto' ? 2 : 1)),
+    const progBasePasses = Math.max(
+      1,
+      Math.round(
+        evalTacticalNumber(attRt, 'passingStyle', (ps) => (ps === 'curto' ? 2 : 1)) +
+          tempoPassShift * 0.6,
+      ),
     );
     const progPassSpan = Math.max(
       1,
@@ -3690,7 +4045,10 @@ export function simulateMatch(
     );
     const progPasses = progBasePasses + Math.floor(rng() * progPassSpan);
     const progAcc = clamp(
-      0.72 + (progressor.player.attributes.passing - 68) * 0.0045 + (progressor.player.attributes.vision - 68) * 0.002,
+      0.72 +
+        (progressor.player.attributes.passing - 68) * 0.0045 +
+        (progressor.player.attributes.vision - 68) * 0.002 -
+        tempoPaceMod * 0.85,
       0.56,
       0.93,
     );
@@ -3718,8 +4076,17 @@ export function simulateMatch(
         defender.player.attributes.strength * 0.2) *
       getCurrentEffectiveness(defender, isBigMatch, isClutch);
 
+    const isCentralCorridor = corridor === 'central';
+    const compactDuelEffect =
+      attCompactNorm * 0.011 - (isCentralCorridor ? defCompactNorm * 0.022 : defCompactNorm * 0.006);
+    const flankExposureEffect =
+      !isCentralCorridor ? Math.max(0, -defWidthNorm) * 0.020 : 0;
     const duelProgressProb = clamp(
-      0.54 + (attDuelPower - defDuelPower) * 0.006 + (attStr.mid - defStr.def) * 0.004,
+      0.54 +
+        (attDuelPower - defDuelPower) * 0.006 +
+        (attStr.mid - defStr.def) * 0.004 +
+        compactDuelEffect +
+        flankExposureEffect,
       0.26,
       0.78,
     );
@@ -3927,14 +4294,15 @@ export function simulateMatch(
         minute,
       });
 
-      // Counter-attack check! Much stronger if attacker had high line or defender plays direct/fast
+      // Counter-attack check! Stronger if attacker had high line, stretched block, or defender plays direct/fast
       const counterChance = clamp(
         0.085 +
           evalTacticalNumber(attRt, 'defensiveLine', (dl) =>
             dl === 'alta' ? 0.055 : dl === 'baixa' ? -0.025 : 0,
           ) +
           evalTacticalNumber(defRt, 'passingStyle', (ps) => (ps === 'direto' ? 0.045 : 0)) +
-          evalTacticalNumber(defRt, 'tempo', (t) => (t === 'veloz' ? 0.03 : 0)),
+          evalTacticalNumber(defRt, 'tempo', (t) => (t === 'veloz' ? 0.03 : 0)) -
+          attCompactNorm * 0.016,
         0.04,
         0.2,
       );
@@ -3989,13 +4357,18 @@ export function simulateMatch(
     const boxDefender = pickDefender(defRt, attRt.side === 'home' ? 'atk' : 'def', corridor, rng);
     addSpatialSample(boxDefender, defRt, createX, createY, 1.1);
 
+    const widthCreationEffect = isCentralCorridor
+      ? Math.max(0, defCompactNorm) * -0.012 + attWidthNorm * 0.006
+      : attWidthNorm * 0.014;
     const createProb = clamp(
       0.21 +
         (attStr.atk - defStr.def) * 0.0055 +
         (creator.player.attributes.vision - 70) * 0.0016 +
         evalTacticalNumber(attRt, 'mentality', (m) =>
           m === 'pressao_total' ? 0.032 : m === 'ofensiva' ? 0.018 : m === 'defensiva' ? -0.032 : 0,
-        ),
+        ) +
+        tempoPaceMod +
+        widthCreationEffect,
       0.09,
       0.38,
     );

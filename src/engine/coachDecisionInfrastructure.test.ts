@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createNewGameState, advanceRoundAndSimulateOthers } from './seasonEngine';
+import { createNewGameState, advanceRoundAndSimulateOthers, startNextSeason } from './seasonEngine';
 import { simulateMatch } from './matchSimulationEngine';
 import {
   AVAILABLE_COACHES,
@@ -24,7 +24,9 @@ import {
   createEmptyCoachMatchMemory,
   deriveCoachCompetencies,
   deriveCoachStreamSeed,
+  ensureClubCoach,
   ensureCoachCompetencies,
+  replaceClubCoach,
 } from './coachDecisionInfrastructure';
 import type { ClubStaffCoach } from '../types/game';
 import type { CoachDecision, CoachMatchSnapshot } from '../types/coachDecision';
@@ -115,16 +117,26 @@ test('all coach creation, hiring, dismissal, and state migration paths preserve 
   assert.ok(migratedState.owner.coach.competencies);
 });
 
-test('opponent coach profiles are deterministic and stable across the entire season', () => {
+test('opponent coach profiles are deterministic and persist across seasons until explicitly replaced', () => {
   const state = createNewGameState('fla', undefined, { ownerName: 'Presidente Teste' });
   const opponentClub = Object.values(state.clubs).find((c) => c.id !== state.userClubId)!;
+  assert.ok(opponentClub.coach, 'new game must persist opponent coach on club');
 
+  // Persisted coach stays identical across calls and season numbers
   const oppA = buildDeterministicOpponentCoach(opponentClub, 1, 7777);
   const oppB = buildDeterministicOpponentCoach(opponentClub, 1, 7777);
-  assert.deepEqual(oppA, oppB);
-
   const oppNextSeason = buildDeterministicOpponentCoach(opponentClub, 2, 7777);
-  assert.notEqual(oppA.name + oppA.rating, oppNextSeason.name + oppNextSeason.rating);
+  assert.deepEqual(oppA, oppB);
+  assert.deepEqual(oppNextSeason, oppA);
+
+  // Club without persisted coach receives a valid, deterministic coach
+  const clubWithoutCoach = { ...opponentClub, coach: undefined };
+  const gen1 = buildDeterministicOpponentCoach(clubWithoutCoach, 1, 7777);
+  const gen2 = buildDeterministicOpponentCoach(clubWithoutCoach, 1, 7777);
+  assert.deepEqual(gen1, gen2);
+  assert.ok(gen1.name.trim().length > 0);
+  assert.ok(gen1.competencies);
+  assert.ok(gen1.personalityTraits);
 
   const profile = buildCoachMatchProfile(oppA, {
     clubId: opponentClub.id,
@@ -135,6 +147,110 @@ test('opponent coach profiles are deterministic and stable across the entire sea
   assert.equal(profile.personality.role, 'coach');
   assert.equal(profile.personality.displayName, oppA.name);
   assert.deepEqual(profile.competencies, oppA.competencies);
+});
+
+test('opponent coach continuity holds across season rollover, explicit replacement, save reload, and legacy migration', () => {
+  const state = createNewGameState('fla', undefined, {
+    ownerName: 'Presidente Teste',
+    worldSeed: 9090,
+  });
+  const oppIds = Object.keys(state.clubs).filter((id) => id !== state.userClubId);
+  assert.ok(oppIds.length > 0);
+  assert.equal(state.clubs[state.userClubId].coach, undefined, 'user club stays governed by owner.coach');
+  for (const id of oppIds) {
+    assert.ok(state.clubs[id].coach, `opponent club ${id} must have a persisted coach`);
+  }
+
+  // Snapshot all opponent coaches before season transition
+  const beforeByClub = new Map(oppIds.map((id) => [id, structuredClone(state.clubs[id].coach!)]));
+
+  // (1 & 2) Season rollover preserves every opponent coach and all attributes
+  const nextSeasonState = startNextSeason(state);
+  assert.equal(nextSeasonState.season, state.season + 1);
+  for (const id of oppIds) {
+    assert.deepEqual(
+      nextSeasonState.clubs[id].coach,
+      beforeByClub.get(id),
+      `opponent coach for ${id} must stay identical after startNextSeason`,
+    );
+  }
+
+  // Verify match simulation uses the persisted coach on season 2
+  const sampleOppId = oppIds[0];
+  const sampleFx = nextSeasonState.fixtures.find(
+    (f) => f.awayClubId === sampleOppId && f.homeClubId !== nextSeasonState.userClubId,
+  )!;
+  const simOut = simulateMatch(sampleFx, nextSeasonState.clubs, nextSeasonState.players, {
+    season: nextSeasonState.season,
+    worldSeed: nextSeasonState.worldSeed,
+  });
+  assert.equal(simOut.coachProfiles?.away.name, beforeByClub.get(sampleOppId)!.name);
+  assert.equal(simOut.coachProfiles?.away.style, beforeByClub.get(sampleOppId)!.style);
+  assert.deepEqual(
+    simOut.coachProfiles?.away.competencies,
+    beforeByClub.get(sampleOppId)!.competencies,
+  );
+  assert.deepEqual(
+    simOut.coachProfiles?.away.personalityTraits,
+    beforeByClub.get(sampleOppId)!.personalityTraits,
+  );
+
+  // (3) Explicit replacement changes coach and survives next season rollover
+  const explicitCoach: ClubStaffCoach = {
+    name: 'Carlos Explicit',
+    style: 'Posse & Base',
+    rating: 86,
+    preferredFormation: '4-2-3-1',
+    weeklyWage: 95_000,
+    trust: 82,
+    competencies: { perception: 88, judgment: 85, execution: 84 },
+    personalityTraits: { riskAppetite: 58, patience: 74, adaptability: 66, demandingness: 60 },
+  };
+  const replacedState: typeof nextSeasonState = {
+    ...nextSeasonState,
+    clubs: {
+      ...nextSeasonState.clubs,
+      [sampleOppId]: replaceClubCoach(nextSeasonState.clubs[sampleOppId], explicitCoach),
+    },
+  };
+  const season3State = startNextSeason(replacedState);
+  assert.deepEqual(season3State.clubs[sampleOppId].coach, explicitCoach);
+
+  // (5) Save reload does not alter persisted coaches and migration is strictly idempotent
+  const reloaded = ensureStaffMarketState(JSON.parse(JSON.stringify(season3State)));
+  for (const id of oppIds) {
+    assert.deepEqual(reloaded.clubs[id].coach, season3State.clubs[id].coach);
+  }
+  const reloadedTwice = ensureStaffMarketState(reloaded);
+  assert.equal(reloadedTwice, reloaded, 'ensureStaffMarketState must be strictly idempotent');
+
+  // (4 & 6) Legacy save without club.coach (and partial coach missing traits/competencies) backfills deterministically
+  const legacySave = JSON.parse(JSON.stringify(state));
+  const missingCoachId = oppIds[0];
+  const partialCoachId = oppIds[1];
+  delete legacySave.clubs[missingCoachId].coach;
+  legacySave.clubs[partialCoachId].coach = {
+    name: 'Técnico Antigo',
+    style: 'Defesa Sólida',
+    rating: 74,
+    preferredFormation: '5-3-2',
+    weeklyWage: 32_000,
+    trust: 68,
+  };
+  const migratedA = ensureStaffMarketState(legacySave);
+  const migratedB = ensureStaffMarketState(JSON.parse(JSON.stringify(legacySave)));
+  assert.ok(migratedA.clubs[missingCoachId].coach);
+  assert.deepEqual(migratedA.clubs[missingCoachId].coach, migratedB.clubs[missingCoachId].coach);
+  assert.deepEqual(
+    migratedA.clubs[missingCoachId].coach,
+    ensureClubCoach(legacySave.clubs[missingCoachId], legacySave.worldSeed, legacySave.season),
+  );
+  // Partial coach keeps its original identity and only fills missing competencies/personalityTraits
+  assert.equal(migratedA.clubs[partialCoachId].coach?.name, 'Técnico Antigo');
+  assert.equal(migratedA.clubs[partialCoachId].coach?.style, 'Defesa Sólida');
+  assert.equal(migratedA.clubs[partialCoachId].coach?.preferredFormation, '5-3-2');
+  assert.ok(migratedA.clubs[partialCoachId].coach?.competencies);
+  assert.ok(migratedA.clubs[partialCoachId].coach?.personalityTraits);
 });
 
 test('coach RNG streams are independent from main match RNG and match outcomes are unchanged', () => {

@@ -309,16 +309,58 @@ const COACH_STYLES: ClubStaffCoach['style'][] = [
   'Defesa Sólida',
 ];
 
+function isValidPersistedClubCoach(coach: unknown): coach is ClubStaffCoach {
+  if (!coach || typeof coach !== 'object') return false;
+  const c = coach as Partial<ClubStaffCoach>;
+  return (
+    typeof c.name === 'string' &&
+    c.name.trim().length > 0 &&
+    typeof c.style === 'string' &&
+    c.style in STYLE_PERSONALITY_BASELINES &&
+    typeof c.preferredFormation === 'string' &&
+    c.preferredFormation.length > 0
+  );
+}
+
 /**
- * Generates a deterministic operational coach profile for an opponent club
- * keyed solely by (worldSeed, season, club.id), so the same club keeps the
- * exact same coach identity and competencies throughout the entire season.
+ * Explicitly replaces a club's persisted coach (for hiring/dismissal/event flows),
+ * normalizing missing competencies and personality traits without overwriting valid values.
+ */
+export function replaceClubCoach(club: Club, nextCoach: ClubStaffCoach): Club {
+  return {
+    ...club,
+    coach: ensureCoachPersonalityTraits(ensureCoachCompetencies(nextCoach)),
+  };
+}
+
+/**
+ * Returns the club's persisted coach (normalized idempotently) when present,
+ * or falls back to deterministic generation when the club has no coach yet.
+ */
+export function ensureClubCoach(
+  club: Club,
+  worldSeed = 2026,
+  season = 1,
+): ClubStaffCoach {
+  if (isValidPersistedClubCoach(club.coach)) {
+    return ensureCoachPersonalityTraits(ensureCoachCompetencies(club.coach));
+  }
+  return buildDeterministicOpponentCoach(club, season, worldSeed);
+}
+
+/**
+ * Returns a club's persisted coach if present, or generates a deterministic operational
+ * coach profile for clubs that do not yet have a persisted coach record.
  */
 export function buildDeterministicOpponentCoach(
   club: Club,
   season: number,
   worldSeed = 2026,
 ): ClubStaffCoach {
+  if (isValidPersistedClubCoach(club.coach)) {
+    return ensureCoachPersonalityTraits(ensureCoachCompetencies(club.coach));
+  }
+
   const seed = deriveMatchSeed(`opp_coach:${club.id}`, season, worldSeed);
   const rng = createMatchRng(seed);
 

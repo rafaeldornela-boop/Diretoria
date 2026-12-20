@@ -854,6 +854,7 @@ export interface Club {
   youthAcademy?: ClubYouthAcademy;
   captureNetwork?: ClubCaptureNetwork;
   tactics: TacticsConfig;
+  coach?: ClubStaffCoach;
   isCustomHometown?: boolean;
 }
 
