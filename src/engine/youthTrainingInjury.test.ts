@@ -290,11 +290,93 @@ test('5. Physical attributes affect ONLY their corresponding injury family', () 
     hasPreventionShield: false,
   });
 
-  assert.ok(musc.physicalMultiplier < 1.0, 'High muscleRecovery should lower muscular risk');
+  assert.equal(musc.physicalMultiplier, 1.0, 'High muscleRecovery must NOT lower muscular risk');
+  assert.equal(musc.effectiveRisk, 0.11);
   assert.equal(cont.physicalMultiplier, 1.0, 'Neutral impactResistance should yield 1.0x');
   assert.ok(lig.physicalMultiplier > 1.0, 'Low jointStability should raise ligament/joint risk');
-  assert.ok(musc.effectiveRisk < cont.effectiveRisk);
   assert.ok(cont.effectiveRisk < lig.effectiveRisk);
+
+  // Low muscleRecovery still increases muscular injury risk
+  const weakMusc = computeYouthTrainingInjuryRisk({
+    player: withProfile(youth, { injuryProneness: 50, muscleRecovery: 25 }),
+    overloadState: 'sobrecarga',
+    fatigue: 70,
+    family: 'muscular',
+    bodyArea: 'adutor',
+    season: 1,
+    round: 10,
+    hasPreventionShield: false,
+  });
+  assert.ok(weakMusc.physicalMultiplier > 1.0, 'Low muscleRecovery should raise muscular risk');
+  assert.ok(weakMusc.effectiveRisk > 0.11);
+
+  // High impactResistance & jointStability still preserve symmetric reduction
+  const strongImpact = computeYouthTrainingInjuryRisk({
+    player: withProfile(youth, { injuryProneness: 50, impactResistance: 95 }),
+    overloadState: 'sobrecarga',
+    fatigue: 70,
+    family: 'contusion',
+    bodyArea: 'tornozelo',
+    season: 1,
+    round: 10,
+    hasPreventionShield: false,
+  });
+  const strongJoint = computeYouthTrainingInjuryRisk({
+    player: withProfile(youth, { injuryProneness: 50, jointStability: 95 }),
+    overloadState: 'sobrecarga',
+    fatigue: 70,
+    family: 'ligament_joint',
+    bodyArea: 'joelho',
+    season: 1,
+    round: 10,
+    hasPreventionShield: false,
+  });
+  assert.ok(strongImpact.physicalMultiplier < 1.0, 'High impactResistance should lower contusion risk');
+  assert.ok(strongJoint.physicalMultiplier < 1.0, 'High jointStability should lower ligament/joint risk');
+
+  // Extreme combination (esgotado + fragile + max recurrence) MUST be capped at 0.40
+  const fragileRecurrent: Player = {
+    ...withProfile(youth, { injuryProneness: 88, muscleRecovery: 25 }),
+    fitness: 40,
+    injuryHistory: [
+      makeClearedHistory({
+        id: 'rec_1',
+        family: 'muscular',
+        bodyArea: 'posterior_coxa',
+        clearedSeason: 1,
+        clearedRound: 10,
+        severity: 'long_term',
+      }),
+      makeClearedHistory({
+        id: 'rec_2',
+        family: 'muscular',
+        bodyArea: 'posterior_coxa',
+        clearedSeason: 1,
+        clearedRound: 10,
+        severity: 'long_term',
+      }),
+      makeClearedHistory({
+        id: 'rec_3',
+        family: 'muscular',
+        bodyArea: 'posterior_coxa',
+        clearedSeason: 1,
+        clearedRound: 10,
+        severity: 'long_term',
+      }),
+    ],
+  };
+  const extreme = computeYouthTrainingInjuryRisk({
+    player: fragileRecurrent,
+    overloadState: 'esgotado',
+    fatigue: 95,
+    family: 'muscular',
+    bodyArea: 'posterior_coxa',
+    season: 1,
+    round: 10,
+    hasPreventionShield: false,
+  });
+  assert.equal(extreme.recurrenceMultiplier, 2.3);
+  assert.equal(extreme.effectiveRisk, 0.4);
 });
 
 test('6. Already injured players receive zero new injury risk and never stack injuries in advanceYouthDevelopmentRound', () => {

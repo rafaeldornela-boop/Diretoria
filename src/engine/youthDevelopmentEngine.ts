@@ -1350,8 +1350,11 @@ export function computeYouthTrainingInjuryRisk(
   );
 
   const attrKey = getRecoveryAttributeForFamily(family);
+  const rawPhysicalMultiplier = 1.0 - ((profile[attrKey] - 60) / 100) * 0.45;
   const physicalMultiplier = round4(
-    clamp(1.0 - ((profile[attrKey] - 60) / 100) * 0.45, 0.84, 1.18),
+    attrKey === 'muscleRecovery'
+      ? clamp(rawPhysicalMultiplier, 1.0, 1.18)
+      : clamp(rawPhysicalMultiplier, 0.84, 1.18),
   );
 
   const recurrence = computeRecurrenceMultiplier(
@@ -1371,7 +1374,7 @@ export function computeYouthTrainingInjuryRisk(
         recurrence.multiplier *
         preventionShield,
       0,
-      0.55,
+      0.4,
     ),
   );
 
