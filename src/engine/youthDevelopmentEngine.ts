@@ -42,8 +42,11 @@ import {
   appendInjuryHistory,
   applyClinicalRecoveryBonus,
   buildActiveInjuryFromTraining,
+  computeRecurrenceMultiplier,
   countPlayerInjuriesInSeason,
+  ensurePlayerPhysicalProfile,
   getActiveInjuryRounds,
+  getRecoveryAttributeForFamily,
   hasActiveInjury,
 } from './injuryEngine';
 import { isYouthAcademyPlayer } from './worldPopulationEngine';
@@ -1280,6 +1283,109 @@ function computeYouthMatchdayMinutes(
  * Runs continuous individual development each round for ALL academy youths (user + AI clubs).
  * Designed to be strictly O(P) single-pass and fast enough for decades of simulation.
  */
+export interface YouthTrainingInjuryRiskInput {
+  player: Player;
+  overloadState: YouthOverloadState;
+  fatigue: number;
+  family: InjuryFamily;
+  bodyArea: string;
+  season: number;
+  round: number;
+  hasPreventionShield: boolean;
+}
+
+export interface YouthTrainingInjuryRiskResult {
+  baseRisk: number;
+  pronenessMultiplier: number;
+  physicalMultiplier: number;
+  recurrenceMultiplier: number;
+  preventionShield: number;
+  effectiveRisk: number;
+  matchedInjuryId?: string;
+}
+
+function round4(value: number): number {
+  return Math.round(value * 10000) / 10000;
+}
+
+/**
+ * Computes individualized training injury risk for a youth player while preserving
+ * existing overload/fatigue base probabilities and prevention shield.
+ * - injuryProneness scales risk proportionally in [0.72, 1.32] (centered at 50)
+ * - Only the family-matching physical attribute scales risk in [0.84, 1.18] (centered at 60)
+ * - Recurrence reuses computeRecurrenceMultiplier() (family + bodyArea + temporal decay, cap 2.3x)
+ * - Already injured players always receive 0 risk.
+ */
+export function computeYouthTrainingInjuryRisk(
+  input: YouthTrainingInjuryRiskInput,
+): YouthTrainingInjuryRiskResult {
+  const { player, overloadState, fatigue, family, bodyArea, season, round, hasPreventionShield } =
+    input;
+
+  const baseRisk =
+    overloadState === 'esgotado'
+      ? 0.24
+      : overloadState === 'sobrecarga'
+        ? 0.11
+        : fatigue >= 66
+          ? 0.045
+          : 0;
+
+  const preventionShield = hasPreventionShield ? 0.25 : 1.0;
+
+  if (hasActiveInjury(player) || baseRisk <= 0) {
+    return {
+      baseRisk,
+      pronenessMultiplier: 1,
+      physicalMultiplier: 1,
+      recurrenceMultiplier: 1,
+      preventionShield,
+      effectiveRisk: 0,
+    };
+  }
+
+  const profile = ensurePlayerPhysicalProfile(player);
+  const pronenessMultiplier = round4(
+    clamp(1.0 + ((profile.injuryProneness - 50) / 100) * 0.85, 0.72, 1.32),
+  );
+
+  const attrKey = getRecoveryAttributeForFamily(family);
+  const physicalMultiplier = round4(
+    clamp(1.0 - ((profile[attrKey] - 60) / 100) * 0.45, 0.84, 1.18),
+  );
+
+  const recurrence = computeRecurrenceMultiplier(
+    player.injuryHistory,
+    family,
+    bodyArea,
+    season,
+    round,
+    player.fitness,
+  );
+
+  const effectiveRisk = round4(
+    clamp(
+      baseRisk *
+        pronenessMultiplier *
+        physicalMultiplier *
+        recurrence.multiplier *
+        preventionShield,
+      0,
+      0.55,
+    ),
+  );
+
+  return {
+    baseRisk,
+    pronenessMultiplier,
+    physicalMultiplier,
+    recurrenceMultiplier: recurrence.multiplier,
+    preventionShield,
+    effectiveRisk,
+    matchedInjuryId: recurrence.matchedInjuryId,
+  };
+}
+
 export function advanceYouthDevelopmentRound(state: GameState): GameState {
   const round = state.currentRound;
   const season = state.season;
@@ -1498,16 +1604,22 @@ export function advanceYouthDevelopmentRound(state: GameState): GameState {
       let nextInjuryHistory = player.injuryHistory;
       let continuity = dev.continuityRounds + 1;
 
-      if (nextOverload === 'sobrecarga' || nextOverload === 'esgotado' || nextFatigue >= 66) {
-        const risk =
-          nextOverload === 'esgotado'
-            ? 0.24
-            : nextOverload === 'sobrecarga'
-              ? 0.11
-              : 0.045;
-        const preventionShield = dev.activeSpecialProgram?.type === 'recuperacao_prevencao' ? 0.25 : 1.0;
-        if (rng() < risk * preventionShield) {
-          const pickedInj = INJURY_LABELS[Math.floor(rng() * INJURY_LABELS.length)];
+      if (
+        !hasActiveInjury(player) &&
+        (nextOverload === 'sobrecarga' || nextOverload === 'esgotado' || nextFatigue >= 66)
+      ) {
+        const pickedInj = INJURY_LABELS[Math.floor(rng() * INJURY_LABELS.length)];
+        const riskResult = computeYouthTrainingInjuryRisk({
+          player,
+          overloadState: nextOverload,
+          fatigue: nextFatigue,
+          family: pickedInj.family,
+          bodyArea: pickedInj.bodyArea,
+          season,
+          round,
+          hasPreventionShield: dev.activeSpecialProgram?.type === 'recuperacao_prevencao',
+        });
+        if (rng() < riskResult.effectiveRisk) {
           injuryRounds =
             pickedInj.minRounds +
             Math.floor(rng() * (pickedInj.maxRounds - pickedInj.minRounds + 1));
@@ -1533,6 +1645,7 @@ export function advanceYouthDevelopmentRound(state: GameState): GameState {
             season,
             round,
             roundsMissed: injuryRounds,
+            ...(riskResult.matchedInjuryId ? { isRecurrence: true } : {}),
           });
           continuity = 0;
           nextConfidence = clamp(nextConfidence - 8, 25, 95);
