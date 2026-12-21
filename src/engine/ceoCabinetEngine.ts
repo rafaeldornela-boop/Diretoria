@@ -22,9 +22,57 @@ import {
 import { getClubYouthPlayers } from './youthAcademyEngine';
 import { getUpcomingHubAgenda } from '../utils/calendarHelper';
 import { COACH_CONTACT_ID } from './presidentConversationEngine';
+import {
+  evaluatePlayerMedicalIntelligence,
+  type AdvisoryRecommendation,
+  type AssessmentConfidence,
+  type MedicalAssessmentDivergence,
+  type PerceivedConditionBand,
+  type PerceivedRiskLevel,
+} from './medicalIntelligenceEngine';
 import { formatMoney } from '../utils/format';
 
 export type CabinetPriority = 'urgente' | 'importante' | 'informativo';
+
+export type CEOMedicalConcernType =
+  | 'lesao_confirmada'
+  | 'risco_muscular'
+  | 'risco_articular_ligamentar'
+  | 'risco_impacto'
+  | 'recorrencia'
+  | 'desgaste'
+  | 'divergencia';
+
+export interface CEOMedicalAttentionItem {
+  playerId: string;
+  playerName: string;
+  position: string;
+  concernType: CEOMedicalConcernType;
+  concernLabel: string;
+  isConfirmedFact: boolean;
+  estimatedReturnLabel: string | null;
+  medicalConditionBand: PerceivedConditionBand;
+  medicalRiskLevel: PerceivedRiskLevel;
+  medicalConfidence: AssessmentConfidence;
+  medicalRecommendation: AdvisoryRecommendation;
+  coachConditionBand: PerceivedConditionBand;
+  coachRiskLevel: PerceivedRiskLevel;
+  coachConfidence: AssessmentConfidence;
+  coachRecommendation: AdvisoryRecommendation;
+  hasDivergence: boolean;
+  divergenceLevel: MedicalAssessmentDivergence['level'];
+  divergenceSummary: string;
+  advisoryOnly: true;
+}
+
+export interface CEOMedicalOverview {
+  confirmedInjuriesCount: number;
+  attentionPlayersCount: number;
+  divergencesCount: number;
+  attentionPlayers: CEOMedicalAttentionItem[];
+  summary: string;
+  advisoryOnly: true;
+}
 
 export interface CEOCabinetExecutiveSnapshot {
   sporting: {
@@ -50,6 +98,7 @@ export interface CEOCabinetExecutiveSnapshot {
     seniorCount: number;
     lowFitnessCount: number;
     avgMorale: number;
+    medicalOverview: CEOMedicalOverview;
     summary: string;
   };
   youth: {
@@ -223,6 +272,201 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
     (p) => p.clubId === club.id && p.squadLevel !== 'youth',
   );
   const lowFitnessCount = seniorSquad.filter((p) => p.fitness < 65).length;
+
+  // Read-only qualitative medical & coach intelligence for the senior squad
+  const recentMinutesByPlayer: Record<string, number> = {};
+  const lastFixture =
+    prepared.lastMatchResult &&
+    (prepared.lastMatchResult.homeClubId === club.id ||
+      prepared.lastMatchResult.awayClubId === club.id)
+      ? prepared.lastMatchResult
+      : [...prepared.fixtures]
+          .filter(
+            (f) =>
+              f.played && (f.homeClubId === club.id || f.awayClubId === club.id),
+          )
+          .sort((a, b) => b.round - a.round)[0] || null;
+  if (
+    lastFixture?.played &&
+    lastFixture.report?.players &&
+    lastFixture.report.season === prepared.season &&
+    lastFixture.report.round >= prepared.currentRound - 1
+  ) {
+    for (const [pid, perf] of Object.entries(lastFixture.report.players)) {
+      if (perf && typeof perf.minutes === 'number' && Number.isFinite(perf.minutes)) {
+        recentMinutesByPlayer[pid] = perf.minutes;
+      }
+    }
+  }
+
+  const fitnessCoach =
+    (prepared.owner?.staff || []).find(
+      (e) => e.role === 'Preparador Físico' || e.id === 'staff_fitness',
+    ) || null;
+  const trainingLevel = club.facilities?.training ?? 2;
+  const healthParkActive = (prepared.town?.projects?.healthPark ?? 0) > 0;
+  const headCoach = prepared.owner?.coach ?? null;
+  const starterIdSet = new Set(club.tactics?.starterIds || []);
+
+  const riskOrd: Record<PerceivedRiskLevel, number> = {
+    confirmado: 4,
+    alto: 3,
+    elevado: 2,
+    moderado: 1,
+    baixo: 0,
+  };
+  const divOrd: Record<MedicalAssessmentDivergence['level'], number> = {
+    significativa: 3,
+    moderada: 2,
+    leve: 1,
+    alinhada: 0,
+  };
+
+  const medicalItems: Array<{ item: CEOMedicalAttentionItem; sortWeight: number }> = [];
+  let confirmedInjuriesCount = 0;
+  let divergencesCount = 0;
+
+  for (const p of seniorSquad) {
+    const report = evaluatePlayerMedicalIntelligence({
+      player: p,
+      season: prepared.season,
+      round: prepared.currentRound,
+      clubId: club.id,
+      trainingLevel,
+      healthParkActive,
+      fitnessCoach,
+      coach: headCoach,
+      recentMatchMinutes: recentMinutesByPlayer[p.id] ?? 0,
+      worldSeed: prepared.worldSeed,
+    });
+    const med = report.medicalAssessment;
+    const coachEval = report.coachAssessment;
+    const fact = med.confirmedInjury;
+
+    if (fact) confirmedInjuriesCount += 1;
+    if (report.divergence.hasDivergence && !fact) divergencesCount += 1;
+
+    const needsAttention =
+      Boolean(fact) ||
+      med.riskLevel === 'alto' ||
+      med.riskLevel === 'elevado' ||
+      coachEval.riskLevel === 'alto' ||
+      coachEval.riskLevel === 'elevado' ||
+      (med.riskLevel === 'moderado' && med.suspectedSignals.length > 0) ||
+      (report.divergence.hasDivergence &&
+        (report.divergence.level === 'moderada' ||
+          report.divergence.level === 'significativa'));
+
+    if (!needsAttention) continue;
+
+    let concernType: CEOMedicalConcernType = 'desgaste';
+    let concernLabel = 'Sinais de desgaste físico';
+
+    if (fact) {
+      concernType = 'lesao_confirmada';
+      concernLabel = `Lesão confirmada: ${fact.label}${fact.unavailableForMatch ? ' (indisponível)' : ' (desconforto)'}`;
+    } else if (
+      report.divergence.hasDivergence &&
+      (report.divergence.level === 'significativa' ||
+        report.divergence.level === 'moderada') &&
+      med.riskLevel !== 'alto' &&
+      med.riskLevel !== 'elevado'
+    ) {
+      concernType = 'divergencia';
+      concernLabel = report.divergence.summary;
+    } else {
+      const recSig = med.suspectedSignals.find((s) => s.kind === 'recurrence_watch');
+      const famSig = med.suspectedSignals.find((s) => s.kind === 'family_vulnerability');
+      if (recSig) {
+        concernType = 'recorrencia';
+        concernLabel = recSig.label;
+      } else if (famSig?.family === 'muscular') {
+        concernType = 'risco_muscular';
+        concernLabel = famSig.label;
+      } else if (famSig?.family === 'ligament_joint') {
+        concernType = 'risco_articular_ligamentar';
+        concernLabel = famSig.label;
+      } else if (famSig?.family === 'contusion') {
+        concernType = 'risco_impacto';
+        concernLabel = famSig.label;
+      } else if (med.suspectedSignals[0]) {
+        concernType = 'desgaste';
+        concernLabel = med.suspectedSignals[0].label;
+      } else if (coachEval.suspectedSignals[0]) {
+        concernType = 'desgaste';
+        concernLabel = coachEval.suspectedSignals[0].label;
+      }
+    }
+
+    const sortWeight =
+      (fact?.unavailableForMatch ? 1000 : fact ? 850 : 0) +
+      Math.max(riskOrd[med.riskLevel], riskOrd[coachEval.riskLevel]) * 100 +
+      divOrd[report.divergence.level] * 35 +
+      (starterIdSet.has(p.id) ? 20 : 0);
+
+    medicalItems.push({
+      sortWeight,
+      item: {
+        playerId: p.id,
+        playerName: p.name,
+        position: p.position,
+        concernType,
+        concernLabel,
+        isConfirmedFact: Boolean(fact),
+        estimatedReturnLabel: fact?.estimatedReturn?.label ?? null,
+        medicalConditionBand: med.conditionBand,
+        medicalRiskLevel: med.riskLevel,
+        medicalConfidence: med.confidence,
+        medicalRecommendation: med.recommendation,
+        coachConditionBand: coachEval.conditionBand,
+        coachRiskLevel: coachEval.riskLevel,
+        coachConfidence: coachEval.confidence,
+        coachRecommendation: coachEval.recommendation,
+        hasDivergence: report.divergence.hasDivergence,
+        divergenceLevel: report.divergence.level,
+        divergenceSummary: report.divergence.summary,
+        advisoryOnly: true,
+      },
+    });
+  }
+
+  medicalItems.sort(
+    (a, b) => b.sortWeight - a.sortWeight || a.item.playerName.localeCompare(b.item.playerName),
+  );
+  const attentionPlayers = medicalItems.slice(0, 6).map((x) => x.item);
+  const hasHighOrElevatedRisk = medicalItems.some(
+    (x) =>
+      !x.item.isConfirmedFact &&
+      (x.item.medicalRiskLevel === 'alto' || x.item.medicalRiskLevel === 'elevado'),
+  );
+  const hasSignificantDivergence = medicalItems.some(
+    (x) => x.item.hasDivergence && x.item.divergenceLevel === 'significativa',
+  );
+
+  const medicalOverviewParts: string[] = [];
+  if (confirmedInjuriesCount > 0) {
+    medicalOverviewParts.push(`${confirmedInjuriesCount} lesão(ões) confirmada(s)`);
+  }
+  if (attentionPlayers.length > confirmedInjuriesCount) {
+    medicalOverviewParts.push(
+      `${attentionPlayers.length - confirmedInjuriesCount} alerta(s) estimado(s) de desgaste ou risco`,
+    );
+  }
+  if (divergencesCount > 0) {
+    medicalOverviewParts.push(`${divergencesCount} divergência(s) entre treinador e avaliação médica`);
+  }
+  const medicalOverview: CEOMedicalOverview = {
+    confirmedInjuriesCount,
+    attentionPlayersCount: medicalItems.length,
+    divergencesCount,
+    attentionPlayers,
+    summary:
+      medicalOverviewParts.length > 0
+        ? `${medicalOverviewParts.join('; ')}.`
+        : 'Nenhum alerta físico ou lesão profissional registrada no momento.',
+    advisoryOnly: true,
+  };
+
   const avgMorale =
     seniorSquad.length > 0
       ? Math.round(seniorSquad.reduce((s, p) => s + p.morale, 0) / seniorSquad.length)
@@ -274,12 +518,19 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
       seniorCount: seniorSquad.length,
       lowFitnessCount,
       avgMorale,
+      medicalOverview,
       summary:
-        lowFitnessCount >= 3
-          ? `${lowFitnessCount} atletas com desgaste físico elevado exigem rotação.`
-          : avgMorale < 62
-            ? 'Moral do grupo abaixo do ideal; exige diálogo do comando.'
-            : 'Elenco equilibrado e disponível.',
+        confirmedInjuriesCount > 0 && lowFitnessCount >= 3
+          ? `${confirmedInjuriesCount} lesão(ões) confirmada(s) e ${lowFitnessCount} atleta(s) com desgaste físico elevado exigem atenção.`
+          : confirmedInjuriesCount > 0
+            ? `${confirmedInjuriesCount} lesão(ões) confirmada(s) e ${medicalItems.length} caso(s) de desgaste físico ou monitoramento.`
+            : lowFitnessCount >= 3
+              ? `${lowFitnessCount} atletas com desgaste físico elevado exigem atenção consultiva.`
+              : attentionPlayers.length > 0
+                ? `${attentionPlayers.length} atleta(s) em monitoramento por sinais estimados de desgaste físico${divergencesCount > 0 ? ` (${divergencesCount} divergência(s) de leitura)` : ''}.`
+                : avgMorale < 62
+                  ? 'Moral do grupo abaixo do ideal; exige diálogo do comando.'
+                  : 'Elenco equilibrado e disponível.',
     },
     youth: {
       youthCount: youthPlayers.length,
@@ -751,6 +1002,39 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
     return '';
   };
 
+  const formatMedicalCoachSummary = (): string => {
+    const base = `Esquema ${club.tactics.formation} (${club.tactics.mentality}). Grupo com ${seniorSquad.length} atletas disponíveis para a semana ${prepared.currentRound}.${objectiveNote(sportingObj)}`;
+    if (attentionPlayers.length === 0) return base;
+    const highlights = attentionPlayers.slice(0, 3).map((item) => {
+      if (item.isConfirmedFact) {
+        return `${item.playerName} (${item.concernLabel}${item.estimatedReturnLabel ? `, ${item.estimatedReturnLabel}` : ''})`;
+      }
+      const divNote = item.hasDivergence
+        ? `, divergência ${item.divergenceLevel}`
+        : '';
+      return `${item.playerName} (${item.concernLabel.toLowerCase()}, conf. ${item.medicalConfidence}${divNote})`;
+    });
+    return `${base} Atenção física (consultivo): ${highlights.join('; ')}.`;
+  };
+
+  const formatMedicalCoachRecommendation = (): string => {
+    if (attentionPlayers.length === 0) {
+      return rank <= 4
+        ? 'Manter base tática e foco na consistência competitiva.'
+        : 'Reforçar competitividade nos setores com menor rendimento.';
+    }
+    const lead = attentionPlayers[0];
+    const extraCount = attentionPlayers.length - 1;
+    const suffix = extraCount > 0 ? ` e mais ${extraCount} atleta(s)` : '';
+    if (lead.hasDivergence && lead.divergenceLevel !== 'alinhada') {
+      return `Avaliar ${lead.playerName}${suffix} com a comissão: ${lead.divergenceSummary} (médica: ${lead.medicalRecommendation}, conf. ${lead.medicalConfidence}; treinador: ${lead.coachRecommendation}, conf. ${lead.coachConfidence}).`;
+    }
+    if (lead.isConfirmedFact) {
+      return `Manter acompanhamento de ${lead.playerName}${suffix} (${lead.estimatedReturnLabel || 'lesão confirmada'}) e planejar alternativas no elenco.`;
+    }
+    return `Acompanhar ${lead.playerName}${suffix} (${lead.concernLabel.toLowerCase()}, conf. ${lead.medicalConfidence}; sugestão consultiva: ${lead.medicalRecommendation}).`;
+  };
+
   const staffReports: CEOStaffReportItem[] = [
     {
       id: 'rep_coach',
@@ -760,7 +1044,7 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
         ? 'Comando Interino · Vaga Aberta'
         : `Treinador Principal · ${coach.style}`,
       specialty: 'esportivo',
-      stance: coach.isInterim ? 'ressalva' : coachStance,
+      stance: coach.isInterim ? 'ressalva' : hasSignificantDivergence ? 'ressalva' : coachStance,
       autonomyNote: coach.isInterim
         ? 'Comando temporário — contrate um treinador definitivo no setor de Staff'
         : prepared.owner.delegateLineupToCoach
@@ -768,24 +1052,26 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
           : 'Comando tático compartilhado com diretoria',
       headline: coach.isInterim
         ? `Comissão Interina no comando · ${rank}º lugar`
-        : lowFitnessCount > 0
-          ? `${rank}º lugar · ${lowFitnessCount} atleta(s) com desgaste físico`
-          : `${rank}º lugar · Elenco com moral média ${avgMorale}/100`,
+        : confirmedInjuriesCount > 0
+          ? `${rank}º lugar · ${confirmedInjuriesCount} lesão(ões) confirmada(s)${divergencesCount > 0 ? ` · ${divergencesCount} divergência(s)` : ''}`
+          : attentionPlayers.length > 0
+            ? `${rank}º lugar · ${attentionPlayers.length} alerta(s) físico(s)${divergencesCount > 0 ? ` · ${divergencesCount} divergência(s)` : ''}`
+            : lowFitnessCount > 0
+              ? `${rank}º lugar · ${lowFitnessCount} atleta(s) com desgaste físico`
+              : `${rank}º lugar · Elenco com moral média ${avgMorale}/100`,
       reportSummary:
-        latestCoachMsg?.text.slice(0, 180) ||
-        `Esquema ${club.tactics.formation} (${club.tactics.mentality}). Grupo com ${seniorSquad.length} atletas disponíveis para a semana ${prepared.currentRound}.${objectiveNote(sportingObj)}`,
+        latestCoachMsg?.text.slice(0, 180) || formatMedicalCoachSummary(),
       recommendation: coach.isInterim
         ? 'Avalie os candidatos no Mercado de Staff para contratar um treinador definitivo.'
         : sportingObj?.status === 'em_risco'
-          ? `Foco total na meta esportiva (${sportingObj.title}): priorizar titulares descansados nos próximos jogos.`
-          : lowFitnessCount >= 3
-            ? 'Ajustar carga física e avaliar rotação para preservar condição de jogo.'
-            : rank <= 4
-              ? 'Manter base tática e foco na consistência competitiva.'
-              : 'Reforçar competitividade nos setores com menor rendimento.',
+          ? `Foco total na meta esportiva (${sportingObj.title}): priorizar titulares em boa condição física.${attentionPlayers.length > 0 ? ` Atenção: ${attentionPlayers[0].playerName} (${attentionPlayers[0].concernLabel.toLowerCase()}, conf. ${attentionPlayers[0].medicalConfidence}).` : ''}`
+          : formatMedicalCoachRecommendation(),
       priority:
         coach.isInterim ||
         coachStance === 'ressalva' ||
+        confirmedInjuriesCount > 0 ||
+        hasHighOrElevatedRisk ||
+        hasSignificantDivergence ||
         lowFitnessCount >= 3 ||
         sportingObj?.status === 'em_risco'
           ? 'importante'

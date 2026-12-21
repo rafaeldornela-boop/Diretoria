@@ -2105,11 +2105,22 @@ export default function App() {
           {activeTab === 'squad' && (
             <SquadView
               season={gameState.season}
+              currentRound={gameState.currentRound}
               userClub={userClub}
               squad={userSquad}
               loanedOutPlayers={loanedOutPlayers}
               dressingRoom={gameState.behaviorSystem?.dressingRooms?.[userClub.id]}
               playersMap={gameState.players}
+              coach={gameState.owner.coach}
+              fitnessCoach={
+                gameState.owner.staff.find(
+                  (e) => e.role === 'Preparador Físico' || e.id === 'staff_fitness',
+                ) ?? null
+              }
+              healthParkActive={(gameState.town?.projects?.healthPark ?? 0) > 0}
+              lastMatchResult={gameState.lastMatchResult}
+              fixtures={gameState.fixtures}
+              worldSeed={gameState.worldSeed}
               onTalkToPlayer={(p) => handleOpenConversation('players', p.id)}
               onInspectPlayer={setInspectedPlayer}
             />
@@ -2211,10 +2222,21 @@ export default function App() {
 
             {activeTab === 'tactics' && (
               <TacticsView
+                season={gameState.season}
+                currentRound={gameState.currentRound}
                 club={userClub}
                 squad={userSquad}
                 playersMap={gameState.players}
                 coach={gameState.owner.coach}
+                fitnessCoach={
+                  gameState.owner.staff.find(
+                    (e) => e.role === 'Preparador Físico' || e.id === 'staff_fitness',
+                  ) ?? null
+                }
+                healthParkActive={(gameState.town?.projects?.healthPark ?? 0) > 0}
+                lastMatchResult={gameState.lastMatchResult}
+                fixtures={gameState.fixtures}
+                worldSeed={gameState.worldSeed}
                 delegateCoach={gameState.owner.delegateLineupToCoach}
                 onToggleDelegateCoach={handleToggleDelegateCoach}
                 onTalkToCoach={() => handleOpenConversation('coach', COACH_CONTACT_ID)}

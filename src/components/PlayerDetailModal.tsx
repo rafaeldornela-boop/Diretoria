@@ -27,6 +27,8 @@ import {
 import { CharacterPortrait, CountryFlag } from './CharacterPortrait';
 import { ClubCrest } from './ClubCrest';
 import { PlayerConversationPanel } from './PlayerConversationPanel';
+import { MedicalConditionBadge, PlayerMedicalSection } from './PlayerMedicalUI';
+import { buildPlayerMedicalViewFromState } from '../utils/medicalDisplay';
 import type { DispatchAIOperationFn } from '../ai/aiStateTransaction';
 import { isUnattachedYouth, isYouthAcademyPlayer } from '../engine/worldPopulationEngine';
 import { ORIGIN_SOURCE_LABELS } from '../engine/regionalCaptureEngine';
@@ -191,6 +193,15 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
   const externalVis =
     !isYouth && !isCaptureProspect && state && !isUserPlayer
       ? getPlayerVisibilityAssessment(state, player)
+      : null;
+  const seniorMedicalView =
+    !isYouth && !isCaptureProspect
+      ? buildPlayerMedicalViewFromState(
+          state,
+          player,
+          club?.id ?? player.clubId ?? state?.userClubId ?? 'unknown',
+          { isExternalView: !isUserPlayer },
+        )
       : null;
 
   const s = player.seasonStats;
@@ -522,12 +533,29 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                 </div>
               </div>
               <div className="bg-[#F4F7F5] border border-[#E2E8E5] rounded-xl p-3">
-                <div className="text-[11px] text-slate-500 font-sans truncate">Físico / Moral</div>
-                <div className="text-sm sm:text-base font-bold text-slate-900 mt-0.5">
-                  {player.fitness}% / {player.morale}%
+                <div className="text-[11px] text-slate-500 font-sans truncate">
+                  {seniorMedicalView ? 'Condição / Moral' : 'Físico / Moral'}
+                </div>
+                <div className="text-sm sm:text-base font-bold text-slate-900 mt-0.5 flex items-center gap-1.5 flex-wrap">
+                  {seniorMedicalView ? (
+                    <>
+                      <MedicalConditionBadge view={seniorMedicalView} surface="light" className="text-sm sm:text-base" />
+                      <span className="text-slate-400 font-normal">/</span>
+                      <span>{player.morale}%</span>
+                    </>
+                  ) : (
+                    <>
+                      {player.fitness}% / {player.morale}%
+                    </>
+                  )}
                 </div>
               </div>
             </div>
+          )}
+
+          {/* Individual Medical Intelligence Section (Senior players, Overview tab) */}
+          {activeModalTab === 'overview' && seniorMedicalView && (
+            <PlayerMedicalSection view={seniorMedicalView} />
           )}
 
           {/* Signed Contract Terms & Role Promise (Career tab) */}

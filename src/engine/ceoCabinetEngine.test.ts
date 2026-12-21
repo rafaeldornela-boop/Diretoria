@@ -681,4 +681,151 @@ describe('Etapa 4 — Gabinete do CEO (Agregação, Priorização, Autonomia e A
       !getBlockingUrgentCEODecisions(resolvedState).some((d) => d.proposalId === 'prop_last_week'),
     );
   });
+
+  it('12. Etapa 7.3B: CEO cabinet surfaces qualitative medical attention items, concern types, confidence, divergences, and non-leaking advisory recommendations', () => {
+    const base = createNewGameState('flamengo', undefined, { worldSeed: 8012 });
+    const club = base.clubs[base.userClubId];
+    const starters = club.tactics.starterIds
+      .map((id) => base.players[id])
+      .filter(Boolean);
+    assert.ok(starters.length >= 2);
+
+    const injuredStarter = starters[0];
+    const vulnerableStarter = starters[1];
+
+    const state = {
+      ...base,
+      players: {
+        ...base.players,
+        [injuredStarter.id]: {
+          ...injuredStarter,
+          fitness: 66,
+          activeInjury: {
+            id: 'inj_cab_1',
+            family: 'ligament_joint' as const,
+            severity: 'incapacitating' as const,
+            bodyArea: 'joelho',
+            label: 'Entorse no joelho',
+            origin: 'match' as const,
+            startedSeason: base.season,
+            startedRound: base.currentRound,
+            initialRounds: 5,
+            roundsRemaining: 4,
+            recoveryProgress: 0.25,
+            unavailableForMatch: true,
+            aggravationRisk: 0.5,
+          },
+        },
+        [vulnerableStarter.id]: {
+          ...vulnerableStarter,
+          fitness: 60,
+          physicalProfile: {
+            injuryProneness: 82,
+            muscleRecovery: 28,
+            impactResistance: 46,
+            jointStability: 29,
+          },
+          injuryHistory: [
+            {
+              id: 'hist_cab_1',
+              family: 'muscular' as const,
+              severity: 'incapacitating' as const,
+              bodyArea: 'posterior_coxa',
+              label: 'Estiramento muscular',
+              origin: 'training' as const,
+              season: base.season,
+              round: Math.max(1, base.currentRound - 2),
+              roundsMissed: 2,
+              clearedSeason: base.season,
+              clearedRound: Math.max(1, base.currentRound - 1),
+            },
+          ],
+        },
+      },
+      owner: {
+        ...base.owner,
+        coach: {
+          ...base.owner.coach,
+          competencies: { perception: 44, judgment: 45, execution: 62 },
+          personalityTraits: { riskAppetite: 85, patience: 35, adaptability: 45, demandingness: 84 },
+        },
+      },
+    };
+
+    const beforeState = JSON.stringify({
+      tactics: state.clubs[state.userClubId].tactics,
+      inj: state.players[injuredStarter.id].activeInjury,
+      fit: state.players[vulnerableStarter.id].fitness,
+    });
+
+    const cabinet = buildCEOCabinetData(state);
+    const overview = cabinet.snapshot.squad.medicalOverview;
+    const coachReport = cabinet.staffReports.find((r) => r.id === 'rep_coach')!;
+
+    assert.equal(overview.advisoryOnly, true);
+    assert.ok(overview.confirmedInjuriesCount >= 1);
+    assert.ok(overview.attentionPlayers.length >= 1);
+
+    const injItem = overview.attentionPlayers.find((i) => i.playerId === injuredStarter.id);
+    assert.ok(injItem, 'Confirmed injured starter must appear in CEO medicalOverview');
+    assert.equal(injItem.concernType, 'lesao_confirmada');
+    assert.equal(injItem.isConfirmedFact, true);
+    assert.ok(injItem.estimatedReturnLabel && /Retorno estimado/i.test(injItem.estimatedReturnLabel));
+    assert.ok(['baixa', 'media', 'alta'].includes(injItem.medicalConfidence));
+    assert.equal(injItem.advisoryOnly, true);
+
+    assert.ok(coachReport);
+    assert.ok(coachReport.headline.includes('lesão'));
+    assert.ok(
+      coachReport.recommendation.includes(injuredStarter.name) ||
+        coachReport.recommendation.includes(vulnerableStarter.name),
+      `Coach recommendation should name priority players instead of generic lowFitnessCount advice: ${coachReport.recommendation}`,
+    );
+
+    // Zero leakage of hidden physicalProfile attributes
+    const serialized = JSON.stringify({ overview, coachReport });
+    for (const forbidden of [
+      'physicalProfile',
+      'injuryProneness',
+      'muscleRecovery',
+      'impactResistance',
+      'jointStability',
+    ]) {
+      assert.equal(serialized.includes(forbidden), false, `Must not leak ${forbidden}`);
+    }
+
+    // Zero automatic state mutation
+    assert.equal(
+      JSON.stringify({
+        tactics: state.clubs[state.userClubId].tactics,
+        inj: state.players[injuredStarter.id].activeInjury,
+        fit: state.players[vulnerableStarter.id].fitness,
+      }),
+      beforeState,
+    );
+
+    // Legacy save compatibility (without Preparador Físico, physicalProfile, or coach competencies)
+    const legacyState = {
+      ...base,
+      owner: {
+        ...base.owner,
+        staff: base.owner.staff.filter((e) => e.role !== 'Preparador Físico' && e.id !== 'staff_fitness'),
+        coach: {
+          ...base.owner.coach,
+          competencies: undefined,
+          personalityTraits: undefined,
+        },
+      },
+      players: Object.fromEntries(
+        Object.entries(base.players).map(([id, p]) => [
+          id,
+          p.clubId === base.userClubId
+            ? { ...p, physicalProfile: undefined, activeInjury: undefined, injuryHistory: undefined }
+            : p,
+        ]),
+      ),
+    };
+    const legacyCabinet = buildCEOCabinetData(legacyState);
+    assert.equal(legacyCabinet.snapshot.squad.medicalOverview.advisoryOnly, true);
+  });
 });

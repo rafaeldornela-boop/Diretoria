@@ -1,6 +1,19 @@
 import React, { useMemo, useState } from 'react';
-import { Club, DressingRoomState, Player } from '../types/game';
+import {
+  Club,
+  ClubEmployee,
+  ClubStaffCoach,
+  DressingRoomState,
+  Fixture,
+  Player,
+} from '../types/game';
 import { CharacterPortrait } from './CharacterPortrait';
+import { MedicalAlertChip, MedicalConditionBadge } from './PlayerMedicalUI';
+import {
+  buildPlayerMedicalView,
+  extractRecentRoundMinutesMap,
+  type PlayerMedicalView,
+} from '../utils/medicalDisplay';
 import {
   formatTenScale,
   getTopAttributeHighlights,
@@ -11,11 +24,18 @@ import { MessageSquare, Search, Users } from 'lucide-react';
 
 interface SquadViewProps {
   season: number;
+  currentRound?: number;
   userClub: Club;
   squad: Player[];
   loanedOutPlayers?: Player[];
   dressingRoom?: DressingRoomState;
   playersMap?: Record<string, Player>;
+  coach?: ClubStaffCoach | null;
+  fitnessCoach?: ClubEmployee | null;
+  healthParkActive?: boolean;
+  lastMatchResult?: Fixture | null;
+  fixtures?: Fixture[];
+  worldSeed?: number;
   onTalkToPlayer: (player: Player) => void;
   onInspectPlayer: (player: Player) => void;
 }
@@ -32,11 +52,18 @@ function matchesPositionGroup(pos: Player['position'], filter: PositionFilter): 
 
 export const SquadView: React.FC<SquadViewProps> = ({
   season,
+  currentRound = 1,
   userClub,
   squad,
   loanedOutPlayers = [],
   dressingRoom,
   playersMap,
+  coach = null,
+  fitnessCoach = null,
+  healthParkActive = false,
+  lastMatchResult = null,
+  fixtures,
+  worldSeed,
   onTalkToPlayer,
   onInspectPlayer,
 }) => {
@@ -47,6 +74,35 @@ export const SquadView: React.FC<SquadViewProps> = ({
     () => new Set(userClub.tactics.starterIds),
     [userClub.tactics.starterIds],
   );
+
+  const medicalViews = useMemo(() => {
+    const recentMinutes = extractRecentRoundMinutesMap({
+      lastMatchResult,
+      fixtures,
+      clubId: userClub.id,
+      season,
+      currentRound,
+    });
+    const map = new Map<string, PlayerMedicalView>();
+    for (const p of squad) {
+      map.set(
+        p.id,
+        buildPlayerMedicalView({
+          player: p,
+          clubId: userClub.id,
+          season,
+          round: currentRound,
+          trainingLevel: userClub.facilities?.training ?? 2,
+          healthParkActive,
+          fitnessCoach,
+          coach,
+          recentMatchMinutes: recentMinutes[p.id] ?? 0,
+          worldSeed,
+        }),
+      );
+    }
+    return map;
+  }, [squad, userClub, season, currentRound, healthParkActive, fitnessCoach, coach, lastMatchResult, fixtures, worldSeed]);
 
   const avgAge = useMemo(() => {
     if (squad.length === 0) return '—';
@@ -187,8 +243,14 @@ export const SquadView: React.FC<SquadViewProps> = ({
                     : '—';
                 const topQuals = getTopAttributeHighlights(p, 1);
                 const isLoanedIn = p.activeLoan?.loanClubId === userClub.id;
+                const medView = medicalViews.get(p.id);
                 return (
-                  <div key={p.id} className="p-3.5 space-y-2.5">
+                  <div
+                    key={p.id}
+                    className={`p-3.5 space-y-2.5 ${
+                      medView?.hasUnavailableInjury ? 'bg-rose-50/40' : ''
+                    }`}
+                  >
                     <div className="flex items-center justify-between gap-3">
                       <button
                         type="button"
@@ -228,6 +290,7 @@ export const SquadView: React.FC<SquadViewProps> = ({
                                 · Função em risco
                               </span>
                             ) : null}
+                            {medView && <MedicalAlertChip view={medView} surface="light" />}
                           </div>
                           <div className="text-[11px] text-slate-500 truncate mt-0.5">
                             <span
@@ -253,8 +316,14 @@ export const SquadView: React.FC<SquadViewProps> = ({
                     </div>
 
                     <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
-                      <div className="flex items-center gap-3 text-slate-700">
-                        <span>Fís {p.fitness}%</span>
+                      <div className="flex items-center gap-3 text-slate-700 flex-wrap">
+                        <span>
+                          {medView ? (
+                            <MedicalConditionBadge view={medView} surface="light" />
+                          ) : (
+                            '—'
+                          )}
+                        </span>
                         <span>G {p.seasonStats.goals}</span>
                         <span>A {p.seasonStats.assists}</span>
                         <span className="text-emerald-700">{formatMoney(p.marketValue)}</span>
@@ -283,7 +352,7 @@ export const SquadView: React.FC<SquadViewProps> = ({
                     <th className="py-2.5 px-2.5 font-semibold">Pos</th>
                     <th className="py-2.5 px-2.5 font-semibold">Perfil & Qualidades (0–10)</th>
                     <th className="py-2.5 px-2.5 font-semibold text-right">Idade</th>
-                    <th className="py-2.5 px-2.5 font-semibold text-right">Físico</th>
+                    <th className="py-2.5 px-2.5 font-semibold text-right">Condição</th>
                     <th className="py-2.5 px-2.5 font-semibold text-right">G / A</th>
                     <th className="py-2.5 px-2.5 font-semibold text-right">Nota</th>
                     <th className="py-2.5 px-2.5 font-semibold text-right">Valor</th>
@@ -301,8 +370,16 @@ export const SquadView: React.FC<SquadViewProps> = ({
                         : '—';
                     const topQuals = getTopAttributeHighlights(p, 2);
                     const isLoanedIn = p.activeLoan?.loanClubId === userClub.id;
+                    const medView = medicalViews.get(p.id);
                     return (
-                      <tr key={p.id} className="hover:bg-[#F8FAF9] transition-colors">
+                      <tr
+                        key={p.id}
+                        className={`transition-colors ${
+                          medView?.hasUnavailableInjury
+                            ? 'bg-rose-50/40 hover:bg-rose-50/70'
+                            : 'hover:bg-[#F8FAF9]'
+                        }`}
+                      >
                         <td className="py-2.5 px-4 font-sans">
                           <button
                             type="button"
@@ -335,6 +412,7 @@ export const SquadView: React.FC<SquadViewProps> = ({
                                   · Função em risco
                                 </span>
                               ) : null}
+                              {medView && <MedicalAlertChip view={medView} surface="light" />}
                             </div>
                             <div className="text-[11px] text-slate-500">
                               {p.nationality} ·{' '}
@@ -368,7 +446,13 @@ export const SquadView: React.FC<SquadViewProps> = ({
                           </div>
                         </td>
                         <td className="py-2.5 px-2.5 text-right">{p.age}</td>
-                        <td className="py-2.5 px-2.5 text-right">{p.fitness}%</td>
+                        <td className="py-2.5 px-2.5 text-right">
+                          {medView ? (
+                            <MedicalConditionBadge view={medView} surface="light" className="text-[11px]" />
+                          ) : (
+                            '—'
+                          )}
+                        </td>
                         <td className="py-2.5 px-2.5 text-right">
                           {p.seasonStats.goals} / {p.seasonStats.assists}
                         </td>

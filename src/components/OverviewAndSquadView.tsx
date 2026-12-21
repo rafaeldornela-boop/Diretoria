@@ -1,8 +1,23 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
-import { Club, Fixture, LeagueStanding, NewsArticle, Player, TownState } from '../types/game';
+import {
+  Club,
+  ClubEmployee,
+  ClubStaffCoach,
+  Fixture,
+  LeagueStanding,
+  NewsArticle,
+  Player,
+  TownState,
+} from '../types/game';
 import { ClubCrest } from './ClubCrest';
 import { CharacterPortrait } from './CharacterPortrait';
+import { MedicalAlertChip, MedicalConditionBadge } from './PlayerMedicalUI';
+import {
+  buildPlayerMedicalView,
+  extractRecentRoundMinutesMap,
+  type PlayerMedicalView,
+} from '../utils/medicalDisplay';
 import { TOWN_TIER_LABELS } from '../engine/hometownEngine';
 import {
   formatTenScale,
@@ -27,6 +42,10 @@ interface OverviewAndSquadViewProps {
   town: TownState;
   ownerName: string;
   coachName: string;
+  coach?: ClubStaffCoach | null;
+  fitnessCoach?: ClubEmployee | null;
+  fixtures?: Fixture[];
+  worldSeed?: number;
   pendingProposalsCount: number;
   delegateCoach: boolean;
   newsFeed: NewsArticle[];
@@ -56,6 +75,10 @@ export const OverviewAndSquadView: React.FC<OverviewAndSquadViewProps> = ({
   town,
   ownerName,
   coachName,
+  coach = null,
+  fitnessCoach = null,
+  fixtures,
+  worldSeed,
   pendingProposalsCount,
   delegateCoach,
   newsFeed,
@@ -79,6 +102,37 @@ export const OverviewAndSquadView: React.FC<OverviewAndSquadViewProps> = ({
     if (aStart !== bStart) return bStart - aStart;
     return b.overall - a.overall;
   });
+
+  const medicalViews = useMemo(() => {
+    const recentMinutes = extractRecentRoundMinutesMap({
+      lastMatchResult: lastMatch,
+      fixtures,
+      clubId: userClub.id,
+      season,
+      currentRound,
+    });
+    const healthParkActive = (town?.projects?.healthPark ?? 0) > 0;
+    const trainingLevel = userClub.facilities?.training ?? 2;
+    const map = new Map<string, PlayerMedicalView>();
+    for (const p of squad) {
+      map.set(
+        p.id,
+        buildPlayerMedicalView({
+          player: p,
+          clubId: userClub.id,
+          season,
+          round: currentRound,
+          trainingLevel,
+          healthParkActive,
+          fitnessCoach,
+          coach,
+          recentMatchMinutes: recentMinutes[p.id] ?? 0,
+          worldSeed,
+        }),
+      );
+    }
+    return map;
+  }, [squad, userClub.id, userClub.facilities?.training, season, currentRound, town?.projects?.healthPark, fitnessCoach, coach, lastMatch, fixtures, worldSeed]);
 
   return (
     <div className="space-y-6">
@@ -421,8 +475,12 @@ export const OverviewAndSquadView: React.FC<OverviewAndSquadViewProps> = ({
                 : '—';
             const topQuals = getTopAttributeHighlights(p, 1);
             const isLoanedIn = p.activeLoan?.loanClubId === userClub.id;
+            const medView = medicalViews.get(p.id)!;
             return (
-              <div key={p.id} className="p-3.5 space-y-2.5">
+              <div
+                key={p.id}
+                className={`p-3.5 space-y-2.5 ${medView.hasUnavailableInjury ? 'bg-rose-500/5' : ''}`}
+              >
                 <div className="flex items-center justify-between gap-3">
                   <button
                     type="button"
@@ -449,6 +507,7 @@ export const OverviewAndSquadView: React.FC<OverviewAndSquadViewProps> = ({
                             Emprestado
                           </span>
                         )}
+                        <MedicalAlertChip view={medView} surface="dark" compact />
                       </div>
                       <div className="text-[11px] text-slate-400 truncate mt-0.5">
                         <span className={isStarter ? 'text-emerald-400 font-semibold' : 'text-slate-400'}>
@@ -468,8 +527,8 @@ export const OverviewAndSquadView: React.FC<OverviewAndSquadViewProps> = ({
                 </div>
 
                 <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
-                  <div className="flex items-center gap-3 text-slate-300">
-                    <span>Fís {p.fitness}%</span>
+                  <div className="flex items-center gap-3 text-slate-300 flex-wrap">
+                    <MedicalConditionBadge view={medView} surface="dark" />
                     <span>G {p.seasonStats.goals}</span>
                     <span>A {p.seasonStats.assists}</span>
                     <span className="text-emerald-400">{formatMoney(p.marketValue)}</span>
@@ -497,7 +556,7 @@ export const OverviewAndSquadView: React.FC<OverviewAndSquadViewProps> = ({
                 <th className="py-2.5 px-2.5 font-semibold">Pos</th>
                 <th className="py-2.5 px-2.5 font-semibold">Perfil & Qualidades (0–10)</th>
                 <th className="py-2.5 px-2.5 font-semibold text-right">Idade</th>
-                <th className="py-2.5 px-2.5 font-semibold text-right">Físico</th>
+                <th className="py-2.5 px-2.5 font-semibold text-right">Condição</th>
                 <th className="py-2.5 px-2.5 font-semibold text-right">G / A</th>
                 <th className="py-2.5 px-2.5 font-semibold text-right">Nota</th>
                 <th className="py-2.5 px-2.5 font-semibold text-right">Valor</th>
@@ -513,10 +572,15 @@ export const OverviewAndSquadView: React.FC<OverviewAndSquadViewProps> = ({
                     : '—';
                 const topQuals = getTopAttributeHighlights(p, 2);
                 const isLoanedIn = p.activeLoan?.loanClubId === userClub.id;
+                const medView = medicalViews.get(p.id)!;
                 return (
                   <tr
                     key={p.id}
-                    className="hover:bg-white/[0.03] transition-colors"
+                    className={`transition-colors ${
+                      medView.hasUnavailableInjury
+                        ? 'bg-rose-500/8 hover:bg-rose-500/12'
+                        : 'hover:bg-white/[0.03]'
+                    }`}
                   >
                     <td className="py-2.5 px-4 font-sans">
                       <button
@@ -531,6 +595,7 @@ export const OverviewAndSquadView: React.FC<OverviewAndSquadViewProps> = ({
                               Emprestado ({p.activeLoan?.originClubName})
                             </span>
                           )}
+                          <MedicalAlertChip view={medView} surface="dark" compact />
                         </div>
                         <div className="text-[11px] text-slate-400">
                           {p.nationality} · {p.specialTraits?.[0] || p.trait}
@@ -565,7 +630,9 @@ export const OverviewAndSquadView: React.FC<OverviewAndSquadViewProps> = ({
                       </div>
                     </td>
                     <td className="py-2.5 px-2.5 text-right">{p.age}</td>
-                    <td className="py-2.5 px-2.5 text-right">{p.fitness}%</td>
+                    <td className="py-2.5 px-2.5 text-right">
+                      <MedicalConditionBadge view={medView} surface="dark" className="text-[11px]" />
+                    </td>
                     <td className="py-2.5 px-2.5 text-right">
                       {p.seasonStats.goals} / {p.seasonStats.assists}
                     </td>

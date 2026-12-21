@@ -1,7 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import {
   Club,
+  ClubEmployee,
   ClubStaffCoach,
+  Fixture,
   Player,
   PlayerRole,
   TacticsConfig,
@@ -13,13 +15,27 @@ import {
   getPositionFitFactor,
 } from '../engine/tacticsEngine';
 import { formatTenScale, getTopAttributeHighlights } from '../engine/playerIdentityEngine';
+import { MedicalAlertChip, MedicalConditionBadge } from './PlayerMedicalUI';
+import {
+  buildPlayerMedicalView,
+  extractRecentRoundMinutesMap,
+  RECOMMENDATION_LABELS,
+  type PlayerMedicalView,
+} from '../utils/medicalDisplay';
 import { Activity, MessageSquare, X } from 'lucide-react';
 
 interface TacticsViewProps {
+  season?: number;
+  currentRound?: number;
   club: Club;
   squad: Player[];
   playersMap: Record<string, Player>;
   coach: ClubStaffCoach;
+  fitnessCoach?: ClubEmployee | null;
+  healthParkActive?: boolean;
+  lastMatchResult?: Fixture | null;
+  fixtures?: Fixture[];
+  worldSeed?: number;
   delegateCoach: boolean;
   onToggleDelegateCoach: () => void;
   onTalkToCoach: () => void;
@@ -43,10 +59,17 @@ const ALL_ROLES: PlayerRole[] = [
 ];
 
 export const TacticsView: React.FC<TacticsViewProps> = ({
+  season = 1,
+  currentRound = 1,
   club,
   squad,
   playersMap,
   coach,
+  fitnessCoach = null,
+  healthParkActive = false,
+  lastMatchResult = null,
+  fixtures,
+  worldSeed,
   onTalkToCoach,
   onUpdateTactics,
 }) => {
@@ -60,6 +83,35 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
     () => computeTacticalMetrics(tactics, playersMap),
     [tactics, playersMap],
   );
+
+  const medicalViews = useMemo(() => {
+    const recentMinutes = extractRecentRoundMinutesMap({
+      lastMatchResult,
+      fixtures,
+      clubId: club.id,
+      season,
+      currentRound,
+    });
+    const map = new Map<string, PlayerMedicalView>();
+    for (const p of squad) {
+      map.set(
+        p.id,
+        buildPlayerMedicalView({
+          player: p,
+          clubId: club.id,
+          season,
+          round: currentRound,
+          trainingLevel: club.facilities?.training ?? 2,
+          healthParkActive,
+          fitnessCoach,
+          coach,
+          recentMatchMinutes: recentMinutes[p.id] ?? 0,
+          worldSeed,
+        }),
+      );
+    }
+    return map;
+  }, [squad, club, season, currentRound, healthParkActive, fitnessCoach, coach, lastMatchResult, fixtures, worldSeed]);
 
   const slotCoords = useMemo(
     () => slots.map((s) => getAdjustedSlotCoordinates(s, tactics)),
@@ -211,6 +263,14 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
               const fit = player ? getPositionFitFactor(player, slot.position) : 1;
               const isSelected = selectedSlotIdx === idx;
               const topSkill = player ? getTopAttributeHighlights(player, 1)[0] : null;
+              const medView = player ? medicalViews.get(player.id) : undefined;
+              const dotColor = medView?.hasUnavailableInjury
+                ? 'bg-rose-500 border-white'
+                : medView?.badge.kind === 'confirmed_discomfort' || medView?.badge.kind === 'risk'
+                  ? 'bg-amber-400 border-white'
+                  : medView?.badge.kind === 'divergence'
+                    ? 'bg-indigo-400 border-white'
+                    : null;
 
               return (
                 <button
@@ -228,23 +288,33 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
                   }`}
                   title={
                     player
-                      ? `${player.name} (${player.position} · ${player.playingProfile}${topSkill ? ` · ${topSkill.label} ${formatTenScale(topSkill.value)}` : ''})`
+                      ? `${player.name} (${player.position} · ${player.playingProfile}${topSkill ? ` · ${topSkill.label} ${formatTenScale(topSkill.value)}` : ''}${medView?.badge.title ? ` · ${medView.badge.title}` : ''})`
                       : slot.label
                   }
                 >
-                  <div
-                    className={`w-9 h-9 rounded-full flex items-center justify-center font-mono text-[11px] font-bold border-2 shadow-lg transition-transform ${
-                      isSelected
-                        ? 'scale-115 border-amber-400 bg-amber-500 text-slate-950'
-                        : fit < 0.85
-                          ? 'border-amber-400 bg-white text-amber-700'
-                          : 'border-white bg-[#F4F7F5] text-slate-900 group-hover:scale-105'
-                    }`}
-                    style={{
-                      backgroundColor: isSelected ? undefined : club.primaryColor,
-                    }}
-                  >
-                    {player ? player.position : slot.label}
+                  <div className="relative">
+                    <div
+                      className={`w-9 h-9 rounded-full flex items-center justify-center font-mono text-[11px] font-bold border-2 shadow-lg transition-transform ${
+                        isSelected
+                          ? 'scale-115 border-amber-400 bg-amber-500 text-slate-950'
+                          : medView?.hasUnavailableInjury
+                            ? 'border-rose-400 bg-[#F4F7F5] text-slate-900'
+                            : fit < 0.85
+                              ? 'border-amber-400 bg-white text-amber-700'
+                              : 'border-white bg-[#F4F7F5] text-slate-900 group-hover:scale-105'
+                      }`}
+                      style={{
+                        backgroundColor: isSelected ? undefined : club.primaryColor,
+                      }}
+                    >
+                      {player ? player.position : slot.label}
+                    </div>
+                    {dotColor && (
+                      <span
+                        aria-label={medView?.badge.label}
+                        className={`w-2.5 h-2.5 rounded-full border ${dotColor} absolute -top-0.5 -right-0.5 shadow-sm`}
+                      />
+                    )}
                   </div>
                   <span className="mt-0.5 px-1.5 py-0.5 rounded bg-slate-900/90 text-[11px] font-semibold text-white whitespace-nowrap max-w-[78px] truncate">
                     {player ? player.name.split(' ').slice(-1)[0] : slot.label}
@@ -338,17 +408,44 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
                     ))}
                   </div>
 
-                  <div className="flex items-center justify-between text-[10px] text-slate-300 font-mono tabular-nums">
+                  <div className="flex items-center justify-between gap-2 text-[10px] text-slate-300 font-mono tabular-nums">
                     <span>
                       Nota:{' '}
                       <strong className="text-amber-300">
                         {avgRating ?? '—'}
                       </strong>
                     </span>
-                    <span>
-                      Físico: <strong className="text-white">{player.fitness}%</strong>
+                    <span className="inline-flex items-center gap-1">
+                      Condição:{' '}
+                      {(() => {
+                        const mv = medicalViews.get(player.id);
+                        return mv ? (
+                          <MedicalConditionBadge view={mv} surface="dark" className="text-[10px]" />
+                        ) : (
+                          '—'
+                        );
+                      })()}
                     </span>
                   </div>
+                  {(() => {
+                    const mv = medicalViews.get(player.id);
+                    if (!mv || !mv.needsAttention) return null;
+                    return (
+                      <div className="pt-1.5 border-t border-white/10 space-y-1 text-[10px]">
+                        <div className="flex items-center justify-between gap-1.5">
+                          <MedicalAlertChip view={mv} surface="dark" />
+                          <span className="text-slate-300 truncate">
+                            {RECOMMENDATION_LABELS[mv.medicalAssessment.recommendation]}
+                          </span>
+                        </div>
+                        {mv.medicalAssessment.confirmedInjury?.estimatedReturn && (
+                          <div className="text-rose-200 leading-snug">
+                            {mv.medicalAssessment.confirmedInjury.estimatedReturn.label}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               );
             })()}
@@ -390,21 +487,37 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
             <div className="space-y-1.5 max-h-[240px] overflow-y-auto pr-1">
               {reservePool.map((p) => {
                 const topSkill = getTopAttributeHighlights(p, 1)[0];
+                const medView = medicalViews.get(p.id);
                 return (
                   <button
                     key={p.id}
                     type="button"
                     disabled={selectedSlotIdx === null}
                     onClick={() => handleBenchSwap(p.id)}
-                    className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#F4F7F5] border border-[#E2E8E5] hover:border-emerald-500/60 disabled:opacity-75 text-xs cursor-pointer transition-colors"
+                    className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg border hover:border-emerald-500/60 disabled:opacity-75 text-xs cursor-pointer transition-colors ${
+                      medView?.hasUnavailableInjury
+                        ? 'bg-rose-50/60 border-rose-200'
+                        : 'bg-[#F4F7F5] border-[#E2E8E5]'
+                    }`}
                   >
                     <div className="flex items-center gap-2 min-w-0">
                       <span className="font-mono text-[11px] text-slate-500 w-7 text-left shrink-0">
                         {p.position}
                       </span>
                       <div className="min-w-0 text-left">
-                        <div className="text-slate-900 font-medium truncate">{p.name}</div>
-                        <div className="text-[10px] text-slate-500 truncate">{p.playingProfile}</div>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-slate-900 font-medium truncate">{p.name}</span>
+                          {medView && <MedicalAlertChip view={medView} surface="light" compact />}
+                        </div>
+                        <div className="text-[10px] text-slate-500 truncate flex items-center gap-1.5">
+                          <span className="truncate">{p.playingProfile}</span>
+                          {medView && (
+                            <>
+                              <span>·</span>
+                              <MedicalConditionBadge view={medView} surface="light" className="text-[10px]" />
+                            </>
+                          )}
+                        </div>
                       </div>
                     </div>
                     <span className="font-mono text-[11px] font-semibold text-emerald-700 tabular-nums shrink-0">

@@ -630,3 +630,193 @@ test('9. Legacy save compatibility (without staffAI) and strict schema validatio
   );
   assert.equal(badMeeting.ok, false);
 });
+
+test('10. Etapa 7.3B: confirmed senior injuries, medical & coach assessments, divergences, and non-leakage reach staffAI context and prompts', () => {
+  const base = makeFreshState('fla');
+  const club = base.clubs[base.userClubId];
+  const starters = club.tactics.starterIds
+    .map((id) => base.players[id])
+    .filter(Boolean);
+  assert.ok(starters.length >= 3);
+
+  const injuredStarter = starters[0];
+  const riskyStarter = starters[1];
+
+  const players = {
+    ...base.players,
+    [injuredStarter.id]: {
+      ...injuredStarter,
+      fitness: 68,
+      activeInjury: {
+        id: 'inj_sen_test_1',
+        family: 'muscular' as const,
+        severity: 'incapacitating' as const,
+        bodyArea: 'posterior_coxa',
+        label: 'Estiramento no posterior da coxa',
+        origin: 'training' as const,
+        startedSeason: base.season,
+        startedRound: Math.max(1, base.currentRound - 1),
+        initialRounds: 4,
+        roundsRemaining: 3,
+        recoveryProgress: 0.4,
+        unavailableForMatch: true,
+        aggravationRisk: 0.45,
+      },
+    },
+    [riskyStarter.id]: {
+      ...riskyStarter,
+      fitness: 62,
+      physicalProfile: {
+        injuryProneness: 81,
+        muscleRecovery: 27,
+        impactResistance: 43,
+        jointStability: 31,
+      },
+      injuryHistory: [
+        {
+          id: 'hist_sen_1',
+          family: 'muscular' as const,
+          severity: 'incapacitating' as const,
+          bodyArea: 'posterior_coxa',
+          label: 'Lesão muscular anterior',
+          origin: 'training' as const,
+          season: base.season,
+          round: Math.max(1, base.currentRound - 3),
+          roundsMissed: 2,
+          clearedSeason: base.season,
+          clearedRound: Math.max(1, base.currentRound - 1),
+        },
+      ],
+    },
+  };
+
+  const state = {
+    ...base,
+    players,
+    owner: {
+      ...base.owner,
+      coach: {
+        ...base.owner.coach,
+        competencies: { perception: 42, judgment: 44, execution: 60 },
+        personalityTraits: { riskAppetite: 84, patience: 35, adaptability: 45, demandingness: 86 },
+      },
+    },
+  };
+
+  const stateSnapshotBefore = JSON.stringify({
+    tactics: state.clubs[state.userClubId].tactics,
+    inj: state.players[injuredStarter.id].activeInjury,
+    fit: state.players[riskyStarter.id].fitness,
+  });
+
+  const snap = buildStaffContextSnapshot(state, 'staff_fitness');
+  const med = snap.squadSummary.medicalIntelligence;
+
+  // Senior confirmed injury MUST be present and marked as a fact (no longer omitted!)
+  assert.ok(snap.squadSummary.injuredSeniorPlayers.length >= 1);
+  assert.ok(
+    snap.squadSummary.injuredSeniorPlayers.some((line) => line.includes(injuredStarter.name)),
+    'Senior injured player must appear in injuredSeniorPlayers',
+  );
+  assert.ok(
+    snap.squadSummary.injuredSeniorPlayers.some((line) => /fato confirmado/i.test(line) && /Retorno estimado/i.test(line)),
+    'Confirmed senior injury must state fact status and estimated return window',
+  );
+  assert.ok(
+    !snap.missingDataNotes.some((n) => /Não há lesões médicas/i.test(n)),
+    'missingDataNotes must not claim no injuries when a senior player has an active injury',
+  );
+
+  // Medical and coach assessments + divergence must be structured and advisory-only
+  assert.equal(med.advisoryOnly, true);
+  assert.ok(med.confirmedSeniorInjuries.some((e) => e.playerId === injuredStarter.id && e.confirmedInjury?.isFact));
+  assert.ok(med.riskAlerts.length >= 1, 'Expected qualitative risk alerts for vulnerable player');
+  const riskyEntry = med.riskAlerts.find((e) => e.playerId === riskyStarter.id);
+  assert.ok(riskyEntry, 'Risky starter should appear in riskAlerts');
+  assert.ok(['baixa', 'media', 'alta'].includes(riskyEntry.medicalConfidence));
+  assert.ok(['baixa', 'media', 'alta'].includes(riskyEntry.coachConfidence));
+  assert.equal(riskyEntry.advisoryOnly, true);
+
+  // Prompts for Preparador Físico, Coach and Technical Meeting include senior injuries & estimates
+  const fitnessPayload = buildStaffDialoguePromptPayload(state, 'staff_fitness', 'Como está a situação médica?')!;
+  const coachPayload = buildStaffDialoguePromptPayload(state, COACH_CONTACT_ID, 'Alguma preocupação física?')!;
+  const meetingPayload = buildTechnicalMeetingPromptPayload(state, {
+    topicId: 'problemas_fisicos',
+    participantIds: getClubStaffMembers(state).map((m) => m.staffId),
+  })!;
+
+  assert.match(fitnessPayload.prompt, /Lesões profissionais ativas \(confirmadas\):/);
+  assert.match(fitnessPayload.prompt, /Avaliações médicas \(estimativas consultivas, não fatos\):/);
+  assert.match(fitnessPayload.prompt, /Percepção do treinador \(comparativo consultivo\):/);
+  assert.match(fitnessPayload.prompt, /Divergências médico vs treinador:/);
+  assert.match(fitnessPayload.prompt, new RegExp(injuredStarter.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.match(coachPayload.prompt, /Lesões profissionais ativas \(confirmadas\):/);
+  assert.match(coachPayload.prompt, /Percepção física do treinador \(estimativas\):/);
+  assert.match(meetingPayload.prompt, /Lesões prof\. \(confirmadas\):/);
+  assert.ok(
+    meetingPayload.prompt.length + meetingPayload.systemInstruction.length <=
+      DEFAULT_AI_USAGE_LIMITS.maxPromptChars,
+    'Technical Meeting prompt must stay within maxPromptChars after medical intelligence integration',
+  );
+
+  // Zero leakage of hidden physicalProfile field names or raw internal numbers
+  const serializedMed = JSON.stringify(med);
+  for (const forbidden of [
+    'physicalProfile',
+    'injuryProneness',
+    'muscleRecovery',
+    'impactResistance',
+    'jointStability',
+  ]) {
+    assert.equal(serializedMed.includes(forbidden), false, `Must not leak ${forbidden}`);
+    assert.equal(fitnessPayload.prompt.includes(forbidden), false, `Prompt must not leak ${forbidden}`);
+  }
+
+  // Zero automatic mutation of tactics, injuries, or fitness
+  assert.equal(
+    JSON.stringify({
+      tactics: state.clubs[state.userClubId].tactics,
+      inj: state.players[injuredStarter.id].activeInjury,
+      fit: state.players[riskyStarter.id].fitness,
+    }),
+    stateSnapshotBefore,
+  );
+});
+
+test('11. Etapa 7.3B: legacy saves without Preparador Físico, physicalProfile, or coach competencies remain safe in staffAI', () => {
+  const base = makeFreshState('vas');
+  const legacyPlayers = Object.fromEntries(
+    Object.entries(base.players).map(([id, p]) => [
+      id,
+      p.clubId === base.userClubId
+        ? { ...p, physicalProfile: undefined, activeInjury: undefined, injuryHistory: undefined }
+        : p,
+    ]),
+  );
+  const legacyState = {
+    ...base,
+    players: legacyPlayers,
+    owner: {
+      ...base.owner,
+      staff: base.owner.staff.filter((e) => e.role !== 'Preparador Físico' && e.id !== 'staff_fitness'),
+      coach: {
+        ...base.owner.coach,
+        competencies: undefined,
+        personalityTraits: undefined,
+      },
+    },
+    town: {
+      ...base.town,
+      projects: {
+        ...base.town.projects,
+        healthPark: 0,
+      },
+    },
+  };
+
+  const snap = buildStaffContextSnapshot(legacyState, COACH_CONTACT_ID);
+  assert.equal(snap.squadSummary.medicalIntelligence.hasFitnessCoach, false);
+  assert.equal(snap.squadSummary.medicalIntelligence.advisoryOnly, true);
+  assert.ok(snap.squadSummary.medicalIntelligence.totalAssessed > 0);
+});
+
