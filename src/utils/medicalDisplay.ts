@@ -133,6 +133,24 @@ export function extractSeniorFitnessCoach(
   );
 }
 
+export function extractClubDoctor(
+  staff: ClubEmployee[] | undefined | null,
+): ClubEmployee | null {
+  if (!Array.isArray(staff)) return null;
+  return (
+    staff.find((e) => e.role === 'Médico do Clube' || e.id === 'staff_doctor') ?? null
+  );
+}
+
+export function extractClubPhysio(
+  staff: ClubEmployee[] | undefined | null,
+): ClubEmployee | null {
+  if (!Array.isArray(staff)) return null;
+  return (
+    staff.find((e) => e.role === 'Fisioterapeuta' || e.id === 'staff_physio') ?? null
+  );
+}
+
 export function extractRecentRoundMinutesMap(params: {
   lastMatchResult?: Fixture | null;
   fixtures?: Fixture[];
@@ -272,8 +290,10 @@ export interface BuildPlayerMedicalViewParams {
   season?: number;
   round?: number;
   trainingLevel?: number;
-  healthParkActive?: boolean;
+  healthParkLevel?: number;
   fitnessCoach?: Pick<ClubEmployee, 'name' | 'rating' | 'trust' | 'specialty'> | null;
+  doctor?: Pick<ClubEmployee, 'name' | 'rating' | 'trust' | 'specialty'> | null;
+  physio?: Pick<ClubEmployee, 'name' | 'rating' | 'trust' | 'specialty'> | null;
   coach?: Partial<ClubStaffCoach> | null;
   recentMatchMinutes?: number;
   worldSeed?: number;
@@ -293,8 +313,10 @@ export function buildPlayerMedicalView(
     round,
     clubId: params.clubId,
     trainingLevel: isExternalView ? 1 : (params.trainingLevel ?? 2),
-    healthParkActive: isExternalView ? false : Boolean(params.healthParkActive),
+    healthParkLevel: isExternalView ? 0 : (params.healthParkLevel ?? 0),
     fitnessCoach: isExternalView ? null : (params.fitnessCoach ?? null),
+    doctor: isExternalView ? null : (params.doctor ?? null),
+    physio: isExternalView ? null : (params.physio ?? null),
     coach: isExternalView ? null : (params.coach ?? null),
     recentMatchMinutes: isExternalView ? 0 : (params.recentMatchMinutes ?? 0),
     worldSeed: params.worldSeed,
@@ -354,8 +376,10 @@ export function buildPlayerMedicalViewFromState(
     season: state.season,
     round: state.currentRound,
     trainingLevel: options?.trainingLevel ?? club?.facilities?.training ?? 2,
-    healthParkActive: (state.town?.projects?.healthPark ?? 0) > 0,
+    healthParkLevel: state.town?.projects?.healthPark ?? 0,
     fitnessCoach: extractSeniorFitnessCoach(state.owner?.staff),
+    doctor: extractClubDoctor(state.owner?.staff),
+    physio: extractClubPhysio(state.owner?.staff),
     coach: state.owner?.coach ?? null,
     recentMatchMinutes: recentMinutesMap[player.id] ?? 0,
     worldSeed: state.worldSeed,

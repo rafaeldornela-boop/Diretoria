@@ -313,6 +313,26 @@ export function getTopicsForContact(
         },
       ];
 
+    case 'Médico do Clube':
+      return [
+        {
+          id: 'staff_doc_report',
+          label: 'Pedir boletim clínico do departamento',
+          tone: 'estrategia',
+          description: 'Revisar situação das lesões confirmadas e capacidade de avaliação médica do clube.',
+        },
+      ];
+
+    case 'Fisioterapeuta':
+      return [
+        {
+          id: 'staff_physio_report',
+          label: 'Avaliar recondicionamento e recorrências',
+          tone: 'estrategia',
+          description: 'Acompanhar atletas em transição pós-lesão e cuidados preventivos contra recaídas.',
+        },
+      ];
+
     case 'Chefe de Olheiros':
       return [
         {
@@ -885,6 +905,27 @@ export function executePresidentConversation(
       }
       emp.trust = clamp(emp.trust + 4, 10, 100);
       impactSummary = 'Moral competitiva +5 · Físico temporário -4% · Confiança +4';
+    } else if (topicId === 'staff_doc_report') {
+      const injuredCount = userSquadIds.filter((id) => {
+        const pl = nextPlayers[id];
+        return Boolean(pl?.activeInjury && pl.activeInjury.roundsRemaining > 0);
+      }).length;
+      presidentLine = `${emp.name}, qual o panorama clínico do nosso elenco profissional nesta semana?`;
+      contactReply =
+        injuredCount > 0
+          ? `Acompanhamos ${injuredCount} atleta(s) com lesão confirmada no departamento médico. Seguimos critérios clínicos antes de qualquer liberação.`
+          : `Nenhuma lesão profissional confirmada no momento, Presidente. Seguimos monitorando sinais preventivos com a preparação física e fisioterapia.`;
+      emp.trust = clamp(emp.trust + 5, 10, 100);
+      impactSummary = `Boletim clínico atualizado (${injuredCount} lesão(ões) ativa(s)) · Confiança +5`;
+    } else if (topicId === 'staff_physio_report') {
+      const historyWatch = userSquadIds.filter((id) => {
+        const pl = nextPlayers[id];
+        return Array.isArray(pl?.injuryHistory) && pl.injuryHistory.length > 0;
+      }).length;
+      presidentLine = `${emp.name}, como está o andamento do recondicionamento e a atenção às recorrências?`;
+      contactReply = `Mantemos acompanhamento individualizado em ${historyWatch} atleta(s) com histórico clínico registrado. A meta é garantir transição progressiva e segura de minutos.`;
+      emp.trust = clamp(emp.trust + 5, 10, 100);
+      impactSummary = `Relatório de reabilitação entregue (${historyWatch} em acompanhamento) · Confiança +5`;
     } else if (topicId === 'staff_scout_accelerate') {
       presidentLine = `${emp.name}, preciso acelerar a descoberta de talentos. Mobilize todos os nossos olheiros.`;
       contactReply = `Equipe em campo, Presidente! Já antecipamos +35% do cronograma de relatórios nas regiões monitoradas.`;

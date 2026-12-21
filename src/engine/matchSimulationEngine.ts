@@ -49,6 +49,7 @@ import type {
   CoachTeamSnapshot,
   CoachEvaluationTrigger,
   OpponentObservedSignals,
+  PreMatchMedicalAdvisory,
   ReadonlyCoachMatchSnapshot,
 } from '../types/coachDecision';
 import {
@@ -114,6 +115,9 @@ export interface MatchSimulationContext {
   awayBehavioral?: MatchBehavioralModifiers;
   homeCoach?: CoachMatchProfile;
   awayCoach?: CoachMatchProfile;
+  /** Optional frozen pre-match medical advisories (read-only; zero recalculation or RNG use). */
+  homePreMatchMedicalAdvisories?: Readonly<Record<string, PreMatchMedicalAdvisory>>;
+  awayPreMatchMedicalAdvisories?: Readonly<Record<string, PreMatchMedicalAdvisory>>;
   onSnapshotObservation?: (snapshot: ReadonlyCoachMatchSnapshot) => void;
 }
 
@@ -2003,6 +2007,7 @@ function buildCoachTeamSnapshot(
   teamGoals: number,
   oppGoals: number,
   minute: number,
+  preMatchMedicalAdvisories?: Readonly<Record<string, PreMatchMedicalAdvisory>>,
 ): CoachTeamSnapshot {
   const totalPossUnits = rt.possessionUnits + oppRt.possessionUnits;
   const possessionPct =
@@ -2055,6 +2060,9 @@ function buildCoachTeamSnapshot(
       overall: p.player.overall,
       availableForSubstitution: isStillActive,
       livePerformanceScore: calculateMomentaryPlayerRating(p, teamGoals, oppGoals, minute),
+      ...(preMatchMedicalAdvisories?.[p.player.id]
+        ? { preMatchMedicalAdvisory: preMatchMedicalAdvisories[p.player.id] }
+        : {}),
       stats: {
         goals: p.goals,
         assists: p.assists,
@@ -2106,6 +2114,9 @@ function buildCoachTeamSnapshot(
       rt.subsUsed < 5 &&
       (minute === 45 || rt.lastSubWindowMinute === minute || rt.subWindowsUsed < 3),
     livePerformanceScore: 6.0,
+    ...(preMatchMedicalAdvisories?.[b.id]
+      ? { preMatchMedicalAdvisory: preMatchMedicalAdvisories[b.id] }
+      : {}),
     stats: {
       goals: 0,
       assists: 0,
@@ -2285,6 +2296,8 @@ function buildCoachMatchSnapshot(params: {
   ownGoals: number;
   oppGoals: number;
   previousSnapshot: CoachMatchSnapshot | null;
+  ownPreMatchMedicalAdvisories?: Readonly<Record<string, PreMatchMedicalAdvisory>>;
+  oppPreMatchMedicalAdvisories?: Readonly<Record<string, PreMatchMedicalAdvisory>>;
 }): CoachMatchSnapshot {
   const ownTeam = buildCoachTeamSnapshot(
     params.ownRt,
@@ -2292,6 +2305,7 @@ function buildCoachMatchSnapshot(params: {
     params.ownGoals,
     params.oppGoals,
     params.minute,
+    params.ownPreMatchMedicalAdvisories,
   );
   const opponentTeam = buildCoachTeamSnapshot(
     params.oppRt,
@@ -2299,6 +2313,7 @@ function buildCoachMatchSnapshot(params: {
     params.oppGoals,
     params.ownGoals,
     params.minute,
+    params.oppPreMatchMedicalAdvisories,
   );
   const opponentObserved = buildOpponentObservedSignals(params.ownRt, params.oppRt);
   const scoreDiff = params.ownGoals - params.oppGoals;
@@ -4093,6 +4108,8 @@ export function simulateMatch(
         ownGoals: homeGoals,
         oppGoals: awayGoals,
         previousSnapshot: homeCoachCtx.memory.lastSnapshot,
+        ownPreMatchMedicalAdvisories: context.homePreMatchMedicalAdvisories,
+        oppPreMatchMedicalAdvisories: context.awayPreMatchMedicalAdvisories,
       });
       const awaySnap = buildCoachMatchSnapshot({
         fixtureId: fixture.id,
@@ -4106,6 +4123,8 @@ export function simulateMatch(
         ownGoals: awayGoals,
         oppGoals: homeGoals,
         previousSnapshot: awayCoachCtx.memory.lastSnapshot,
+        ownPreMatchMedicalAdvisories: context.awayPreMatchMedicalAdvisories,
+        oppPreMatchMedicalAdvisories: context.homePreMatchMedicalAdvisories,
       });
 
       // Observe consequences of prior executed decisions before recording the new ones

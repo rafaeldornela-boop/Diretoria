@@ -146,25 +146,27 @@ test('3. Each injury family uses exclusively its corresponding physical attribut
   assert.equal(ligamentRate, 0.895);
 });
 
-test('4 & 5. Preparador Físico (+0.04) and training infrastructure (+0.03 / -0.03) apply and clamp to [0.78, 1.22]', () => {
+test('4 & 5. Preparador Físico (+0.04) and plateau-free training infrastructure (1..5) apply and clamp to [0.78, 1.28]', () => {
   const state = createNewGameState('flamengo', undefined, { worldSeed: 4042 });
   const base = getSampleSenior(state);
   const mid = withProfile(base, { impactResistance: 60 });
 
-  assert.equal(computeClinicalRecoveryRate(mid, 'contusion', 2, false), 1.0);
-  assert.equal(computeClinicalRecoveryRate(mid, 'contusion', 2, true), 1.04);
-  assert.equal(computeClinicalRecoveryRate(mid, 'contusion', 4, false), 1.03);
-  assert.equal(computeClinicalRecoveryRate(mid, 'contusion', 5, true), 1.07);
   assert.equal(computeClinicalRecoveryRate(mid, 'contusion', 1, false), 0.97);
+  assert.equal(computeClinicalRecoveryRate(mid, 'contusion', 2, false), 1.0);
+  assert.equal(computeClinicalRecoveryRate(mid, 'contusion', 3, false), 1.015);
+  assert.equal(computeClinicalRecoveryRate(mid, 'contusion', 4, false), 1.03);
+  assert.equal(computeClinicalRecoveryRate(mid, 'contusion', 5, false), 1.045);
+  assert.equal(computeClinicalRecoveryRate(mid, 'contusion', 2, true), 1.04);
+  assert.equal(computeClinicalRecoveryRate(mid, 'contusion', 5, true), 1.085);
   assert.equal(computeClinicalRecoveryRate(mid, 'contusion', 1, true), 1.01);
 
   // Lower bound clamp: 0.80 - 0.03 = 0.77 -> clamped to 0.78
   const veryLow = withProfile(base, { impactResistance: 0 });
   assert.equal(computeClinicalRecoveryRate(veryLow, 'contusion', 1, false), 0.78);
 
-  // Upper bound clamp: 1.14 + 0.04 + 0.03 = 1.21 <= 1.22 (and with >100 hypothetical still <= 1.22)
+  // Upper bound clamp: bounded safely <= 1.28
   const veryHigh = withProfile(base, { impactResistance: 100 });
-  assert.ok(computeClinicalRecoveryRate(veryHigh, 'contusion', 5, true) <= 1.22);
+  assert.ok(computeClinicalRecoveryRate(veryHigh, 'contusion', 5, true) <= 1.28);
 });
 
 test('6 & 7. Fractional recoveryProgress accumulates accurately and converts integer part to round decrements', () => {

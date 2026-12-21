@@ -32,7 +32,9 @@ interface SquadViewProps {
   playersMap?: Record<string, Player>;
   coach?: ClubStaffCoach | null;
   fitnessCoach?: ClubEmployee | null;
-  healthParkActive?: boolean;
+  doctor?: ClubEmployee | null;
+  physio?: ClubEmployee | null;
+  healthParkLevel?: number;
   lastMatchResult?: Fixture | null;
   fixtures?: Fixture[];
   worldSeed?: number;
@@ -60,7 +62,9 @@ export const SquadView: React.FC<SquadViewProps> = ({
   playersMap,
   coach = null,
   fitnessCoach = null,
-  healthParkActive = false,
+  doctor = null,
+  physio = null,
+  healthParkLevel = 0,
   lastMatchResult = null,
   fixtures,
   worldSeed,
@@ -93,8 +97,10 @@ export const SquadView: React.FC<SquadViewProps> = ({
           season,
           round: currentRound,
           trainingLevel: userClub.facilities?.training ?? 2,
-          healthParkActive,
+          healthParkLevel,
           fitnessCoach,
+          doctor,
+          physio,
           coach,
           recentMatchMinutes: recentMinutes[p.id] ?? 0,
           worldSeed,
@@ -102,7 +108,7 @@ export const SquadView: React.FC<SquadViewProps> = ({
       );
     }
     return map;
-  }, [squad, userClub, season, currentRound, healthParkActive, fitnessCoach, coach, lastMatchResult, fixtures, worldSeed]);
+  }, [squad, userClub, season, currentRound, healthParkLevel, fitnessCoach, doctor, physio, coach, lastMatchResult, fixtures, worldSeed]);
 
   const avgAge = useMemo(() => {
     if (squad.length === 0) return '—';

@@ -242,10 +242,10 @@ test('full 32-round season simulation crowns all cups and applies Série A-D pro
   }
 });
 
-test('President mode initializes coach autonomy, 6 staff roles (including CFO), and conversations with coach, players, and staff', () => {
+test('President mode initializes coach autonomy, 8 staff roles (including CFO, Médico and Fisioterapeuta), and conversations with coach, players, and staff', () => {
   let state = createNewGameState('flamengo');
   assert.equal(state.owner.delegateLineupToCoach, true);
-  assert.equal(state.owner.staff.length, 6);
+  assert.equal(state.owner.staff.length, 8);
   assert.ok(state.conversations[COACH_CONTACT_ID].messages.length >= 1);
 
   // 1. Talk to Head Coach: request attacking football

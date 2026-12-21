@@ -14,7 +14,14 @@ import {
   StateCupId,
 } from '../types/game';
 import { generateWorldDatabase } from '../data/worldDatabase';
-import { autoPickBestLineup } from './tacticsEngine';
+import type { PreMatchMedicalAdvisory } from '../types/coachDecision';
+import {
+  buildPreMatchMedicalAdvisoriesForSquad,
+  extractRecentMatchMinutesFromLastReport,
+  selectDelegatedCoachLineup,
+} from './coachLineupEngine';
+import { extractRecentLoadExposureFromFixtures } from './physicalLoadEngine';
+import { countPostClearanceAppearancesFromFixtures } from './returnToPlayEngine';
 import {
   MatchSimulationContext,
   MatchSimulationOutput,
@@ -47,8 +54,11 @@ import {
   appendInjuryHistory,
   buildActiveInjuryFromMatchDetail,
   computeBetweenRoundsFitnessRecovery,
+  type MedicalStaffSupport,
+  resolveClubMedicalSupport,
   ROUNDS_PER_SEASON_INDEX,
 } from './injuryEngine';
+import { computeWeeklyStaffPayroll } from './staffMarketEngine';
 import {
   DEFAULT_WORLD_SEED,
   deriveCareerWorldSeed,
@@ -914,22 +924,96 @@ export function advanceRoundAndSimulateOthers(
 ): GameState {
   let working = state;
 
-  // Hometown FC feature: If Owner delegated lineup to Head Coach, auto-pick best XI in coach's formation
+  // Hometown FC feature: If Owner delegated lineup to Head Coach, pick XI with preventive medical advisory.
+  // Also retain frozen pre-match advisories for the user club so match substitutions reuse them without recalculation.
+  let userPreMatchMedicalAdvisories: Record<string, PreMatchMedicalAdvisory> | undefined;
+  const userClubForPrep = working.clubs[working.userClubId];
+  const userStaffList = working.owner.staff || [];
+  const userFitnessCoach =
+    userStaffList.find(
+      (e) => e.role === 'Preparador Físico' || e.id === 'staff_fitness',
+    ) || null;
+  const userDoctor =
+    userStaffList.find(
+      (e) => e.role === 'Médico do Clube' || e.id === 'staff_doctor',
+    ) || null;
+  const userPhysio =
+    userStaffList.find(
+      (e) => e.role === 'Fisioterapeuta' || e.id === 'staff_physio',
+    ) || null;
+  const userHealthParkLevel = working.town?.projects?.healthPark ?? 0;
+  const userRecentMinutesSource = extractRecentMatchMinutesFromLastReport(working);
+
   if (working.owner.delegateLineupToCoach && !userMatchFixtureId) {
-    const uClub = working.clubs[working.userClubId];
     const uSquad = Object.values(working.players).filter(
-      (p) => p.clubId === uClub.id && isSeniorSquadPlayer(p),
+      (p) => p.clubId === userClubForPrep.id && isSeniorSquadPlayer(p),
     );
     const formation = working.owner.coach.preferredFormation;
-    const { starterIds, benchIds } = autoPickBestLineup(uSquad, formation);
+    const upcomingUserFixture = working.fixtures.find(
+      (f) =>
+        f.round === working.currentRound &&
+        !f.played &&
+        (f.homeClubId === working.userClubId || f.awayClubId === working.userClubId),
+    );
+    const isKnockout = Boolean(upcomingUserFixture?.isKnockout);
+    let isHighStakes = isKnockout;
+    if (!isHighStakes && upcomingUserFixture?.leagueId) {
+      const leagueTable = working.standings[upcomingUserFixture.leagueId];
+      if (leagueTable) {
+        const sorted = sortLeagueStandings(leagueTable);
+        const rankIdx = sorted.findIndex((entry) => entry.clubId === working.userClubId);
+        if (rankIdx >= 0 && sorted.length > 4) {
+          isHighStakes = rankIdx < 4 || rankIdx >= sorted.length - 3;
+        }
+      }
+    }
+    const userRecentExposure = extractRecentLoadExposureFromFixtures(
+      working.fixtures,
+      userClubForPrep.id,
+      working.season,
+      working.currentRound,
+      { lookbackRounds: 5, includeCurrentRound: false },
+    );
+    const postClearanceAppsById: Record<string, number> = {};
+    for (const p of uSquad) {
+      if (Array.isArray(p.injuryHistory) && p.injuryHistory.length > 0) {
+        postClearanceAppsById[p.id] = countPostClearanceAppearancesFromFixtures(
+          working.fixtures,
+          userClubForPrep.id,
+          p,
+          working.season,
+          working.currentRound,
+        );
+      }
+    }
+    const { starterIds, benchIds, preMatchMedicalAdvisoriesByPlayerId } = selectDelegatedCoachLineup({
+      squadPlayers: uSquad,
+      formation,
+      clubId: userClubForPrep.id,
+      season: working.season,
+      round: working.currentRound,
+      coach: working.owner.coach,
+      trainingLevel: userClubForPrep.facilities?.training ?? 2,
+      healthParkLevel: userHealthParkLevel,
+      fitnessCoach: userFitnessCoach,
+      doctor: userDoctor,
+      physio: userPhysio,
+      recentMinutesSource: userRecentMinutesSource,
+      recentExposureByPlayerId: userRecentExposure.byPlayerId,
+      postClearanceAppearancesByPlayerId: postClearanceAppsById,
+      isKnockout,
+      isHighStakes,
+      worldSeed: working.worldSeed ?? DEFAULT_WORLD_SEED,
+    });
+    userPreMatchMedicalAdvisories = preMatchMedicalAdvisoriesByPlayerId;
     working = {
       ...working,
       clubs: {
         ...working.clubs,
-        [uClub.id]: {
-          ...uClub,
+        [userClubForPrep.id]: {
+          ...userClubForPrep,
           tactics: {
-            ...uClub.tactics,
+            ...userClubForPrep.tactics,
             formation,
             starterIds,
             benchIds,
@@ -937,6 +1021,44 @@ export function advanceRoundAndSimulateOthers(
         },
       },
     };
+  } else if (!userMatchFixtureId) {
+    // Manual lineup: NEVER alter starterIds/benchIds, only compute frozen read-only advisories once for match substitutions
+    const selectedIds = new Set<string>([
+      ...(userClubForPrep.tactics.starterIds || []),
+      ...(userClubForPrep.tactics.benchIds || []),
+    ]);
+    const matchdayPlayers = Object.values(working.players).filter(
+      (p) => p.clubId === userClubForPrep.id && selectedIds.has(p.id),
+    );
+    if (matchdayPlayers.length > 0) {
+      const postClearanceAppsById: Record<string, number> = {};
+      for (const p of matchdayPlayers) {
+        if (Array.isArray(p.injuryHistory) && p.injuryHistory.length > 0) {
+          postClearanceAppsById[p.id] = countPostClearanceAppearancesFromFixtures(
+            working.fixtures,
+            userClubForPrep.id,
+            p,
+            working.season,
+            working.currentRound,
+          );
+        }
+      }
+      userPreMatchMedicalAdvisories = buildPreMatchMedicalAdvisoriesForSquad({
+        players: matchdayPlayers,
+        clubId: userClubForPrep.id,
+        season: working.season,
+        round: working.currentRound,
+        coach: working.owner.coach,
+        trainingLevel: userClubForPrep.facilities?.training ?? 2,
+        healthParkLevel: userHealthParkLevel,
+        fitnessCoach: userFitnessCoach,
+        doctor: userDoctor,
+        physio: userPhysio,
+        recentMatchMinutesByPlayerId: userRecentMinutesSource.minutesByPlayerId,
+        postClearanceAppearancesByPlayerId: postClearanceAppsById,
+        worldSeed: working.worldSeed ?? DEFAULT_WORLD_SEED,
+      });
+    }
   }
 
   // Capture pre-match season minutes to compute strictly current-round exposure
@@ -1014,6 +1136,8 @@ export function advanceRoundAndSimulateOthers(
           : undefined,
       homeCoach,
       awayCoach,
+      homePreMatchMedicalAdvisories: homeIsUser ? userPreMatchMedicalAdvisories : undefined,
+      awayPreMatchMedicalAdvisories: awayIsUser ? userPreMatchMedicalAdvisories : undefined,
     });
     working = applyMatchResultToState(working, fx.id, sim);
   }
@@ -1060,11 +1184,16 @@ export function advanceRoundAndSimulateOthers(
   }
 
   // Recover player fitness (via dedicated muscleRecovery) & advance active injuries
-  const parkBonus = working.town.projects.healthPark;
   const userClubRef = working.clubs[working.userClubId];
-  const hasFitnessCoach = Boolean(
-    working.owner.staff?.some((e) => e.role === 'Preparador Físico'),
-  );
+  const supportByClubId = new Map<string, MedicalStaffSupport>();
+  const getClubMedicalSupport = (cid: string): MedicalStaffSupport => {
+    let cached = supportByClubId.get(cid);
+    if (!cached) {
+      cached = resolveClubMedicalSupport(working, cid);
+      supportByClubId.set(cid, cached);
+    }
+    return cached;
+  };
   const youthRecoveryBonus = getYouthInfrastructureSpec(userClubRef.facilities.youth).recoveryBonus;
   const userStarterSet = new Set(userClubRef.tactics.starterIds);
   const updatedPlayers: Record<string, Player> = { ...working.players };
@@ -1074,14 +1203,17 @@ export function advanceRoundAndSimulateOthers(
     const isYouth = isYouthAcademyPlayer(p);
     const isUser = p.clubId === working.userClubId;
     const playerClub = p.clubId ? working.clubs[p.clubId] : undefined;
+    const clubSupport = p.clubId ? getClubMedicalSupport(p.clubId) : null;
     const proRecovery = p.specialTraits?.includes('Profissional exemplar') ? 2 : 0;
     const baseRecovery = isYouth
       ? 5 + (isUser ? youthRecoveryBonus : 1) + proRecovery
       : computeBetweenRoundsFitnessRecovery({
           player: p,
           club: playerClub,
-          hasFitnessCoach: isUser && hasFitnessCoach,
-          healthParkLevel: isUser ? parkBonus : 0,
+          hasFitnessCoach: clubSupport ? clubSupport.fitnessCoachRating !== null : false,
+          fitnessCoachRating: clubSupport?.fitnessCoachRating ?? null,
+          physioRating: clubSupport?.physioRating ?? null,
+          healthParkLevel: clubSupport?.healthParkLevel ?? 0,
           isUserClub: isUser,
         });
 
@@ -1093,8 +1225,18 @@ export function advanceRoundAndSimulateOthers(
             p,
             working.season,
             working.currentRound,
-            playerClub?.facilities?.training ?? 2,
-            isUser && hasFitnessCoach,
+            clubSupport?.trainingLevel ?? playerClub?.facilities?.training ?? 2,
+            clubSupport ? clubSupport.fitnessCoachRating !== null : false,
+            clubSupport
+              ? {
+                  medicalSupport: {
+                    fitnessCoachRating: clubSupport.fitnessCoachRating,
+                    doctorRating: clubSupport.doctorRating,
+                    physioRating: clubSupport.physioRating,
+                    healthParkLevel: clubSupport.healthParkLevel,
+                  },
+                }
+              : undefined,
           )
         : null;
     if (injAdvance?.recovered) {
@@ -1153,7 +1295,7 @@ export function advanceRoundAndSimulateOthers(
   const scoutWages = working.scouts
     .filter((s) => s.hired)
     .reduce((sum, s) => sum + s.weeklyWage, 0);
-  const staffWages = working.owner.coach.weeklyWage + working.owner.sportingDirector.weeklyWage;
+  const staffWages = computeWeeklyStaffPayroll(working.owner).totalWeeklyStaffPayroll;
 
   const userFixture = working.fixtures.find(
     (f) =>
@@ -1205,7 +1347,7 @@ export function advanceRoundAndSimulateOthers(
       round: working.currentRound,
       season: working.season,
       category: 'Salários',
-      description: `Folha do elenco (${squad.length})${loanWageNote} + comissão técnica`,
+      description: `Folha do elenco (${squad.length})${loanWageNote} + comissão e staff`,
       amount: -(weeklyWages + staffWages),
     },
   );

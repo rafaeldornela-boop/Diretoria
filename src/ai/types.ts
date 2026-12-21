@@ -225,7 +225,8 @@ export type AllowedAIAdvisoryActionType =
   | 'adjust_coach_relationship'
   | 'adjust_staff_trust'
   | 'register_behavioral_promise'
-  | 'adjust_peer_relation';
+  | 'adjust_peer_relation'
+  | 'suggest_medical_return_plan';
 
 export interface AIActionProposal {
   id?: string;

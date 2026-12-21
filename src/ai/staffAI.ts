@@ -29,6 +29,12 @@ import {
 import { canExecuteMarketOperation } from '../engine/transferWindowRules';
 import { formatGovernanceContextForPrompt } from '../engine/governanceEngine';
 import {
+  describeInstitutionalMedicalCapacity,
+  resolveClubMedicalSupport,
+} from '../engine/injuryEngine';
+import { describePlayerMedicalBehaviorQualitative } from '../engine/playerMedicalBehaviorEngine';
+import { computeWeeklyStaffPayroll } from '../engine/staffMarketEngine';
+import {
   evaluatePlayerMedicalIntelligence,
   type AdvisoryRecommendation,
   type AssessmentConfidence,
@@ -38,6 +44,24 @@ import {
   type PerceivedConditionBand,
   type PerceivedRiskLevel,
 } from '../engine/medicalIntelligenceEngine';
+import {
+  assessPlayerPhysicalLoad,
+  buildTrainingLoadAdvisorySummary,
+  createEmptyRecentLoadExposure,
+  extractRecentLoadExposureFromFixtures,
+  type PhysicalLoadDataQuality,
+  type PhysicalLoadLevel,
+  type PhysicalLoadRecommendation,
+  type PlayerPhysicalLoadAssessment,
+  type TrainingLoadAdvisorySummary,
+  type TrainingLoadGuidance,
+} from '../engine/physicalLoadEngine';
+import {
+  assessPlayerReturnToPlay,
+  countPostClearanceAppearancesFromFixtures,
+  type ReconditioningPhase,
+  type SportClearanceStatus,
+} from '../engine/returnToPlayEngine';
 import { formatMoney } from '../utils/format';
 import {
   buildCoachPersonalityProfile,
@@ -211,6 +235,20 @@ export interface StaffMedicalPlayerEntry {
     recommendationDiffers: boolean;
     summary: string;
   };
+  physicalLoad?: {
+    loadLevel: PhysicalLoadLevel;
+    recommendation: PhysicalLoadRecommendation;
+    trainingGuidance: TrainingLoadGuidance;
+    dataQuality: PhysicalLoadDataQuality;
+    summary: string;
+  };
+  returnToPlay?: {
+    phase: ReconditioningPhase;
+    sportClearance: SportClearanceStatus;
+    recommendedMaxMinutes: number;
+    reconditioningProgress: number;
+    summary: string;
+  };
   advisoryOnly: true;
 }
 
@@ -222,6 +260,27 @@ export interface StaffMedicalIntelligenceSummary {
   highOrElevatedRiskCount: number;
   divergenceCount: number;
   hasFitnessCoach: boolean;
+  hasDoctor?: boolean;
+  hasPhysio?: boolean;
+  medicalCapacityLabel?: string;
+  medicalCapacitySummary?: string;
+  trainingLoadSummary?: TrainingLoadAdvisorySummary;
+  playersInReconditioning?: Array<{
+    playerId: string;
+    playerName: string;
+    phase: ReconditioningPhase;
+    sportClearance: SportClearanceStatus;
+    recommendedMaxMinutes: number;
+    reconditioningProgress: number;
+    summary: string;
+  }>;
+  behavioralHealthAlerts?: Array<{
+    playerId: string;
+    playerName: string;
+    tag: string;
+    summary: string;
+    urgency: 'baixa' | 'media' | 'alta';
+  }>;
   advisoryOnly: true;
 }
 
@@ -276,7 +335,7 @@ export const TECHNICAL_MEETING_TOPICS: TechnicalMeetingTopicDefinition[] = [
     label: 'Condição Física, Fadiga & Prevenção',
     shortLabel: 'Físico & Carga',
     description: 'Monitoramento de atletas desgastados, risco de lesão, rotação segura e infraestrutura médica.',
-    defaultParticipantIds: ['staff_fitness', COACH_CONTACT_ID, 'staff_director'],
+    defaultParticipantIds: ['staff_fitness', 'staff_doctor', 'staff_physio', COACH_CONTACT_ID, 'staff_director'],
     agendaGuidance:
       'Avaliar condição física real dos titulares e reservas, sinalizar riscos de sobrecarga e discutir gestão de minutos.',
   },
@@ -428,6 +487,8 @@ export function getClubStaffMembers(state: GameState): CoachingStaffMemberDescri
   for (const emp of state.owner?.staff || []) {
     const isTechnicalCore =
       emp.role === 'Preparador Físico' ||
+      emp.role === 'Médico do Clube' ||
+      emp.role === 'Fisioterapeuta' ||
       emp.role === 'Chefe de Olheiros' ||
       emp.role === 'Diretor de Futebol';
     members.push({
@@ -653,6 +714,57 @@ export function deriveStaffProfessionalIdentity(
         snapshot.squadSummary.fatiguedStarters.length > 0
           ? `Preocupado com sinais reais de desgaste em ${snapshot.squadSummary.fatiguedStarters.length} titular(es) (média dos titulares em ${snapshot.squadSummary.startersAverageFitness}%).`
           : `Considera o estado físico geral controlado (média dos titulares em ${snapshot.squadSummary.startersAverageFitness}%), recomendando manutenção preventiva da carga.`,
+    },
+    'Médico do Clube': {
+      personalityLabel: 'Clínico & Prudente',
+      personalityDescription:
+        'Objetivo, baseado em evidências e avesso a atalhos médicos; distingue claramente lesões confirmadas de suspeitas consultivas sem prometer infalibilidade.',
+      workPhilosophy:
+        'Segurança clínica acima da pressa esportiva: diagnóstico responsável, estimativas transparentes e liberação consciente.',
+      preferences: [
+        'Respeitar o tempo biológico de recuperação clínica antes de liberar atletas',
+        'Acompanhar com rigor atletas com sinais de risco ou histórico recente',
+        'Manter alinhamento claro entre departamento médico e comissão técnica',
+      ],
+      leadership: 'Calmo, técnico e firme quando há risco clínico real ou precipitação.',
+      triggers: [
+        'Pressionar por retorno antecipado de jogador ainda em recuperação clínica',
+        'Tratar alertas consultivos como certezas absolutas ou ignorá-los por completo',
+        'Negligenciar estrutura médica compatível com a exigência do calendário',
+      ],
+      opinion: () => {
+        const med = snapshot.squadSummary.medicalIntelligence;
+        const confirmed = med.confirmedSeniorInjuries.length;
+        const cap = med.medicalCapacitySummary || 'Estrutura médica em acompanhamento.';
+        return confirmed > 0
+          ? `Acompanha ${confirmed} lesão(ões) confirmada(s) no elenco profissional. ${cap}`
+          : `Nenhuma lesão profissional confirmada no momento. ${cap}`;
+      },
+    },
+    'Fisioterapeuta': {
+      personalityLabel: 'Metódico & Reabilitador',
+      personalityDescription:
+        'Atento à transição pós-lesão, controle de recorrência e resposta funcional diária; prioriza progressão sustentável de minutos.',
+      workPhilosophy:
+        'Curar a lesão é apenas parte do processo: recondicionamento gradual e cuidado com reincidências definem a disponibilidade real.',
+      preferences: [
+        'Progressão gradual de minutos após alta clínica',
+        'Monitoramento redobrado em atletas com histórico de recorrência',
+        'Integração entre reabilitação, carga regenerativa e trabalho de campo',
+      ],
+      leadership: 'Detalhista, colaborativo com o preparador físico e defensor do retorno progressivo.',
+      triggers: [
+        'Exigir 90 minutos imediatos de atleta recém-saído do departamento médico',
+        'Ignorar histórico de recorrência em lesões musculares ou ligamentares',
+        'Acelerar recondicionamento sem suporte estrutural adequado',
+      ],
+      opinion: () => {
+        const med = snapshot.squadSummary.medicalIntelligence;
+        const reconCount = med.playersInReconditioning?.length ?? 0;
+        return reconCount > 0
+          ? `Coordena ${reconCount} atleta(s) em recondicionamento pós-lesão, defendendo retorno gradual conforme resposta funcional.`
+          : `Sem atletas em transição pós-lesão ativa; foca em prevenção e acompanhamento de recorrências.`;
+      },
     },
     'Chefe de Olheiros': {
       personalityLabel: 'Analítico & Criterioso',
@@ -1011,13 +1123,24 @@ export function buildStaffContextSnapshot(
   }
 
   // Build read-only qualitative medical & coach assessments for the senior squad
+  const staffList = state.owner?.staff || [];
   const fitnessCoach =
-    (state.owner?.staff || []).find(
+    staffList.find(
       (e) => e.role === 'Preparador Físico' || e.id === 'staff_fitness',
     ) || null;
+  const doctor =
+    staffList.find(
+      (e) => e.role === 'Médico do Clube' || e.id === 'staff_doctor',
+    ) || null;
+  const physio =
+    staffList.find(
+      (e) => e.role === 'Fisioterapeuta' || e.id === 'staff_physio',
+    ) || null;
   const trainingLevel = club.facilities?.training ?? 2;
-  const healthParkActive = (state.town?.projects?.healthPark ?? 0) > 0;
+  const healthParkLevel = state.town?.projects?.healthPark ?? 0;
   const headCoach = state.owner?.coach ?? null;
+  const clubMedicalSupport = resolveClubMedicalSupport(state, state.userClubId);
+  const institutionalCapacity = describeInstitutionalMedicalCapacity(clubMedicalSupport);
 
   const medicalRiskRank: Record<PerceivedRiskLevel, number> = {
     confirmado: 4,
@@ -1033,6 +1156,15 @@ export function buildStaffContextSnapshot(
     alinhada: 0,
   };
 
+  const recentLoadExtraction = extractRecentLoadExposureFromFixtures(
+    state.fixtures,
+    state.userClubId,
+    state.season,
+    state.currentRound,
+    { lookbackRounds: 5, includeCurrentRound: false },
+  );
+  const physicalLoadByPlayerId: Record<string, PlayerPhysicalLoadAssessment> = {};
+
   const assessedEntries: StaffMedicalPlayerEntry[] = seniorPlayers.map((p) => {
     const report = evaluatePlayerMedicalIntelligence({
       player: p,
@@ -1040,12 +1172,61 @@ export function buildStaffContextSnapshot(
       round: state.currentRound,
       clubId: state.userClubId,
       trainingLevel,
-      healthParkActive,
+      healthParkLevel,
       fitnessCoach,
+      doctor,
+      physio,
       coach: headCoach,
       recentMatchMinutes: recentMinutesByPlayer[p.id] ?? 0,
       worldSeed: state.worldSeed,
     });
+    const recentExposure =
+      recentLoadExtraction.byPlayerId[p.id] ??
+      (recentLoadExtraction.windowFixturesCount > 0
+        ? {
+            hasRecentHistory: true,
+            windowFixturesCount: recentLoadExtraction.windowFixturesCount,
+            appearances: 0,
+            starts: 0,
+            consecutiveAppearances: 0,
+            totalMinutes: 0,
+            averageMinutesPerAppearance: 0,
+            participationRate: 0,
+            lastMatchMinutes: 0,
+            sourceFixtureIds: [],
+          }
+        : createEmptyRecentLoadExposure());
+    const postClearanceApps =
+      Array.isArray(p.injuryHistory) && p.injuryHistory.length > 0
+        ? countPostClearanceAppearancesFromFixtures(
+            state.fixtures,
+            state.userClubId,
+            p,
+            state.season,
+            state.currentRound,
+          )
+        : 0;
+    const rtpAssessment = assessPlayerReturnToPlay({
+      player: p,
+      season: state.season,
+      round: state.currentRound,
+      trainingLevel,
+      hasFitnessCoach: Boolean(fitnessCoach),
+      healthParkLevel,
+      fitnessCoachRating: fitnessCoach?.rating ?? null,
+      doctorRating: doctor?.rating ?? null,
+      physioRating: physio?.rating ?? null,
+      recentPostClearanceAppearances: postClearanceApps,
+    });
+    const loadAssessment = assessPlayerPhysicalLoad({
+      player: p,
+      season: state.season,
+      round: state.currentRound,
+      recentExposure,
+      medicalReport: report,
+      returnToPlay: rtpAssessment,
+    });
+    physicalLoadByPlayerId[p.id] = loadAssessment;
     const med = report.medicalAssessment;
     const coachEval = report.coachAssessment;
     const fact = med.confirmedInjury;
@@ -1095,6 +1276,24 @@ export function buildStaffContextSnapshot(
         recommendationDiffers: report.divergence.recommendationDiffers,
         summary: report.divergence.summary,
       },
+      physicalLoad: {
+        loadLevel: loadAssessment.loadLevel,
+        recommendation: loadAssessment.recommendation,
+        trainingGuidance: loadAssessment.trainingGuidance,
+        dataQuality: loadAssessment.dataQuality,
+        summary: loadAssessment.summary,
+      },
+      ...(rtpAssessment.needsReconditioning && rtpAssessment.isClinicallyCleared
+        ? {
+            returnToPlay: {
+              phase: rtpAssessment.reconditioningPhase,
+              sportClearance: rtpAssessment.sportClearance,
+              recommendedMaxMinutes: rtpAssessment.recommendedMaxMinutes,
+              reconditioningProgress: rtpAssessment.reconditioningProgress,
+              summary: rtpAssessment.summary,
+            },
+          }
+        : {}),
       advisoryOnly: true,
     };
   });
@@ -1158,6 +1357,36 @@ export function buildStaffContextSnapshot(
     ).length,
     divergenceCount: divergences.length,
     hasFitnessCoach: Boolean(fitnessCoach),
+    hasDoctor: Boolean(doctor),
+    hasPhysio: Boolean(physio),
+    medicalCapacityLabel: institutionalCapacity.levelLabel,
+    medicalCapacitySummary: institutionalCapacity.summary,
+    trainingLoadSummary: buildTrainingLoadAdvisorySummary(physicalLoadByPlayerId),
+    playersInReconditioning: assessedEntries
+      .filter((e) => Boolean(e.returnToPlay))
+      .map((e) => ({
+        playerId: e.playerId,
+        playerName: e.playerName,
+        phase: e.returnToPlay!.phase,
+        sportClearance: e.returnToPlay!.sportClearance,
+        recommendedMaxMinutes: e.returnToPlay!.recommendedMaxMinutes,
+        reconditioningProgress: e.returnToPlay!.reconditioningProgress,
+        summary: e.returnToPlay!.summary,
+      })),
+    behavioralHealthAlerts: seniorPlayers
+      .map((p) => {
+        const view = describePlayerMedicalBehaviorQualitative(p);
+        if (!view.hasConcern) return null;
+        return {
+          playerId: p.id,
+          playerName: p.name,
+          tag: view.tag,
+          summary: view.summary,
+          urgency: view.urgency,
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null)
+      .slice(0, 6),
     advisoryOnly: true,
   };
 
@@ -1209,8 +1438,7 @@ export function buildStaffContextSnapshot(
 
   const weeklyWageBill =
     seniorPlayers.reduce((sum, p) => sum + p.wage, 0) +
-    (state.owner.coach?.weeklyWage || 0) +
-    (state.owner.staff || []).reduce((sum, e) => sum + e.weeklyWage, 0);
+    computeWeeklyStaffPayroll(state.owner).totalWeeklyStaffPayroll;
 
   const fanLeaderNpc = state.town?.npcs?.find((n) => n.role === 'Líder da Torcida');
   const fanApproval = fanLeaderNpc?.approval ?? state.town?.happiness ?? 70;
@@ -1457,6 +1685,42 @@ export function getStaffContextualQuickTopics(
           label: 'Estrutura e prevenção',
           prompt:
             'Nossa estrutura de saúde e preparação física atende bem o grupo ou temos gargalos de recuperação?',
+        },
+      ];
+    case 'Médico do Clube':
+      return [
+        {
+          id: 'clinical_status',
+          label: 'Quadro clínico atual',
+          prompt: 'Como está o quadro clínico confirmado do elenco e quais casos exigem mais cautela?',
+        },
+        {
+          id: 'medical_capacity',
+          label: 'Capacidade médica do clube',
+          prompt: 'Nossa equipe de saúde e infraestrutura oferecem precisão e recuperação suficientes para a temporada?',
+        },
+        {
+          id: 'return_clearance',
+          label: 'Critérios de alta clínica',
+          prompt: 'Quem está perto da alta médica e quais precauções devemos observar no retorno ao futebol?',
+        },
+      ];
+    case 'Fisioterapeuta':
+      return [
+        {
+          id: 'reconditioning_status',
+          label: 'Atletas em recondicionamento',
+          prompt: 'Quais atletas estão em transição pós-lesão e qual o limite recomendado de minutos?',
+        },
+        {
+          id: 'recurrence_watch',
+          label: 'Risco de recorrência',
+          prompt: 'Quais jogadores com histórico recente precisam de cuidado redobrado para evitar recaída?',
+        },
+        {
+          id: 'rehab_structure',
+          label: 'Estrutura de reabilitação',
+          prompt: 'Nossa estrutura de recuperação está adequada para acelerar a transição segura ao campo?',
         },
       ];
 
@@ -1945,8 +2209,24 @@ function buildRoleSpecificContextLines(
       `Destaques na temporada: ${snap.squadSummary.topPerformers.join('; ') || 'Sem jogos oficiais ainda'}`,
       `Desgaste físico nos titulares: média ${snap.squadSummary.startersAverageFitness}% | Fadigados: ${snap.squadSummary.fatiguedStarters.join('; ') || 'Nenhum'}`,
       `Lesões profissionais ativas (confirmadas): ${snap.squadSummary.injuredSeniorPlayers.join('; ') || 'Nenhuma lesão profissional ativa'}`,
+      `Retorno/recondicionamento pós-lesão (consultivo): ${
+        medIntel.playersInReconditioning && medIntel.playersInReconditioning.length > 0
+          ? medIntel.playersInReconditioning
+              .slice(0, 4)
+              .map((r) => `${r.playerName} (${r.reconditioningProgress}%, sugestão até ${r.recommendedMaxMinutes} min)`)
+              .join('; ')
+          : 'Nenhum atleta em transição pós-lesão'
+      }`,
       `Percepção física do treinador (estimativas): ${coachRiskLines.join('; ') || 'Sem alertas relevantes'}`,
       `Divergências médico vs treinador: ${divergenceLines.join('; ') || 'Avaliações alinhadas'}`,
+      `Sinais comportamentais ligados à saúde: ${
+        medIntel.behavioralHealthAlerts && medIntel.behavioralHealthAlerts.length > 0
+          ? medIntel.behavioralHealthAlerts
+              .slice(0, 4)
+              .map((a) => `${a.playerName} (${a.tag})`)
+              .join('; ')
+          : 'Nenhum alerta comportamental pós-lesão'
+      }`,
       `Moral baixa no elenco: ${snap.squadSummary.lowMoralePlayers.join('; ') || 'Nenhum'}`,
     ];
   }
@@ -1960,12 +2240,69 @@ function buildRoleSpecificContextLines(
         `Reservas fadigados (<72%): ${snap.squadSummary.fatiguedBenchOrSquad.join('; ') || 'Nenhum'}`,
         `Lesões profissionais ativas (confirmadas): ${snap.squadSummary.injuredSeniorPlayers.join('; ') || 'Nenhuma lesão profissional ativa'}`,
         `Lesões registradas (base): ${snap.squadSummary.injuredYouthPlayers.join('; ') || 'Nenhuma lesão ativa'}`,
+        `Recondicionamento pós-lesão (transição física): ${
+          medIntel.playersInReconditioning && medIntel.playersInReconditioning.length > 0
+            ? medIntel.playersInReconditioning
+                .slice(0, 4)
+                .map((r) => `${r.playerName} (${r.reconditioningProgress}%, até ${r.recommendedMaxMinutes} min)`)
+                .join('; ')
+            : 'Nenhum atleta em recondicionamento'
+        }`,
         `Avaliações médicas (estimativas consultivas, não fatos): ${medRiskLines.join('; ') || 'Nenhum alerta relevante'}`,
         `Percepção do treinador (comparativo consultivo): ${coachRiskLines.join('; ') || 'Sem alertas relevantes'}`,
         `Divergências médico vs treinador: ${divergenceLines.join('; ') || 'Avaliações alinhadas'}`,
+        `Gestão preventiva de carga (treino, consultivo): ${
+          (() => {
+            const loadSum = medIntel.trainingLoadSummary;
+            if (!loadSum) return 'Sem recomendações adicionais';
+            const regen = loadSum.playersNeedingRegenerative.length;
+            const red = loadSum.playersNeedingReducedLoad.length;
+            if (regen === 0 && red === 0) return 'Elenco liberado para carga normal';
+            return `${regen} em orientação regenerativa, ${red} com recomendação de carga reduzida`;
+          })()
+        }`,
         `Exigência tática atual: Pressão ${snap.tactics.pressing}, Ritmo ${snap.tactics.tempo}, Mentalidade ${snap.tactics.mentality}`,
         `Infraestrutura: CT nível ${snap.club.facilitiesLevel} | Parque de Saúde nível ${snap.club.healthParkLevel}`,
+        `Capacidade médica institucional: ${medIntel.medicalCapacitySummary || 'Sem resumo disponível'}`,
         `Titulares-chave: ${snap.squadSummary.keyStarters.join('; ')}`,
+      ];
+
+    case 'Médico do Clube':
+      return [
+        ...common,
+        `Capacidade médica institucional: ${medIntel.medicalCapacitySummary || 'Sem resumo disponível'}`,
+        `Lesões profissionais ativas (confirmadas): ${snap.squadSummary.injuredSeniorPlayers.join('; ') || 'Nenhuma lesão profissional ativa'}`,
+        `Avaliações médicas (estimativas consultivas, não certezas absolutas): ${medRiskLines.join('; ') || 'Nenhum alerta relevante'}`,
+        `Sinais comportamentais pós-lesão: ${
+          medIntel.behavioralHealthAlerts && medIntel.behavioralHealthAlerts.length > 0
+            ? medIntel.behavioralHealthAlerts.slice(0, 4).map((a) => `${a.playerName} (${a.tag})`).join('; ')
+            : 'Nenhum alerta relevante'
+        }`,
+        `Percepção do treinador (comparativo consultivo): ${coachRiskLines.join('; ') || 'Sem alertas relevantes'}`,
+        `Divergências médico vs treinador: ${divergenceLines.join('; ') || 'Avaliações alinhadas'}`,
+        `Infraestrutura: CT nível ${snap.club.facilitiesLevel} | Parque de Saúde nível ${snap.club.healthParkLevel}`,
+      ];
+
+    case 'Fisioterapeuta':
+      return [
+        ...common,
+        `Capacidade médica institucional: ${medIntel.medicalCapacitySummary || 'Sem resumo disponível'}`,
+        `Recondicionamento pós-lesão (transição física): ${
+          medIntel.playersInReconditioning && medIntel.playersInReconditioning.length > 0
+            ? medIntel.playersInReconditioning
+                .slice(0, 5)
+                .map((r) => `${r.playerName} (${r.reconditioningProgress}%, até ${r.recommendedMaxMinutes} min)`)
+                .join('; ')
+            : 'Nenhum atleta em recondicionamento'
+        }`,
+        `Sinais comportamentais pós-lesão: ${
+          medIntel.behavioralHealthAlerts && medIntel.behavioralHealthAlerts.length > 0
+            ? medIntel.behavioralHealthAlerts.slice(0, 4).map((a) => `${a.playerName} (${a.tag})`).join('; ')
+            : 'Nenhum alerta relevante'
+        }`,
+        `Lesões profissionais ativas (confirmadas): ${snap.squadSummary.injuredSeniorPlayers.join('; ') || 'Nenhuma lesão profissional ativa'}`,
+        `Avaliações médicas (estimativas consultivas): ${medRiskLines.join('; ') || 'Nenhum alerta relevante'}`,
+        `Infraestrutura: CT nível ${snap.club.facilitiesLevel} | Parque de Saúde nível ${snap.club.healthParkLevel}`,
       ];
 
     case 'Chefe de Olheiros':
@@ -1987,6 +2324,11 @@ function buildRoleSpecificContextLines(
         `Carências de elenco: ${snap.squadSummary.thinPositions.join(', ') || 'Cobertura equilibrada'}`,
         `Contratos no último ano: ${snap.squadSummary.expiringContracts.join('; ') || 'Nenhum'}`,
         `Atletas com moral baixa: ${snap.squadSummary.lowMoralePlayers.join('; ') || 'Nenhum'}`,
+        `Acompanhamento saúde/comportamento (diretoria): ${
+          medIntel.behavioralHealthAlerts && medIntel.behavioralHealthAlerts.length > 0
+            ? medIntel.behavioralHealthAlerts.slice(0, 4).map((a) => `${a.playerName} (${a.tag})`).join('; ')
+            : 'Sem situações médicas críticas no vestiário'
+        }`,
         `Janela: ${snap.club.transferWindowLabel} | Saldo ${formatMoney(snap.club.balance, false)} | Orçamento transferências ${formatMoney(snap.club.transferBudget, false)} | Folha ${formatMoney(snap.club.weeklyWageBill, false)}/sem`,
         `Destaques de campo: ${snap.squadSummary.topPerformers.join('; ') || 'Ainda sem jogos oficiais'}`,
       ];

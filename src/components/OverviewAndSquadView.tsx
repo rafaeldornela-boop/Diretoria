@@ -44,6 +44,8 @@ interface OverviewAndSquadViewProps {
   coachName: string;
   coach?: ClubStaffCoach | null;
   fitnessCoach?: ClubEmployee | null;
+  doctor?: ClubEmployee | null;
+  physio?: ClubEmployee | null;
   fixtures?: Fixture[];
   worldSeed?: number;
   pendingProposalsCount: number;
@@ -77,6 +79,8 @@ export const OverviewAndSquadView: React.FC<OverviewAndSquadViewProps> = ({
   coachName,
   coach = null,
   fitnessCoach = null,
+  doctor = null,
+  physio = null,
   fixtures,
   worldSeed,
   pendingProposalsCount,
@@ -111,7 +115,7 @@ export const OverviewAndSquadView: React.FC<OverviewAndSquadViewProps> = ({
       season,
       currentRound,
     });
-    const healthParkActive = (town?.projects?.healthPark ?? 0) > 0;
+    const healthParkLevel = town?.projects?.healthPark ?? 0;
     const trainingLevel = userClub.facilities?.training ?? 2;
     const map = new Map<string, PlayerMedicalView>();
     for (const p of squad) {
@@ -123,8 +127,10 @@ export const OverviewAndSquadView: React.FC<OverviewAndSquadViewProps> = ({
           season,
           round: currentRound,
           trainingLevel,
-          healthParkActive,
+          healthParkLevel,
           fitnessCoach,
+          doctor,
+          physio,
           coach,
           recentMatchMinutes: recentMinutes[p.id] ?? 0,
           worldSeed,
@@ -132,7 +138,7 @@ export const OverviewAndSquadView: React.FC<OverviewAndSquadViewProps> = ({
       );
     }
     return map;
-  }, [squad, userClub.id, userClub.facilities?.training, season, currentRound, town?.projects?.healthPark, fitnessCoach, coach, lastMatch, fixtures, worldSeed]);
+  }, [squad, userClub.id, userClub.facilities?.training, season, currentRound, town?.projects?.healthPark, fitnessCoach, doctor, physio, coach, lastMatch, fixtures, worldSeed]);
 
   return (
     <div className="space-y-6">

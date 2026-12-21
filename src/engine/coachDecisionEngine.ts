@@ -14,6 +14,9 @@ import type {
   CoachTacticalAdjustment,
   DeepReadonly,
   OpponentObservedSignals,
+  PreMatchMedicalAdvisory,
+  PreMatchMedicalConfidence,
+  PreMatchMedicalRecommendation,
 } from '../types/coachDecision';
 import type {
   ClubStaffCoach,
@@ -280,6 +283,8 @@ export function buildPerceivedObservation(
       playingProfile: p.playingProfile,
       injured: p.injured,
       incapacitated: p.incapacitated,
+      minutesPlayed: p.minutesPlayed,
+      preMatchMedicalAdvisory: p.preMatchMedicalAdvisory,
     };
   });
 
@@ -1410,6 +1415,127 @@ export function estimateFormationCompatibility(
   return evaluateFormationCompatibilityDetailed(activePlayers, formation).averageFit;
 }
 
+const PRE_MATCH_SUB_REC_POINTS: Record<PreMatchMedicalRecommendation, number> = {
+  liberado: 0,
+  observar: 0,
+  restringir_carga: 22,
+  preservar: 38,
+  avaliacao_dm: 44,
+  tratamento_dm: 48,
+};
+
+const PRE_MATCH_MED_CONF_MULT: Record<PreMatchMedicalConfidence, number> = {
+  baixa: 0.45,
+  media: 0.72,
+  alta: 1.0,
+};
+
+const PRE_MATCH_COACH_CONF_MULT: Record<PreMatchMedicalConfidence, number> = {
+  baixa: 0.65,
+  media: 0.85,
+  alta: 1.0,
+};
+
+function computePreMatchMedicalSubCaution(
+  advisory: PreMatchMedicalAdvisory | undefined,
+  traits: CoachPersonalityTraits,
+  isKnockout: boolean,
+  scoreDiff: number,
+  minute: number,
+  playerMinutesPlayed: number = minute,
+): { severity: number; confidence: number; hasPreventiveSignal: boolean } {
+  if (!advisory) {
+    return { severity: 0, confidence: 0, hasPreventiveSignal: false };
+  }
+  const medicalWeight = 0.25 + (traits.adaptability / 100) * 0.45;
+  const coachWeight = 1 - medicalWeight;
+  const medPts =
+    PRE_MATCH_SUB_REC_POINTS[advisory.medicalRecommendation] *
+    PRE_MATCH_MED_CONF_MULT[advisory.medicalConfidence];
+  const coachPts =
+    PRE_MATCH_SUB_REC_POINTS[advisory.coachRecommendation] *
+    PRE_MATCH_COACH_CONF_MULT[advisory.coachConfidence];
+
+  const rawPts = coachWeight * coachPts + medicalWeight * medPts;
+  const mildBonus =
+    advisory.confirmedMildInjurySeverity === 'monitoring'
+      ? 14
+      : advisory.confirmedMildInjurySeverity === 'discomfort'
+        ? 8
+        : 0;
+
+  // Etapa 7.5: Progressive post-injury return-to-play minutes guideline (advisory, never a veto).
+  // Rises gently as minutesPlayed approaches and exceeds recommendedMaxMinutes.
+  let rtpBonus = 0;
+  const rtp = advisory.returnToPlay;
+  if (rtp) {
+    const baseCaution =
+      rtp.cautionLevel === 'alta' ? 30 : rtp.cautionLevel === 'moderada' ? 21 : 12;
+    const diffToLimit = playerMinutesPlayed - rtp.recommendedMaxMinutes;
+    if (diffToLimit >= 0) {
+      rtpBonus = baseCaution + Math.min(20, diffToLimit * 1.1);
+    } else if (diffToLimit >= -10) {
+      rtpBonus = baseCaution * (0.45 + ((10 + diffToLimit) / 10) * 0.55);
+    } else if (playerMinutesPlayed >= 35 && rtp.phase === 'recondicionamento_inicial') {
+      rtpBonus = baseCaution * 0.25;
+    }
+  }
+
+  if (rawPts <= 0 && mildBonus <= 0 && rtpBonus <= 0) {
+    return { severity: 0, confidence: 0, hasPreventiveSignal: false };
+  }
+
+  const riskToleranceFactor = 1.35 - (traits.riskAppetite / 100) * 0.9;
+  const demandingnessFactor = 1.12 - (traits.demandingness / 100) * 0.22;
+  const stakesFactor = isKnockout
+    ? 0.52
+    : scoreDiff < 0
+      ? 0.62
+      : scoreDiff === 0
+        ? 0.88
+        : scoreDiff >= 2
+          ? 1.25
+          : 1.05;
+  const minuteFactor = rtpBonus > 0 ? Math.max(minute >= 55 ? 1.12 : minute >= 45 ? 0.96 : 0.78, 0.92) : minute >= 55 ? 1.12 : minute >= 45 ? 0.96 : 0.78;
+
+  const severity = clamp(
+    ((rawPts + rtpBonus) * riskToleranceFactor * demandingnessFactor + mildBonus) *
+      stakesFactor *
+      minuteFactor,
+    0,
+    86,
+  );
+  const blendedConf =
+    coachWeight * PRE_MATCH_COACH_CONF_MULT[advisory.coachConfidence] +
+    medicalWeight * PRE_MATCH_MED_CONF_MULT[advisory.medicalConfidence];
+
+  return {
+    severity,
+    confidence: round2(clamp(0.45 + blendedConf * 0.42, 0.42, 0.88)),
+    hasPreventiveSignal: severity >= 24,
+  };
+}
+
+function getPreMatchBenchCautionPenalty(
+  advisory: PreMatchMedicalAdvisory | undefined,
+): number {
+  if (!advisory) return 0;
+  const medPts =
+    PRE_MATCH_SUB_REC_POINTS[advisory.medicalRecommendation] *
+    PRE_MATCH_MED_CONF_MULT[advisory.medicalConfidence];
+  const coachPts =
+    PRE_MATCH_SUB_REC_POINTS[advisory.coachRecommendation] *
+    PRE_MATCH_COACH_CONF_MULT[advisory.coachConfidence];
+  const rtpPenalty = advisory.returnToPlay
+    ? advisory.returnToPlay.phase === 'recondicionamento_inicial'
+      ? 2.4
+      : advisory.returnToPlay.phase === 'recondicionamento_progressivo'
+        ? 1.2
+        : 0.4
+    : 0;
+  return clamp(((medPts + coachPts) / 2) * 0.14 + rtpPenalty, 0, 7.0);
+}
+
 function findBestBenchReplacement(
   outPlayer: CoachPerceivedPlayer,
   bench: readonly DeepReadonly<CoachPlayerSnapshot>[],
@@ -1428,9 +1554,11 @@ function findBestBenchReplacement(
 
   for (const entry of compatible) {
     const fitnessBonus = entry.player.fitness / 100;
+    const preMatchCaution = getPreMatchBenchCautionPenalty(entry.player.preMatchMedicalAdvisory);
     const score =
       entry.player.overall * entry.fit * (0.8 + fitnessBonus * 0.2) +
-      (preferYouthOrFresh && entry.player.fitness >= 92 ? 2.5 : 0);
+      (preferYouthOrFresh && entry.player.fitness >= 92 ? 2.5 : 0) -
+      preMatchCaution;
     if (score > bestScore) {
       bestScore = score;
       best = entry;
@@ -2187,7 +2315,12 @@ function evaluateAndSelectDecision(
     // Evaluate top-3 tired/injured/underperforming/booked outfield players (not just 1!)
     const candidateReasons = new Map<
       string,
-      { type: 'fatigue' | 'injury_precaution' | 'individual_underperformance' | 'disciplinary_risk'; severity: number; confidence: number }
+      {
+        type: 'fatigue' | 'injury_precaution' | 'individual_underperformance' | 'disciplinary_risk';
+        severity: number;
+        confidence: number;
+        fromPreMatchMedical?: boolean;
+      }
     >();
 
     for (const p of activeOutfield) {
@@ -2200,12 +2333,37 @@ function evaluateAndSelectDecision(
         });
         continue;
       }
+      const medSub = computePreMatchMedicalSubCaution(
+        p.preMatchMedicalAdvisory,
+        traits,
+        obs.isKnockout,
+        scoreDiff,
+        minute,
+        p.minutesPlayed ?? minute,
+      );
       if (p.perceivedFitness < 74) {
-        const sev = clamp((80 - p.perceivedFitness) * 3.1, 26, 92);
+        const fatigueSev = clamp((80 - p.perceivedFitness) * 3.1, 26, 92);
+        if (medSub.hasPreventiveSignal) {
+          const combinedSev = clamp(Math.max(fatigueSev, medSub.severity) + Math.min(fatigueSev, medSub.severity) * 0.35, 26, 92);
+          candidateReasons.set(p.playerId, {
+            type: medSub.severity > fatigueSev ? 'injury_precaution' : 'fatigue',
+            severity: combinedSev,
+            confidence: Math.max(clamp(0.55 + fatigueSev / 200, 0.45, 0.92), medSub.confidence),
+            fromPreMatchMedical: medSub.severity > fatigueSev,
+          });
+        } else {
+          candidateReasons.set(p.playerId, {
+            type: 'fatigue',
+            severity: fatigueSev,
+            confidence: clamp(0.55 + fatigueSev / 200, 0.45, 0.92),
+          });
+        }
+      } else if (medSub.hasPreventiveSignal) {
         candidateReasons.set(p.playerId, {
-          type: 'fatigue',
-          severity: sev,
-          confidence: clamp(0.55 + sev / 200, 0.45, 0.92),
+          type: 'injury_precaution',
+          severity: medSub.severity,
+          confidence: medSub.confidence,
+          fromPreMatchMedical: true,
         });
       }
     }
@@ -2266,7 +2424,10 @@ function evaluateAndSelectDecision(
         formMod;
       const qualityDelta = effIn - effOut; // positive = bench upgrade, negative = downgrade
 
-      const isEmergency = info.type === 'injury_precaution' || outPlayer.perceivedFitness < 58;
+      const isPreMatchAdvisoryOnly = info.type === 'injury_precaution' && Boolean(info.fromPreMatchMedical);
+      const isEmergency =
+        (info.type === 'injury_precaution' && !isPreMatchAdvisoryOnly) ||
+        outPlayer.perceivedFitness < 58;
       const scoreLateMod = isEmergency ? 0 : scoreDiff < 0 ? 3 : scoreDiff >= 2 ? -3 : 0;
       const lateBonus = (minute >= 62 ? 13 : minute >= 50 ? 5 : -6) + scoreLateMod;
       const expectedBenefit =
@@ -2282,7 +2443,9 @@ function evaluateAndSelectDecision(
 
       const reason =
         info.type === 'injury_precaution'
-          ? `Substituição preventiva por condição física: entra ${replacement.player.name} no lugar de ${outPlayer.name}.`
+          ? isPreMatchAdvisoryOnly
+            ? `Substituição preventiva por recomendação médica pré-jogo: entra ${replacement.player.name} no lugar de ${outPlayer.name}.`
+            : `Substituição preventiva por condição física: entra ${replacement.player.name} no lugar de ${outPlayer.name}.`
           : info.type === 'fatigue'
             ? `Substituição por desgaste: entra ${replacement.player.name} no lugar de ${outPlayer.name}.`
             : info.type === 'disciplinary_risk'

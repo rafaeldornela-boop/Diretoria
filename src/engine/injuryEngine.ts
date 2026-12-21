@@ -1004,22 +1004,230 @@ export function appendInjuryHistory(
   return Array.isArray(history) ? [...history, entry] : [entry];
 }
 
+export interface MedicalStaffSupport {
+  /** Rating of the Preparador Físico (50..99), or null if absent. */
+  fitnessCoachRating: number | null;
+  /** Rating of the Médico do Clube (50..99), or null if absent. */
+  doctorRating: number | null;
+  /** Rating of the Fisioterapeuta (50..99), or null if absent. */
+  physioRating: number | null;
+  /** Club training center level (1..5). */
+  trainingLevel: number;
+  /** Town Health Park level (0..5). */
+  healthParkLevel: number;
+  /** True when derived deterministically for an AI-controlled club (no persisted staff array). */
+  isImplicitAIClub: boolean;
+}
+
+export interface InstitutionalMedicalCapacitySummary {
+  levelLabel: 'Avançada' | 'Estruturada' | 'Intermediária' | 'Básica' | 'Precária';
+  summary: string;
+  hasFitnessCoach: boolean;
+  hasDoctor: boolean;
+  hasPhysio: boolean;
+  trainingLevel: number;
+  healthParkLevel: number;
+}
+
+export function extractUserMedicalStaffRatings(
+  staff: ReadonlyArray<{ id?: string; role?: string; rating?: number }> | undefined | null,
+): {
+  fitnessCoachRating: number | null;
+  doctorRating: number | null;
+  physioRating: number | null;
+} {
+  if (!Array.isArray(staff)) {
+    return { fitnessCoachRating: null, doctorRating: null, physioRating: null };
+  }
+  const readRating = (
+    emp: { rating?: number } | undefined,
+  ): number | null => {
+    if (!emp || typeof emp.rating !== 'number' || !Number.isFinite(emp.rating)) return null;
+    return clamp(emp.rating, 50, 99);
+  };
+  const fitness = staff.find(
+    (e) => e?.role === 'Preparador Físico' || e?.id === 'staff_fitness',
+  );
+  const doctor = staff.find(
+    (e) => e?.role === 'Médico do Clube' || e?.id === 'staff_doctor',
+  );
+  const physio = staff.find(
+    (e) => e?.role === 'Fisioterapeuta' || e?.id === 'staff_physio',
+  );
+  return {
+    fitnessCoachRating: readRating(fitness),
+    doctorRating: readRating(doctor),
+    physioRating: readRating(physio),
+  };
+}
+
+/**
+ * Deterministic, read-only implicit medical support for AI-controlled clubs.
+ * Uses strictly existing `reputation` and `facilities.training` without persisting
+ * a staff array on `Club`, preserving institutional tiers across leagues.
+ */
+export function resolveAIMedicalSupport(
+  club: Pick<Club, 'reputation' | 'facilities'> | undefined | null,
+): MedicalStaffSupport {
+  const rep = clamp(
+    typeof club?.reputation === 'number' && Number.isFinite(club.reputation)
+      ? club.reputation
+      : 60,
+    40,
+    95,
+  );
+  const trainingLevel = clamp(
+    typeof club?.facilities?.training === 'number' && Number.isFinite(club.facilities.training)
+      ? Math.round(club.facilities.training)
+      : 2,
+    1,
+    5,
+  );
+
+  const fitnessCoachRating = clamp(
+    Math.round(54 + (rep - 45) * 0.44 + (trainingLevel - 1) * 3.2),
+    55,
+    84,
+  );
+  const doctorRating =
+    rep >= 62 || trainingLevel >= 2
+      ? clamp(Math.round(50 + (rep - 50) * 0.46 + (trainingLevel - 1) * 3.0), 54, 83)
+      : null;
+  const physioRating =
+    rep >= 58 || trainingLevel >= 2
+      ? clamp(Math.round(50 + (rep - 50) * 0.46 + (trainingLevel - 1) * 3.0), 54, 83)
+      : null;
+
+  return {
+    fitnessCoachRating,
+    doctorRating,
+    physioRating,
+    trainingLevel,
+    healthParkLevel: 0,
+    isImplicitAIClub: true,
+  };
+}
+
+export function resolveClubMedicalSupport(
+  state: Pick<GameState, 'userClubId' | 'clubs' | 'owner' | 'town'>,
+  clubId: string,
+): MedicalStaffSupport {
+  const club = state.clubs[clubId];
+  if (clubId === state.userClubId) {
+    const ratings = extractUserMedicalStaffRatings(state.owner?.staff);
+    const trainingLevel = clamp(
+      typeof club?.facilities?.training === 'number' && Number.isFinite(club.facilities.training)
+        ? Math.round(club.facilities.training)
+        : 2,
+      1,
+      5,
+    );
+    const healthParkLevel = clamp(
+      typeof state.town?.projects?.healthPark === 'number' &&
+        Number.isFinite(state.town.projects.healthPark)
+        ? Math.round(state.town.projects.healthPark)
+        : 0,
+      0,
+      5,
+    );
+    return {
+      ...ratings,
+      trainingLevel,
+      healthParkLevel,
+      isImplicitAIClub: false,
+    };
+  }
+  return resolveAIMedicalSupport(club);
+}
+
+/**
+ * Qualitative institutional summary for staff dialogue and UI (zero hidden attributes or formulas).
+ */
+export function describeInstitutionalMedicalCapacity(
+  support: MedicalStaffSupport,
+): InstitutionalMedicalCapacitySummary {
+  const hasFitnessCoach = support.fitnessCoachRating !== null;
+  const hasDoctor = support.doctorRating !== null;
+  const hasPhysio = support.physioRating !== null;
+
+  const avgStaff = (() => {
+    const vals = [
+      support.fitnessCoachRating,
+      support.doctorRating,
+      support.physioRating,
+    ].filter((v): v is number => v !== null);
+    if (vals.length === 0) return 0;
+    return vals.reduce((a, b) => a + b, 0) / vals.length;
+  })();
+
+  const coverageCount = Number(hasFitnessCoach) + Number(hasDoctor) + Number(hasPhysio);
+  const score =
+    coverageCount * 16 +
+    (avgStaff > 0 ? (avgStaff - 55) * 0.65 : 0) +
+    support.trainingLevel * 6 +
+    support.healthParkLevel * 4;
+
+  let levelLabel: InstitutionalMedicalCapacitySummary['levelLabel'];
+  if (score >= 86) levelLabel = 'Avançada';
+  else if (score >= 68) levelLabel = 'Estruturada';
+  else if (score >= 48) levelLabel = 'Intermediária';
+  else if (score >= 28) levelLabel = 'Básica';
+  else levelLabel = 'Precária';
+
+  const activeRoles: string[] = [];
+  if (hasFitnessCoach) activeRoles.push('Preparador Físico');
+  if (hasDoctor) activeRoles.push('Médico do Clube');
+  if (hasPhysio) activeRoles.push('Fisioterapeuta');
+
+  const staffDesc =
+    activeRoles.length === 3
+      ? 'departamento completo (Preparador Físico, Médico e Fisioterapeuta)'
+      : activeRoles.length > 0
+        ? `cobertura parcial (${activeRoles.join(' e ')})`
+        : 'ausência de profissionais de saúde contratados';
+
+  const infraDesc =
+    support.healthParkLevel > 0
+      ? `CT nível ${support.trainingLevel}/5 e Parque de Saúde nível ${support.healthParkLevel}/5`
+      : `CT nível ${support.trainingLevel}/5`;
+
+  return {
+    levelLabel,
+    summary: `Capacidade médica ${levelLabel.toLowerCase()}: ${staffDesc}, apoiada por ${infraDesc}.`,
+    hasFitnessCoach,
+    hasDoctor,
+    hasPhysio,
+    trainingLevel: support.trainingLevel,
+    healthParkLevel: support.healthParkLevel,
+  };
+}
+
 export interface BetweenRoundsFitnessRecoveryInput {
   player: Player;
   club?: Club;
   hasFitnessCoach: boolean;
   healthParkLevel: number;
   isUserClub: boolean;
+  fitnessCoachRating?: number | null;
+  physioRating?: number | null;
 }
 
 /**
  * Computes between-rounds fitness recovery using muscleRecovery (NOT attributes.stamina),
- * club training infrastructure, healthPark, fitness coach presence, and age.
+ * club training infrastructure, healthPark level, staff quality, and age.
  */
 export function computeBetweenRoundsFitnessRecovery(
   input: BetweenRoundsFitnessRecoveryInput,
 ): number {
-  const { player, club, hasFitnessCoach, healthParkLevel, isUserClub } = input;
+  const {
+    player,
+    club,
+    hasFitnessCoach,
+    healthParkLevel,
+    isUserClub,
+    fitnessCoachRating,
+    physioRating,
+  } = input;
   const profile = ensurePlayerPhysicalProfile(player);
 
   // 25..95 -> 3.0..8.0 base fitness recovery
@@ -1028,11 +1236,19 @@ export function computeBetweenRoundsFitnessRecovery(
   const trainingLevel = clamp(club?.facilities?.training ?? 2, 1, 5);
   recovery += (trainingLevel - 1) * 0.7; // 0..2.8
 
-  if (hasFitnessCoach) {
+  if (typeof fitnessCoachRating === 'number' && Number.isFinite(fitnessCoachRating)) {
+    const r = clamp(fitnessCoachRating, 50, 99);
+    recovery += 0.8 + ((r - 50) / 49) * 1.6; // 0.80..2.40 (rating 72 ~= 1.52)
+  } else if (hasFitnessCoach) {
     recovery += 1.5;
   }
 
-  if (isUserClub) {
+  if (typeof physioRating === 'number' && Number.isFinite(physioRating)) {
+    const r = clamp(physioRating, 50, 99);
+    recovery += 0.2 + ((r - 50) / 49) * 0.6; // 0.20..0.80
+  }
+
+  if (isUserClub || healthParkLevel > 0) {
     recovery += clamp(healthParkLevel, 0, 5) * 0.55; // 0..2.75
   }
 
@@ -1076,35 +1292,77 @@ export function getRecoveryAttributeForFamily(
   }
 }
 
+export interface ClinicalRecoverySupportInput {
+  fitnessCoachRating?: number | null;
+  doctorRating?: number | null;
+  physioRating?: number | null;
+  healthParkLevel?: number;
+}
+
 /**
  * Computes individualized clinical recovery rate per round:
  * - base rate from family-specific attribute: clamp(1.0 + ((attribute - 60) / 100) * 0.35, 0.80, 1.20)
- * - Preparador Físico available: +0.04
- * - trainingLevel >= 4: +0.03
- * - trainingLevel <= 1: -0.03
- * - final rate clamped to [0.78, 1.22]
+ * - Preparador Físico: proportional to rating (+0.02..+0.06, or legacy +0.04 boolean)
+ * - Médico do Clube: moderate clinical boost (+0.015..+0.060)
+ * - Fisioterapeuta: rehabilitation boost (+0.025..+0.090)
+ * - facilities.training (1..5, plateau-free): 1=-0.03, 2=0, 3=+0.015, 4=+0.03, 5=+0.045
+ * - healthParkLevel (0..5): level * 0.012 (0..+0.060)
+ * - combined institutional modifier bounded to [-0.04, +0.18], final rate clamped to [0.78, 1.28]
  */
 export function computeClinicalRecoveryRate(
   player: Player,
   family: InjuryFamily,
   trainingLevel: number,
   hasFitnessCoach: boolean,
+  support?: ClinicalRecoverySupportInput,
 ): number {
   const profile = ensurePlayerPhysicalProfile(player);
   const attrKey = getRecoveryAttributeForFamily(family);
   const attribute = profile[attrKey];
 
-  let rate = clamp(1.0 + ((attribute - 60) / 100) * 0.35, 0.8, 1.2);
-  if (hasFitnessCoach) {
-    rate += 0.04;
+  const baseRate = clamp(1.0 + ((attribute - 60) / 100) * 0.35, 0.8, 1.2);
+  let institutionalMod = 0;
+
+  if (
+    typeof support?.fitnessCoachRating === 'number' &&
+    Number.isFinite(support.fitnessCoachRating)
+  ) {
+    const r = clamp(support.fitnessCoachRating, 50, 99);
+    institutionalMod += 0.02 + ((r - 50) / 49) * 0.04;
+  } else if (hasFitnessCoach) {
+    institutionalMod += 0.04;
   }
-  const safeTraining = clamp(trainingLevel, 1, 5);
-  if (safeTraining >= 4) {
-    rate += 0.03;
-  } else if (safeTraining <= 1) {
-    rate -= 0.03;
+
+  if (
+    typeof support?.doctorRating === 'number' &&
+    Number.isFinite(support.doctorRating)
+  ) {
+    const r = clamp(support.doctorRating, 50, 99);
+    institutionalMod += 0.015 + ((r - 50) / 49) * 0.045;
   }
-  return round4(clamp(rate, 0.78, 1.22));
+
+  if (
+    typeof support?.physioRating === 'number' &&
+    Number.isFinite(support.physioRating)
+  ) {
+    const r = clamp(support.physioRating, 50, 99);
+    institutionalMod += 0.025 + ((r - 50) / 49) * 0.065;
+  }
+
+  const safeTraining = clamp(Math.round(trainingLevel), 1, 5);
+  institutionalMod += safeTraining === 1 ? -0.03 : (safeTraining - 2) * 0.015;
+
+  const safePark = clamp(
+    typeof support?.healthParkLevel === 'number' && Number.isFinite(support.healthParkLevel)
+      ? Math.round(support.healthParkLevel)
+      : 0,
+    0,
+    5,
+  );
+  institutionalMod += safePark * 0.012;
+
+  institutionalMod = clamp(institutionalMod, -0.04, 0.18);
+  return round4(clamp(baseRate + institutionalMod, 0.78, 1.28));
 }
 
 /**
@@ -1119,6 +1377,8 @@ export interface AdvanceInjuryRecoveryOptions {
   bonusProgress?: number;
   /** Hard cap on integer rounds reduced in this single call (clamped to [0, 2]). */
   maxDecrement?: number;
+  /** Optional institutional medical support (ratings + continuous Health Park level). */
+  medicalSupport?: ClinicalRecoverySupportInput;
 }
 
 function applyClinicalProgress(
@@ -1247,7 +1507,13 @@ export function advancePlayerInjuryRecovery(
     return { activeInjury: null, injuryHistory: history, recovered: false };
   }
 
-  const rate = computeClinicalRecoveryRate(player, active.family, trainingLevel, hasFitnessCoach);
+  const rate = computeClinicalRecoveryRate(
+    player,
+    active.family,
+    trainingLevel,
+    hasFitnessCoach,
+    options?.medicalSupport,
+  );
   const bonus =
     typeof options?.bonusProgress === 'number' && Number.isFinite(options.bonusProgress)
       ? Math.max(0, options.bonusProgress)
@@ -1332,6 +1598,8 @@ export interface EvaluateProTrainingInjuryInput {
   recentMatchMinutes: number;
   trainingLevel: number;
   hasFitnessCoach: boolean;
+  fitnessCoachRating?: number | null;
+  physioRating?: number | null;
   season: number;
   round: number;
   rng: () => number;
@@ -1389,6 +1657,8 @@ export function computeProTrainingInjuryRisk(params: {
   recentMatchMinutes: number;
   trainingLevel: number;
   hasFitnessCoach: boolean;
+  fitnessCoachRating?: number | null;
+  physioRating?: number | null;
   season: number;
   round: number;
 }): ProTrainingInjuryRiskBreakdown {
@@ -1400,6 +1670,8 @@ export function computeProTrainingInjuryRisk(params: {
     recentMatchMinutes,
     trainingLevel,
     hasFitnessCoach,
+    fitnessCoachRating,
+    physioRating,
     season,
     round,
   } = params;
@@ -1455,7 +1727,17 @@ export function computeProTrainingInjuryRisk(params: {
 
   const clampedTraining = clamp(trainingLevel, 1, 5);
   const facilityFactor = round2(clamp(1.16 - (clampedTraining - 1) * 0.08, 0.84, 1.16));
-  const coachFactor = hasFitnessCoach ? 0.88 : 1.0;
+  const fitnessStaffFactor =
+    typeof fitnessCoachRating === 'number' && Number.isFinite(fitnessCoachRating)
+      ? clamp(0.95 - ((clamp(fitnessCoachRating, 50, 99) - 50) / 49) * 0.14, 0.81, 0.95)
+      : hasFitnessCoach
+        ? 0.88
+        : 1.0;
+  const physioPreventFactor =
+    typeof physioRating === 'number' && Number.isFinite(physioRating)
+      ? clamp(0.99 - ((clamp(physioRating, 50, 99) - 50) / 49) * 0.05, 0.94, 0.99)
+      : 1.0;
+  const coachFactor = round2(clamp(fitnessStaffFactor * physioPreventFactor, 0.78, 1.0));
 
   let ageFactor = 1.0;
   if (player.age <= 24) ageFactor = 0.95;
@@ -1501,8 +1783,18 @@ export function computeProTrainingInjuryRisk(params: {
 export function evaluateProTrainingInjury(
   input: EvaluateProTrainingInjuryInput,
 ): MatchPlayerInjuryDetail | null {
-  const { player, fitness, recentMatchMinutes, trainingLevel, hasFitnessCoach, season, round, rng } =
-    input;
+  const {
+    player,
+    fitness,
+    recentMatchMinutes,
+    trainingLevel,
+    hasFitnessCoach,
+    fitnessCoachRating,
+    physioRating,
+    season,
+    round,
+    rng,
+  } = input;
 
   const profile = ensurePlayerPhysicalProfile(player);
   const family = pickProTrainingFamily(player.position, rng);
@@ -1522,6 +1814,8 @@ export function evaluateProTrainingInjury(
     recentMatchMinutes,
     trainingLevel,
     hasFitnessCoach,
+    fitnessCoachRating,
+    physioRating,
     season,
     round,
   });
@@ -1600,11 +1894,9 @@ export function advanceProTrainingInjuriesRound(
   }
 
   const worldSeed = state.worldSeed ?? 20260712;
-  const userHasFitnessCoach = Boolean(
-    state.owner?.staff?.some((e) => e.role === 'Preparador Físico'),
-  );
   const minutesLookup = options.recentMatchMinutesByPlayerId;
   const excludeIds = options.excludePlayerIds;
+  const supportByClubId = new Map<string, MedicalStaffSupport>();
 
   let nextPlayers: Record<string, Player> | null = null;
 
@@ -1613,21 +1905,26 @@ export function advanceProTrainingInjuriesRound(
     if (!isEligibleForProTrainingInjury(player, state.clubs, season, round)) continue;
 
     const club = state.clubs[player.clubId!];
+    let support = supportByClubId.get(club.id);
+    if (!support) {
+      support = resolveClubMedicalSupport(state, club.id);
+      supportByClubId.set(club.id, support);
+    }
     const recentMatchMinutes = !minutesLookup
       ? 0
       : minutesLookup instanceof Map
         ? minutesLookup.get(playerId) ?? 0
         : (minutesLookup as Record<string, number>)[playerId] ?? 0;
-    const trainingLevel = club.facilities?.training ?? 2;
-    const hasFitnessCoach = club.id === state.userClubId && userHasFitnessCoach;
 
     const rng = createSeededRng(`pro_train_inj_${worldSeed}_s${season}_r${round}_${playerId}`);
     const detail = evaluateProTrainingInjury({
       player,
       fitness: player.fitness,
       recentMatchMinutes,
-      trainingLevel,
-      hasFitnessCoach,
+      trainingLevel: support.trainingLevel,
+      hasFitnessCoach: support.fitnessCoachRating !== null,
+      fitnessCoachRating: support.fitnessCoachRating,
+      physioRating: support.physioRating,
       season,
       round,
       rng,

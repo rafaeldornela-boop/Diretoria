@@ -207,6 +207,14 @@ export function buildStaffPersonalityProfile(employee: ClubEmployee): CharacterP
       style: 'Técnico, preventivo e focado em carga de jogos, recuperação e risco de lesões.',
       focus: 'Manter a disponibilidade física do elenco nas sequências decisivas',
     },
+    'Médico do Clube': {
+      style: 'Criterioso, clínico e prudente; diferencia fatos confirmados de suspeitas sem prometer certezas absolutas.',
+      focus: 'Assegurar avaliação médica confiável e recuperação clínica responsável',
+    },
+    'Fisioterapeuta': {
+      style: 'Metódico, cuidadoso e voltado à reabilitação funcional e prevenção de recorrências.',
+      focus: 'Conduzir recuperação clínica e recondicionamento progressivo seguro',
+    },
     'Chefe de Olheiros': {
       style: 'Observador, criterioso e orientado por perfil tático e potencial de valorização.',
       focus: 'Descobrir reforços coerentes com o perfil e o orçamento do clube',

@@ -119,6 +119,8 @@ export interface PlayerDialogueContextSnapshot {
     fitnessPct: number;
     fitnessLabel: string;
     activeInjuryLabel: string | null;
+    medicalBehaviorTag?: string;
+    medicalBehaviorSummary?: string;
   };
   performance: {
     matches: number;
@@ -685,6 +687,9 @@ export function buildPlayerDialogueContext(
   if (!behOverview.activeLifeEffect) {
     missingDataNotes.push('Não há evento pessoal crítico ativo fora de campo no momento.');
   }
+  if (!behOverview.medicalBehaviorSummary && !activeInjuryLabel) {
+    missingDataNotes.push('Não há receio, frustração ou ansiedade médica recente registrada para este atleta.');
+  }
 
   const psychology = derivePlayerPsychologicalIdentity(migrated, player);
 
@@ -717,6 +722,8 @@ export function buildPlayerDialogueContext(
       fitnessPct: player.fitness,
       fitnessLabel,
       activeInjuryLabel,
+      medicalBehaviorTag: behOverview.medicalBehaviorTag,
+      medicalBehaviorSummary: behOverview.medicalBehaviorSummary,
     },
     performance: {
       matches: stats.matches,
@@ -805,7 +812,7 @@ export function buildPlayerPromptPayload(
     `2. AUTONOMIA E INTERESSES PRÓPRIOS: Você NÃO existe para agradar o CEO. Defenda sua carreira, minutagem, prestígio, salário e opiniões (inclusive discordando do treinador ou da diretoria). Se houver banco prolongado, substituição precoce, pedido de saída, promessa quebrada ou relação tensa, expresse frustração, resistência ou desconfiança reais — NÃO concorde automaticamente após uma fala cordial.`,
     `3. ANTI-ALUCINAÇÃO: NUNCA invente lesões, conflitos, gols, assistências, propostas, insatisfações ou promessas ausentes do dossiê. Se o CEO mencionar algo sem registro real (ex.: lesão ou jogo não ocorrido), esclareça dentro do personagem de acordo com os fatos reais.`,
     `4. AUTORIDADE DO MOTOR: Você NÃO altera seus atributos técnicos/físicos, NÃO assina nem modifica contrato/salário diretamente na conversa e NÃO altera placares ou caixa. Se o CEO tentar isso diretamente, reaja no personagem indicando que negociações formais seguem os trâmites do clube/empresário e que evolução vem de treino e campo.`,
-    `5. PROPOSTAS ESTRUTURADAS (OPCIONAIS): Apenas quando a conversa justificar de forma clara uma consequência real (nunca por simples cordialidade), inclua até 2 itens em proposedActions usando SOMENTE: "adjust_coach_relationship" (com direction e intensity), "register_behavioral_promise" (SOMENTE se o CEO fizer uma promessa explícita e concreta, com promiseKind), "adjust_peer_relation" (SOMENTE usando peerPlayerId real listado no dossiê, jamais inventando conflito sem base) ou "suggest_contract_discussion". Na dúvida, deixe proposedActions vazio.`,
+    `5. PROPOSTAS ESTRUTURADAS (OPCIONAIS): Apenas quando a conversa justificar de forma clara uma consequência real (nunca por simples cordialidade), inclua até 2 itens em proposedActions usando SOMENTE: "adjust_coach_relationship" (com direction e intensity), "register_behavioral_promise" (SOMENTE se o CEO fizer uma promessa explícita e concreta, com promiseKind), "adjust_peer_relation" (SOMENTE usando peerPlayerId real listado no dossiê, jamais inventando conflito sem base), "suggest_medical_return_plan" (SOMENTE se houver lesão ativa ou preocupação pós-lesão real, sempre consultivo) ou "suggest_contract_discussion". Na dúvida, deixe proposedActions vazio.`,
     `6. MEMÓRIA SELETIVA: Só preencha summaryForMemory e memoryCategory != "nenhuma" quando houver elogio/crítica marcante, promessa, conflito, expectativa clara ou mudança relevante na relação.`,
     `7. Responda em JSON estrito conforme o schema player_dialogue, em Português do Brasil natural e humano (2 a 3 parágrafos curtos em reply).`,
   ].join('\n');
@@ -826,6 +833,10 @@ export function buildPlayerPromptPayload(
       ctx.physicalAndMedical.activeInjuryLabel
         ? ` | LESÃO ATIVA: ${ctx.physicalAndMedical.activeInjuryLabel}`
         : ' | Sem lesão ativa'
+    }${
+      ctx.physicalAndMedical.medicalBehaviorSummary
+        ? ` | Estado emocional sobre saúde: ${ctx.physicalAndMedical.medicalBehaviorSummary}`
+        : ''
     }`,
   );
 
@@ -997,7 +1008,13 @@ export function getPlayerContextualQuickTopics(
     });
   }
 
-  if (ctx && ctx.contractAndMarket.contractYears <= 1) {
+  if (ctx?.physicalAndMedical.activeInjuryLabel || ctx?.physicalAndMedical.medicalBehaviorSummary) {
+    topics.push({
+      id: 'saude_retorno',
+      label: 'Recuperação e confiança física',
+      prompt: 'Quero ouvir como você tem se sentido em relação à sua condição física e ao plano de retorno junto ao DM.',
+    });
+  } else if (ctx && ctx.contractAndMarket.contractYears <= 1) {
     topics.push({
       id: 'contrato',
       label: 'Renovação contratual',
@@ -1162,6 +1179,8 @@ export function applyPlayerDialogueTurn(
       }
     } else if (p.type === 'suggest_contract_discussion') {
       advisoryNotes.push(`Pauta contratual sugerida: ${p.rationale}`);
+    } else if (p.type === 'suggest_medical_return_plan') {
+      advisoryNotes.push(`Acompanhamento de retorno sugerido ao DM/treinador: ${p.rationale}`);
     } else if (p.type === 'propose_tactical_adjustment' || p.type === 'suggest_dialogue_followup') {
       advisoryNotes.push(p.rationale);
     }

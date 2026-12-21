@@ -115,7 +115,7 @@ test('1. Determinismo: chamadas repetidas na mesma rodada produzem resultado id�
     round: 8,
     clubId: 'club-a',
     trainingLevel: 3,
-    healthParkActive: false,
+    healthParkLevel: 0,
     fitnessCoach: ELITE_FITNESS_COACH,
     coach: ELITE_COACH,
     recentMatchMinutes: 75,
@@ -148,7 +148,7 @@ test('2. Precisão e confiança escalam com estrutura, preparador físico e perc
     round: 6,
     clubId: 'club-elite',
     trainingLevel: 5,
-    healthParkActive: true,
+    healthParkLevel: 5,
     fitnessCoach: ELITE_FITNESS_COACH,
   });
 
@@ -158,7 +158,7 @@ test('2. Precisão e confiança escalam com estrutura, preparador físico e perc
     round: 6,
     clubId: 'club-mid',
     trainingLevel: 3,
-    healthParkActive: false,
+    healthParkLevel: 0,
     fitnessCoach: { name: 'Ana', rating: 72, trust: 60, specialty: 'Preparação' },
   });
 
@@ -168,7 +168,7 @@ test('2. Precisão e confiança escalam com estrutura, preparador físico e perc
     round: 6,
     clubId: 'club-poor',
     trainingLevel: 1,
-    healthParkActive: false,
+    healthParkLevel: 0,
     fitnessCoach: null,
   });
 
@@ -195,7 +195,7 @@ test('2. Precisão e confiança escalam com estrutura, preparador físico e perc
   assert.equal(dullCoach.confidence, 'baixa');
 });
 
-test('3. Falso positivo e falso negativo determinísticos ocorrem com baixa precisão', () => {
+test('3. Erros orgânicos de percepção ocorrem sem salto artificial que inverta as faixas de risco', () => {
   const veryHealthy = getBasePlayer({
     id: 'healthy-fp',
     age: 22,
@@ -205,6 +205,19 @@ test('3. Falso positivo e falso negativo determinísticos ocorrem com baixa prec
       muscleRecovery: 92,
       impactResistance: 90,
       jointStability: 92,
+    },
+    injuryHistory: [],
+  });
+
+  const borderline = getBasePlayer({
+    id: 'borderline-fp',
+    age: 26,
+    fitness: 76,
+    physicalProfile: {
+      injuryProneness: 44,
+      muscleRecovery: 64,
+      impactResistance: 62,
+      jointStability: 64,
     },
     injuryHistory: [],
   });
@@ -232,26 +245,42 @@ test('3. Falso positivo e falso negativo determinísticos ocorrem com baixa prec
     ],
   });
 
-  let falsePositives = 0;
-  let falseNegatives = 0;
+  let artificialHighJumps = 0;
+  let organicFalseAlarmSignals = 0;
+  let borderlineBandCrossings = 0;
+  let artificialLowDrops = 0;
+  let organicFalseNegatives = 0;
 
   for (let round = 1; round <= 80; round++) {
-    const fpReport = evaluateMedicalAssessment({
+    const healthyReport = evaluateMedicalAssessment({
       player: veryHealthy,
       season: 1,
       round,
       clubId: 'club-low',
       trainingLevel: 1,
-      healthParkActive: false,
+      healthParkLevel: 0,
       fitnessCoach: null,
       recentMatchMinutes: 0,
     });
-    if (
-      fpReport.riskLevel === 'elevado' ||
-      fpReport.riskLevel === 'alto' ||
-      (fpReport.riskLevel === 'moderado' && fpReport.suspectedSignals.length > 0)
-    ) {
-      falsePositives++;
+    if (healthyReport.riskLevel === 'elevado' || healthyReport.riskLevel === 'alto') {
+      artificialHighJumps++;
+    }
+    if (healthyReport.suspectedSignals.length > 0) {
+      organicFalseAlarmSignals++;
+    }
+
+    const borderReport = evaluateMedicalAssessment({
+      player: borderline,
+      season: 1,
+      round,
+      clubId: 'club-border',
+      trainingLevel: 1,
+      healthParkLevel: 0,
+      fitnessCoach: null,
+      recentMatchMinutes: 60,
+    });
+    if (borderReport.riskLevel === 'moderado' || borderReport.riskLevel === 'elevado') {
+      borderlineBandCrossings++;
     }
 
     const fnReport = evaluateMedicalAssessment({
@@ -260,17 +289,43 @@ test('3. Falso positivo e falso negativo determinísticos ocorrem com baixa prec
       round: 7 + (round % 4),
       clubId: `club-fn-${round}`,
       trainingLevel: 1,
-      healthParkActive: false,
+      healthParkLevel: 0,
       fitnessCoach: null,
       recentMatchMinutes: 90,
     });
-    if (fnReport.riskLevel === 'baixo' || fnReport.suspectedSignals.length === 0) {
-      falseNegatives++;
+    if (fnReport.riskLevel === 'baixo') {
+      artificialLowDrops++;
+    }
+    const hasSpecificAlert = fnReport.suspectedSignals.some(
+      (s) => s.kind === 'family_vulnerability' || s.kind === 'recurrence_watch',
+    );
+    if (fnReport.riskLevel !== 'alto' || !hasSpecificAlert) {
+      organicFalseNegatives++;
     }
   }
 
-  assert.ok(falsePositives > 0, `Expected deterministic false positives, got ${falsePositives}`);
-  assert.ok(falseNegatives > 0, `Expected deterministic false negatives, got ${falseNegatives}`);
+  assert.equal(
+    artificialHighJumps,
+    0,
+    `Ultra-healthy player must never jump artificially to elevado/alto, got ${artificialHighJumps}`,
+  );
+  assert.equal(
+    artificialLowDrops,
+    0,
+    `Extreme high-risk player must never drop artificially to baixo, got ${artificialLowDrops}`,
+  );
+  assert.ok(
+    organicFalseAlarmSignals > 0,
+    `Expected organic low-certainty false alarm signals at low precision, got ${organicFalseAlarmSignals}`,
+  );
+  assert.ok(
+    borderlineBandCrossings > 0,
+    `Expected organic perception noise crossings on borderline player, got ${borderlineBandCrossings}`,
+  );
+  assert.ok(
+    organicFalseNegatives > 0,
+    `Expected organic signal/observation misses at low precision, got ${organicFalseNegatives}`,
+  );
 });
 
 test('4. Vulnerabilidades por família (muscular, articular/ligamentar e impacto) e recorrência', () => {
@@ -335,7 +390,7 @@ test('4. Vulnerabilidades por família (muscular, articular/ligamentar e impacto
     round: 8,
     clubId: 'club-elite',
     trainingLevel: 5,
-    healthParkActive: true,
+    healthParkLevel: 5,
     fitnessCoach: ELITE_FITNESS_COACH,
     isInMatchPerceivedContext: true, // exact signal routing without random drop for family verification
   };
@@ -401,7 +456,7 @@ test('5. Divergência natural entre avaliação médica e percepção do treinad
       round,
       clubId: 'club-div',
       trainingLevel: 5,
-      healthParkActive: true,
+      healthParkLevel: 5,
       fitnessCoach: ELITE_FITNESS_COACH,
       coach: LOW_PERCEPTION_COACH,
       recentMatchMinutes: 85,
@@ -452,7 +507,7 @@ test('6. Lesões ativas confirmadas são fatos (não suspeitas) e recoveryProgre
     round: 6, // past clinical minimum floor so progress directly shortens return window
     clubId: 'club-elite',
     trainingLevel: 5,
-    healthParkActive: true,
+    healthParkLevel: 5,
     fitnessCoach: ELITE_FITNESS_COACH,
     coach: ELITE_COACH,
     isInMatchPerceivedContext: true,
@@ -464,7 +519,7 @@ test('6. Lesões ativas confirmadas são fatos (não suspeitas) e recoveryProgre
     round: 6,
     clubId: 'club-elite',
     trainingLevel: 5,
-    healthParkActive: true,
+    healthParkLevel: 5,
     fitnessCoach: ELITE_FITNESS_COACH,
     coach: ELITE_COACH,
     isInMatchPerceivedContext: true,
@@ -603,7 +658,7 @@ test('8. Ausência de mutação no estado recebido', () => {
     round: 10,
     clubId: 'club-freeze',
     trainingLevel: 4,
-    healthParkActive: true,
+    healthParkLevel: 5,
     fitnessCoach,
     coach,
     recentMatchMinutes: 90,
@@ -673,3 +728,165 @@ test('9. Independência do RNG oficial das partidas e guarda isInMatchPerceivedC
     assert.deepEqual(guarded.suspectedSignals, []);
   }
 });
+
+test('10. Etapa 7.3D.3: alinhamento aos motores (goleiros, fadiga ligamentar e força em contusão)', () => {
+  const rank = { baixo: 0, moderado: 1, elevado: 2, alto: 3, confirmado: 4 };
+  const common = {
+    season: 1,
+    round: 8,
+    clubId: 'club-elite',
+    trainingLevel: 5,
+    healthParkLevel: 5,
+    fitnessCoach: ELITE_FITNESS_COACH,
+    isInMatchPerceivedContext: true,
+  };
+
+  // Goalkeeper damping vs outfield player with identical fatigue and profile
+  const fatiguedOutfield = getBasePlayer({
+    id: 'outfield-fatigued',
+    position: 'ATA',
+    fitness: 64,
+    physicalProfile: {
+      injuryProneness: 55,
+      muscleRecovery: 48,
+      impactResistance: 60,
+      jointStability: 60,
+    },
+  });
+  const fatiguedGK = { ...fatiguedOutfield, id: 'gk-fatigued', position: 'GOL' as const };
+  const outRes = evaluateMedicalAssessment({ ...common, player: fatiguedOutfield, recentMatchMinutes: 90 });
+  const gkRes = evaluateMedicalAssessment({ ...common, player: fatiguedGK, recentMatchMinutes: 90 });
+  assert.ok(
+    rank[gkRes.riskLevel] < rank[outRes.riskLevel],
+    `Expected GK risk (${gkRes.riskLevel}) < outfield risk (${outRes.riskLevel})`,
+  );
+
+  // Fatigue elevates ligament/joint vulnerability when jointStability is already weak
+  const restedJoint = getBasePlayer({
+    id: 'joint-rested',
+    fitness: 94,
+    physicalProfile: {
+      injuryProneness: 45,
+      muscleRecovery: 88,
+      impactResistance: 88,
+      jointStability: 48,
+    },
+  });
+  const tiredJoint = { ...restedJoint, id: 'joint-tired', fitness: 60 };
+  const restedJointRes = evaluateMedicalAssessment({ ...common, player: restedJoint });
+  const tiredJointRes = evaluateMedicalAssessment({ ...common, player: tiredJoint, recentMatchMinutes: 90 });
+  assert.ok(
+    rank[tiredJointRes.riskLevel] > rank[restedJointRes.riskLevel],
+    `Expected tired joint risk (${tiredJointRes.riskLevel}) > rested (${restedJointRes.riskLevel})`,
+  );
+
+  // Strength influences contusion vulnerability (matching strengthShield in evaluateContactContusion)
+  const strongImpact = getBasePlayer({
+    id: 'cont-strong',
+    fitness: 92,
+    attributes: { ...getBasePlayer().attributes, strength: 92 },
+    physicalProfile: {
+      injuryProneness: 50,
+      muscleRecovery: 90,
+      impactResistance: 42,
+      jointStability: 90,
+    },
+  });
+  const weakImpact = {
+    ...strongImpact,
+    id: 'cont-weak',
+    attributes: { ...strongImpact.attributes, strength: 30 },
+  };
+  const strongRes = evaluateMedicalAssessment({ ...common, player: strongImpact });
+  const weakRes = evaluateMedicalAssessment({ ...common, player: weakImpact });
+  assert.ok(
+    weakRes.suspectedSignals.some((s) => s.kind === 'family_vulnerability' && s.family === 'contusion'),
+    `Expected weak strength player to surface contusion signal, got ${JSON.stringify(weakRes.suspectedSignals)}`,
+  );
+  assert.ok(
+    rank[weakRes.riskLevel] >= rank[strongRes.riskLevel],
+    `Expected weak strength risk (${weakRes.riskLevel}) >= strong (${strongRes.riskLevel})`,
+  );
+});
+
+
+test('10. Etapa 7.3D.3: alinhamento aos motores (goleiros, fadiga ligamentar e força em contusão)', () => {
+  const rank = { baixo: 0, moderado: 1, elevado: 2, alto: 3, confirmado: 4 };
+  const common = {
+    season: 1,
+    round: 8,
+    clubId: 'club-elite',
+    trainingLevel: 5,
+    healthParkLevel: 5,
+    fitnessCoach: ELITE_FITNESS_COACH,
+    isInMatchPerceivedContext: true,
+  };
+
+  // Goalkeeper damping vs outfield player with identical fatigue and profile
+  const fatiguedOutfield = getBasePlayer({
+    id: 'outfield-fatigued',
+    position: 'ATA',
+    fitness: 64,
+    physicalProfile: {
+      injuryProneness: 55,
+      muscleRecovery: 48,
+      impactResistance: 60,
+      jointStability: 60,
+    },
+  });
+  const fatiguedGK = { ...fatiguedOutfield, id: 'gk-fatigued', position: 'GOL' as const };
+  const outRes = evaluateMedicalAssessment({ ...common, player: fatiguedOutfield, recentMatchMinutes: 90 });
+  const gkRes = evaluateMedicalAssessment({ ...common, player: fatiguedGK, recentMatchMinutes: 90 });
+  assert.ok(
+    rank[gkRes.riskLevel] < rank[outRes.riskLevel],
+    `Expected GK risk (${gkRes.riskLevel}) < outfield risk (${outRes.riskLevel})`,
+  );
+
+  // Fatigue elevates ligament/joint vulnerability when jointStability is already weak
+  const restedJoint = getBasePlayer({
+    id: 'joint-rested',
+    fitness: 94,
+    physicalProfile: {
+      injuryProneness: 45,
+      muscleRecovery: 88,
+      impactResistance: 88,
+      jointStability: 48,
+    },
+  });
+  const tiredJoint = { ...restedJoint, id: 'joint-tired', fitness: 60 };
+  const restedJointRes = evaluateMedicalAssessment({ ...common, player: restedJoint });
+  const tiredJointRes = evaluateMedicalAssessment({ ...common, player: tiredJoint, recentMatchMinutes: 90 });
+  assert.ok(
+    rank[tiredJointRes.riskLevel] > rank[restedJointRes.riskLevel],
+    `Expected tired joint risk (${tiredJointRes.riskLevel}) > rested (${restedJointRes.riskLevel})`,
+  );
+
+  // Strength influences contusion vulnerability (matching strengthShield in evaluateContactContusion)
+  const strongImpact = getBasePlayer({
+    id: 'cont-strong',
+    fitness: 92,
+    attributes: { ...getBasePlayer().attributes, strength: 92 },
+    physicalProfile: {
+      injuryProneness: 50,
+      muscleRecovery: 90,
+      impactResistance: 42,
+      jointStability: 90,
+    },
+  });
+  const weakImpact = {
+    ...strongImpact,
+    id: 'cont-weak',
+    attributes: { ...strongImpact.attributes, strength: 30 },
+  };
+  const strongRes = evaluateMedicalAssessment({ ...common, player: strongImpact });
+  const weakRes = evaluateMedicalAssessment({ ...common, player: weakImpact });
+  assert.ok(
+    weakRes.suspectedSignals.some((s) => s.kind === 'family_vulnerability' && s.family === 'contusion'),
+    `Expected weak strength player to surface contusion signal, got ${JSON.stringify(weakRes.suspectedSignals)}`,
+  );
+  assert.ok(
+    rank[weakRes.riskLevel] >= rank[strongRes.riskLevel],
+    `Expected weak strength risk (${weakRes.riskLevel}) >= strong (${strongRes.riskLevel})`,
+  );
+});
+

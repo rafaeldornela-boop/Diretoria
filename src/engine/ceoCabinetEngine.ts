@@ -299,12 +299,21 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
     }
   }
 
+  const staffList = prepared.owner?.staff || [];
   const fitnessCoach =
-    (prepared.owner?.staff || []).find(
+    staffList.find(
       (e) => e.role === 'Preparador Físico' || e.id === 'staff_fitness',
     ) || null;
+  const doctor =
+    staffList.find(
+      (e) => e.role === 'Médico do Clube' || e.id === 'staff_doctor',
+    ) || null;
+  const physio =
+    staffList.find(
+      (e) => e.role === 'Fisioterapeuta' || e.id === 'staff_physio',
+    ) || null;
   const trainingLevel = club.facilities?.training ?? 2;
-  const healthParkActive = (prepared.town?.projects?.healthPark ?? 0) > 0;
+  const healthParkLevel = prepared.town?.projects?.healthPark ?? 0;
   const headCoach = prepared.owner?.coach ?? null;
   const starterIdSet = new Set(club.tactics?.starterIds || []);
 
@@ -333,8 +342,10 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
       round: prepared.currentRound,
       clubId: club.id,
       trainingLevel,
-      healthParkActive,
+      healthParkLevel,
       fitnessCoach,
+      doctor,
+      physio,
       coach: headCoach,
       recentMatchMinutes: recentMinutesByPlayer[p.id] ?? 0,
       worldSeed: prepared.worldSeed,

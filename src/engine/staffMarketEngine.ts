@@ -34,6 +34,8 @@ export const ALL_STAFF_ROLES: ClubEmployeeRole[] = [
   'Diretor Financeiro',
   'Diretor de Base',
   'Preparador Físico',
+  'Médico do Clube',
+  'Fisioterapeuta',
   'Chefe de Olheiros',
   'Diretor de Marketing',
 ];
@@ -43,6 +45,8 @@ export const STAFF_ROLE_CANONICAL_ID: Record<ClubEmployeeRole, string> = {
   'Diretor Financeiro': 'staff_cfo',
   'Diretor de Base': 'staff_youth_director',
   'Preparador Físico': 'staff_fitness',
+  'Médico do Clube': 'staff_doctor',
+  'Fisioterapeuta': 'staff_physio',
   'Chefe de Olheiros': 'staff_scout',
   'Diretor de Marketing': 'staff_marketing',
 };
@@ -150,6 +154,20 @@ const ROLE_SPECIALTIES: Record<ClubEmployeeRole, string[]> = {
     'Biomecânica & Redução de Lesões Musculares',
     'Preparação de Jovens & Força Explosiva',
     'Periodização Tática & Condicionamento',
+  ],
+  'Médico do Clube': [
+    'Medicina Esportiva & Diagnóstico Clínico',
+    'Traumatologia Ortopédica & Retorno Seguro',
+    'Acompanhamento de Lesões Ligamentares',
+    'Gestão Clínica de Alta Performance',
+    'Prevenção & Protocolos de Recuperação',
+  ],
+  'Fisioterapeuta': [
+    'Reabilitação Muscular & Transição ao Campo',
+    'Recuperação Pós-Lesão & Controle de Recorrência',
+    'Fisioterapia Articular & Estabilidade',
+    'Terapia Manual & Recuperação Regenerativa',
+    'Recondicionamento Funcional Individualizado',
   ],
   'Chefe de Olheiros': [
     'Captação de Jovens & Base Regional',
@@ -308,13 +326,21 @@ function generateUniquePersonName(
     femaleChance?: number;
     allowForeignChance?: number;
     prefix?: string;
+    femalePrefix?: string;
   } = {},
 ): { name: string; nationality: string } {
-  const { allowFemale = true, femaleChance = 0.28, allowForeignChance = 0.14, prefix = '' } = options;
+  const {
+    allowFemale = true,
+    femaleChance = 0.28,
+    allowForeignChance = 0.14,
+    prefix = '',
+    femalePrefix = '',
+  } = options;
 
   for (let attempt = 0; attempt < 40; attempt++) {
     let rawName: string;
     let nationality = 'Brasil';
+    let isFemale = false;
 
     if (allowForeignChance > 0 && rng() < allowForeignChance) {
       const keys = Object.keys(FOREIGN_STAFF_POOLS);
@@ -322,13 +348,14 @@ function generateUniquePersonName(
       nationality = pool.nationality;
       rawName = `${pick(pool.firstNames, rng)} ${pick(pool.surnames, rng)}`;
     } else {
-      const isFemale = allowFemale && rng() < femaleChance;
+      isFemale = allowFemale && rng() < femaleChance;
       const first = isFemale ? pick(FEMALE_FIRST_NAMES, rng) : pick(MALE_FIRST_NAMES, rng);
       const surname = pick(BRAZILIAN_SURNAMES, rng);
       rawName = `${first} ${surname}`;
     }
 
-    const finalName = prefix ? `${prefix}${rawName}` : rawName;
+    const appliedPrefix = isFemale ? (femalePrefix || prefix) : prefix;
+    const finalName = appliedPrefix ? `${appliedPrefix}${rawName}` : rawName;
     const key = finalName.trim().toLowerCase();
     if (!usedNames.has(key)) {
       usedNames.add(key);
@@ -341,18 +368,62 @@ function generateUniquePersonName(
   return { name: fallback, nationality: 'Brasil' };
 }
 
-function computeStaffWeeklyWage(role: ClubEmployeeRole, rating: number): number {
+export function computeStaffWeeklyWage(role: ClubEmployeeRole, rating: number): number {
   const roleWeight: Record<ClubEmployeeRole, number> = {
     'Diretor de Futebol': 1.28,
     'Diretor Financeiro': 1.08,
     'Diretor de Base': 0.88,
     'Preparador Físico': 0.92,
+    'Médico do Clube': 1.02,
+    'Fisioterapeuta': 0.78,
     'Chefe de Olheiros': 0.84,
     'Diretor de Marketing': 0.86,
   };
   const normalized = Math.max(0, rating - 60);
   const base = 4_500 + normalized * 820 + normalized * normalized * 34;
   return Math.round((base * roleWeight[role]) / 500) * 500;
+}
+
+/**
+ * Single source of truth for weekly executive & technical staff payroll.
+ * Avoids double-counting `owner.sportingDirector` when `Diretor de Futebol`
+ * is present in `owner.staff`, and includes the Head Coach once.
+ */
+export function computeWeeklyStaffPayroll(owner: {
+  coach?: { weeklyWage?: number } | null;
+  sportingDirector?: { weeklyWage?: number } | null;
+  staff?: ReadonlyArray<{ id?: string; role?: string; weeklyWage?: number }> | null;
+}): {
+  coachWage: number;
+  employeesWage: number;
+  directorFallbackWage: number;
+  totalWeeklyStaffPayroll: number;
+} {
+  const coachWage =
+    typeof owner?.coach?.weeklyWage === 'number' && Number.isFinite(owner.coach.weeklyWage)
+      ? Math.max(0, owner.coach.weeklyWage)
+      : 0;
+  const staffList = Array.isArray(owner?.staff) ? owner.staff : [];
+  const hasDirectorInStaff = staffList.some(
+    (e) => e?.role === 'Diretor de Futebol' || e?.id === 'staff_director',
+  );
+  const employeesWage = staffList.reduce((sum, emp) => {
+    const w = emp?.weeklyWage;
+    return sum + (typeof w === 'number' && Number.isFinite(w) ? Math.max(0, w) : 0);
+  }, 0);
+  const directorFallbackWage = hasDirectorInStaff
+    ? 0
+    : typeof owner?.sportingDirector?.weeklyWage === 'number' &&
+        Number.isFinite(owner.sportingDirector.weeklyWage)
+      ? Math.max(0, owner.sportingDirector.weeklyWage)
+      : 0;
+
+  return {
+    coachWage,
+    employeesWage,
+    directorFallbackWage,
+    totalWeeklyStaffPayroll: coachWage + employeesWage + directorFallbackWage,
+  };
 }
 
 function computeCoachWeeklyWage(rating: number): number {
@@ -433,18 +504,24 @@ export function generateProceduralInitialStaff(
 
   return ALL_STAFF_ROLES.map((role) => {
     const isFitness = role === 'Preparador Físico';
+    const isDoctor = role === 'Médico do Clube';
     const femaleChance =
-      role === 'Diretor Financeiro' || role === 'Diretor de Marketing'
-        ? 0.45
+      role === 'Diretor Financeiro' ||
+      role === 'Diretor de Marketing' ||
+      role === 'Fisioterapeuta' ||
+      role === 'Médico do Clube'
+        ? 0.42
         : role === 'Diretor de Futebol'
           ? 0.14
           : 0.24;
-    const prefix = isFitness && rng() < 0.45 ? 'Dr. ' : '';
+    const prefix = isDoctor ? 'Dr. ' : isFitness && rng() < 0.45 ? 'Dr. ' : '';
+    const femalePrefix = isDoctor ? 'Dra. ' : '';
     const { name } = generateUniquePersonName(rng, used, {
-      allowFemale: !prefix,
+      allowFemale: isDoctor ? true : !prefix,
       femaleChance,
       allowForeignChance: isLowerTier ? 0.04 : 0.14,
       prefix,
+      femalePrefix,
     });
     const rating = clamp(baseRating + Math.floor(rng() * 7) - 3, 62, 88);
     const trust = clamp(72 + Math.floor(rng() * 11), 68, 84);
@@ -708,9 +785,13 @@ export function generateStaffMarket(params: {
   for (const role of ALL_STAFF_ROLES) {
     const specialties = [...ROLE_SPECIALTIES[role]];
     const isFitness = role === 'Preparador Físico';
+    const isDoctor = role === 'Médico do Clube';
     const femaleChance =
-      role === 'Diretor Financeiro' || role === 'Diretor de Marketing'
-        ? 0.45
+      role === 'Diretor Financeiro' ||
+      role === 'Diretor de Marketing' ||
+      role === 'Fisioterapeuta' ||
+      role === 'Médico do Clube'
+        ? 0.42
         : role === 'Diretor de Futebol'
           ? 0.15
           : 0.25;
@@ -718,12 +799,14 @@ export function generateStaffMarket(params: {
     employeeBands.forEach((baseRating, bandIdx) => {
       const rating = clamp(baseRating + Math.floor(rng() * 4) - 1, 62, 91);
       const age = clamp(31 + bandIdx * 6 + Math.floor(rng() * 14), 31, 61);
-      const prefix = isFitness && rng() < 0.4 ? 'Dr. ' : '';
+      const prefix = isDoctor ? 'Dr. ' : isFitness && rng() < 0.4 ? 'Dr. ' : '';
+      const femalePrefix = isDoctor ? 'Dra. ' : '';
       const { name, nationality } = generateUniquePersonName(rng, used, {
-        allowFemale: !prefix,
+        allowFemale: isDoctor ? true : !prefix,
         femaleChance,
         allowForeignChance: rating >= 82 ? 0.22 : 0.08,
         prefix,
+        femalePrefix,
       });
       const specialty = specialties[(bandIdx + Math.floor(rng() * specialties.length)) % specialties.length];
       const weeklyWage = computeStaffWeeklyWage(role, rating);
@@ -802,16 +885,59 @@ export function ensureStaffMarketState(state: GameState): GameState {
       if (nextC !== c) anyCandidateChanged = true;
       return nextC;
     });
-    if (!coachChanged && !anyCandidateChanged && !opponentCoaches.changed) {
+
+    // Legacy pre-7.6 save migration: populate candidates for newly introduced medical roles
+    // strictly when absent from BOTH current staff AND the existing market (never overwrites).
+    let nextEmployees = state.staffMarket.employees;
+    let employeesBackfilled = false;
+    const clubForBackfill = opponentCoaches.clubs[state.userClubId];
+    if (clubForBackfill) {
+      const newMedicalRoles: ClubEmployeeRole[] = ['Médico do Clube', 'Fisioterapeuta'];
+      const missingNewRoles = newMedicalRoles.filter(
+        (role) =>
+          !(state.owner?.staff || []).some(
+            (e) => e.role === role || e.id === STAFF_ROLE_CANONICAL_ID[role],
+          ) && !state.staffMarket!.employees.some((c) => c.role === role),
+      );
+      if (missingNewRoles.length > 0) {
+        const excludeNames = [
+          state.owner.name,
+          normalizedCoach?.name,
+          ...(state.owner.staff || []).map((s) => s.name),
+          ...state.staffMarket.employees.map((e) => e.name),
+          state.clubPresident?.identity?.name,
+        ].filter((n): n is string => Boolean(n));
+        const generated = generateStaffMarket({
+          club: clubForBackfill,
+          season: state.season,
+          round: state.currentRound,
+          worldSeed: state.worldSeed ?? 2026,
+          refreshCount: state.staffMarket.refreshCount ?? 0,
+          excludeNames,
+        });
+        const additions = generated.employees.filter((c) => missingNewRoles.includes(c.role));
+        if (additions.length > 0) {
+          nextEmployees = [...state.staffMarket.employees, ...additions];
+          employeesBackfilled = true;
+        }
+      }
+    }
+
+    if (!coachChanged && !anyCandidateChanged && !employeesBackfilled && !opponentCoaches.changed) {
       return state;
     }
     return {
       ...state,
       clubs: opponentCoaches.changed ? opponentCoaches.clubs : state.clubs,
       owner: coachChanged ? { ...state.owner, coach: normalizedCoach } : state.owner,
-      staffMarket: anyCandidateChanged
-        ? { ...state.staffMarket, coaches: normalizedCoaches }
-        : state.staffMarket,
+      staffMarket:
+        anyCandidateChanged || employeesBackfilled
+          ? {
+              ...state.staffMarket,
+              coaches: normalizedCoaches,
+              employees: nextEmployees,
+            }
+          : state.staffMarket,
     };
   }
 

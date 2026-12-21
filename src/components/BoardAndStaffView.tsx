@@ -26,6 +26,10 @@ import {
   getCoachSeveranceFee,
   getStaffSeveranceFee,
 } from '../engine/staffMarketEngine';
+import {
+  describeInstitutionalMedicalCapacity,
+  resolveClubMedicalSupport,
+} from '../engine/injuryEngine';
 import { COACH_CONTACT_ID } from '../engine/presidentConversationEngine';
 import { TECHNICAL_MEETING_CONTACT_ID } from '../ai/staffAI';
 import { CLUB_PRESIDENT_CONTACT_ID } from '../ai/presidentAI';
@@ -497,6 +501,21 @@ export const BoardAndStaffView: React.FC<BoardAndStaffViewProps> = ({
                   </p>
                 </div>
               </div>
+
+              {(() => {
+                const medicalSupport = resolveClubMedicalSupport(state, club.id);
+                const medCapacity = describeInstitutionalMedicalCapacity(medicalSupport);
+                return (
+                  <div className="bg-emerald-50/70 border border-emerald-200/80 rounded-lg px-3 py-2 text-[11px] text-emerald-900 flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold">
+                      Departamento Médico: <span className="text-emerald-700">{medCapacity.levelLabel}</span>
+                    </span>
+                    <span className="text-emerald-800/90">
+                      {medCapacity.summary}
+                    </span>
+                  </div>
+                );
+              })()}
 
               <div className="divide-y divide-[#EDF2EF]">
                 {ALL_STAFF_ROLES.map((role) => {

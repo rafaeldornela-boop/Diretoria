@@ -32,7 +32,9 @@ interface TacticsViewProps {
   playersMap: Record<string, Player>;
   coach: ClubStaffCoach;
   fitnessCoach?: ClubEmployee | null;
-  healthParkActive?: boolean;
+  doctor?: ClubEmployee | null;
+  physio?: ClubEmployee | null;
+  healthParkLevel?: number;
   lastMatchResult?: Fixture | null;
   fixtures?: Fixture[];
   worldSeed?: number;
@@ -66,7 +68,9 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
   playersMap,
   coach,
   fitnessCoach = null,
-  healthParkActive = false,
+  doctor = null,
+  physio = null,
+  healthParkLevel = 0,
   lastMatchResult = null,
   fixtures,
   worldSeed,
@@ -102,8 +106,10 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
           season,
           round: currentRound,
           trainingLevel: club.facilities?.training ?? 2,
-          healthParkActive,
+          healthParkLevel,
           fitnessCoach,
+          doctor,
+          physio,
           coach,
           recentMatchMinutes: recentMinutes[p.id] ?? 0,
           worldSeed,
@@ -111,7 +117,7 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
       );
     }
     return map;
-  }, [squad, club, season, currentRound, healthParkActive, fitnessCoach, coach, lastMatchResult, fixtures, worldSeed]);
+  }, [squad, club, season, currentRound, healthParkLevel, fitnessCoach, doctor, physio, coach, lastMatchResult, fixtures, worldSeed]);
 
   const slotCoords = useMemo(
     () => slots.map((s) => getAdjustedSlotCoordinates(s, tactics)),

@@ -125,10 +125,14 @@ export interface MedicalIntelligenceInput {
   clubId: string;
   /** Club training facility level (1-5). Defaults to 2 for legacy compatibility. */
   trainingLevel?: number;
-  /** Whether the town healthPark project is active. Defaults to false. */
-  healthParkActive?: boolean;
+  /** Town healthPark project level (0-5). Defaults to 0. */
+  healthParkLevel?: number;
   /** Club's senior Preparador Físico employee, when hired. */
   fitnessCoach?: Pick<ClubEmployee, 'name' | 'rating' | 'trust' | 'specialty'> | null;
+  /** Club's Médico do Clube employee, when hired. */
+  doctor?: Pick<ClubEmployee, 'name' | 'rating' | 'trust' | 'specialty'> | null;
+  /** Club's Fisioterapeuta employee, when hired. */
+  physio?: Pick<ClubEmployee, 'name' | 'rating' | 'trust' | 'specialty'> | null;
   /** Club's head coach (partial safe for legacy saves without competencies/traits). */
   coach?: Partial<ClubStaffCoach> | null;
   /** Current-round match minutes (0-120). Do NOT pass cumulative season minutes. */
@@ -246,6 +250,16 @@ function riskLevelFromScore(score: number): Exclude<PerceivedRiskLevel, 'confirm
   return 'baixo';
 }
 
+function nonlinearFitnessLoad(trueFitness: number): number {
+  // Mirrors non-linear fatigue breakpoints in injuryEngine.ts
+  // (evaluateMuscularInjury: 82/70/55; evaluateLigamentJointInjury: 78/65).
+  if (trueFitness >= 88) return clamp((100 - trueFitness) * 0.5, 0, 6);
+  if (trueFitness >= 82) return 6 + ((88 - trueFitness) / 6) * 9;
+  if (trueFitness >= 70) return 15 + ((82 - trueFitness) / 12) * 27;
+  if (trueFitness >= 55) return 42 + ((70 - trueFitness) / 15) * 36;
+  return clamp(78 + ((55 - trueFitness) / 20) * 22, 78, 100);
+}
+
 // ---------------------------------------------------------------------------
 // Internal ground-truth analysis (never exported or exposed numerically)
 // ---------------------------------------------------------------------------
@@ -337,11 +351,20 @@ function analyzeInternalPhysicalSnapshot(
     ? clamp(input.recentMatchMinutes as number, 0, 120)
     : 0;
   const age = Number.isFinite(player.age) ? clamp(player.age, 15, 45) : DEFAULT_AGE;
-  const ageWear = age > 28 ? (age - 28) * 1.15 : 0;
+  // Reduced ageWear to avoid excessive double-counting (ensurePlayerPhysicalProfile
+  // already penalizes injuryProneness above age 30 and muscleRecovery above age 31).
+  const ageWear = age > 30 ? (age - 30) * 0.6 : 0;
+  const strength =
+    player.attributes && Number.isFinite(player.attributes.strength)
+      ? clamp(player.attributes.strength, 0, 100)
+      : 65;
 
-  // Current-round exposure + low fitness (never confuses season total minutes with weekly load)
-  const fatigueStress =
-    Math.max(0, 88 - trueFitness) * 1.15 + Math.max(0, recentMatchMinutes - 60) * 0.22;
+  // Non-linear current-round exposure + low fitness (never confuses season total minutes with weekly load)
+  const fatigueStress = clamp(
+    nonlinearFitnessLoad(trueFitness) + Math.max(0, recentMatchMinutes - 45) * 0.22,
+    0,
+    100,
+  );
 
   const history = Array.isArray(player.injuryHistory) ? player.injuryHistory : undefined;
   const muscRecMult = computeMaxRecurrenceForFamily(
@@ -369,30 +392,41 @@ function analyzeInternalPhysicalSnapshot(
     roundsPerSeason,
   );
 
-  const muscRecBoost = (muscRecMult - 1.0) * 42;
-  const jointRecBoost = (jointRecMult - 1.0) * 42;
-  const contRecBoost = (contRecMult - 1.0) * 34;
+  const muscRecBoost = (muscRecMult - 1.0) * 36;
+  const jointRecBoost = (jointRecMult - 1.0) * 36;
+  const contRecBoost = (contRecMult - 1.0) * 28;
 
+  // All 4 hidden physicalProfile attributes are preserved; weights reflect real engine drivers:
+  // - muscleRecovery acts sharply below 55 in match muscular injuries and smoothly in training
+  const recoveryVuln =
+    profile.muscleRecovery < 55
+      ? 55 + ((55 - profile.muscleRecovery) / 30) * 45
+      : ((100 - profile.muscleRecovery) / 45) * 55;
   const muscularScore = clamp(
-    (100 - profile.muscleRecovery) * 0.45 +
-      profile.injuryProneness * 0.35 +
-      fatigueStress * 0.25 +
+    fatigueStress * 0.58 +
+      recoveryVuln * 0.18 +
+      profile.injuryProneness * 0.18 +
       muscRecBoost +
-      ageWear,
+      ageWear * 0.35,
     0,
     100,
   );
+  // - ligament/joint injuries in matches respond strongly to fatigue (<65: 1.55x) alongside jointStability
   const jointScore = clamp(
-    (100 - profile.jointStability) * 0.55 +
-      profile.injuryProneness * 0.3 +
+    fatigueStress * 0.42 +
+      (100 - profile.jointStability) * 0.3 +
+      profile.injuryProneness * 0.2 +
       jointRecBoost +
-      ageWear * 0.65,
+      ageWear * 0.25,
     0,
     100,
   );
+  // - contact contusions in matches use attributes.strength (strengthShield); impactResistance acts in training
   const contusionScore = clamp(
-    (100 - profile.impactResistance) * 0.55 +
-      profile.injuryProneness * 0.2 +
+    (100 - profile.impactResistance) * 0.34 +
+      (100 - strength) * 0.22 +
+      profile.injuryProneness * 0.18 +
+      fatigueStress * 0.14 +
       contRecBoost,
     0,
     100,
@@ -434,11 +468,15 @@ function analyzeInternalPhysicalSnapshot(
     }
   }
 
+  // Goalkeepers suffer substantially fewer match injuries (gkMult = 0.32 in matches, 0.72 in training)
+  const gkFactor = player.position === 'GOL' ? 0.62 : 1.0;
+
   const overallRiskScore = clamp(
-    maxFamilyScore * 0.45 +
-      profile.injuryProneness * 0.2 +
-      fatigueStress * 0.28 +
-      (maxRecurrence - 1.0) * 20,
+    (fatigueStress * 0.62 +
+      maxFamilyScore * 0.22 +
+      profile.injuryProneness * 0.1 +
+      (maxRecurrence - 1.0) * 16) *
+      gkFactor,
     0,
     100,
   );
@@ -480,6 +518,12 @@ function estimateExactClinicalRoundsToReturn(
   trainingLevel: number,
   hasFitnessCoach: boolean,
   roundsPerSeason: number,
+  support?: {
+    fitnessCoachRating?: number | null;
+    doctorRating?: number | null;
+    physioRating?: number | null;
+    healthParkLevel?: number;
+  },
 ): number {
   const initialRemaining = Math.max(0, Math.round(injury.roundsRemaining));
   if (initialRemaining <= 0) return 0;
@@ -489,6 +533,7 @@ function estimateExactClinicalRoundsToReturn(
     injury.family,
     trainingLevel,
     hasFitnessCoach,
+    support,
   );
   const initialRounds = Math.max(1, injury.initialRounds);
   const minElapsedRounds = computeClinicalMinimumRounds(initialRounds);
@@ -533,6 +578,21 @@ function buildConfirmedInjuryFact(
     ? clamp(input.trainingLevel as number, 1, 5)
     : DEFAULT_TRAINING_LEVEL;
   const hasFitnessCoach = Boolean(input.fitnessCoach);
+  const healthParkLevel = Number.isFinite(input.healthParkLevel)
+    ? clamp(Math.round(input.healthParkLevel as number), 0, 5)
+    : 0;
+  const fitnessCoachRating =
+    input.fitnessCoach && Number.isFinite(input.fitnessCoach.rating)
+      ? clamp(input.fitnessCoach.rating, 50, 99)
+      : null;
+  const doctorRating =
+    input.doctor && Number.isFinite(input.doctor.rating)
+      ? clamp(input.doctor.rating, 50, 99)
+      : null;
+  const physioRating =
+    input.physio && Number.isFinite(input.physio.rating)
+      ? clamp(input.physio.rating, 50, 99)
+      : null;
   const roundsPerSeason =
     Number.isFinite(input.roundsPerSeason) && (input.roundsPerSeason as number) > 0
       ? (input.roundsPerSeason as number)
@@ -552,6 +612,12 @@ function buildConfirmedInjuryFact(
       trainingLevel,
       hasFitnessCoach,
       roundsPerSeason,
+      {
+        fitnessCoachRating,
+        doctorRating,
+        physioRating,
+        healthParkLevel,
+      },
     );
 
     const uncertainty = uncertaintyFromPrecision(precision);
@@ -610,29 +676,54 @@ function resolveMedicalPrecision(input: MedicalIntelligenceInput): {
   const trainingLevel = Number.isFinite(input.trainingLevel)
     ? clamp(Math.round(input.trainingLevel as number), 1, 5)
     : DEFAULT_TRAINING_LEVEL;
-  const hasFitnessCoach = Boolean(input.fitnessCoach);
+  const healthParkLevel = Number.isFinite(input.healthParkLevel)
+    ? clamp(Math.round(input.healthParkLevel as number), 0, 5)
+    : 0;
   const fitnessRating =
     input.fitnessCoach && Number.isFinite(input.fitnessCoach.rating)
       ? clamp(input.fitnessCoach.rating, 50, 99)
       : null;
-  const healthParkBonus = input.healthParkActive ? 0.08 : 0;
+  const doctorRating =
+    input.doctor && Number.isFinite(input.doctor.rating)
+      ? clamp(input.doctor.rating, 50, 99)
+      : null;
+  const physioRating =
+    input.physio && Number.isFinite(input.physio.rating)
+      ? clamp(input.physio.rating, 50, 99)
+      : null;
 
-  const facilityScore = 0.18 + (trainingLevel - 1) * 0.075; // 0.18..0.48
-  const staffScore =
-    fitnessRating !== null
-      ? 0.18 + ((fitnessRating - 50) / 49) * 0.24 // 0.18..0.42
-      : 0;
-  const precision = clamp(facilityScore + staffScore + healthParkBonus, 0.22, 0.96);
+  const facilityScore = 0.16 + (trainingLevel - 1) * 0.065; // 0.16..0.42
+  const healthParkBonus = healthParkLevel * 0.025; // 0.00..0.125
+  const fitnessScore =
+    fitnessRating !== null ? 0.1 + ((fitnessRating - 50) / 49) * 0.14 : 0; // 0.10..0.24
+  const doctorScore =
+    doctorRating !== null ? 0.12 + ((doctorRating - 50) / 49) * 0.18 : 0; // 0.12..0.30
+  const physioScore =
+    physioRating !== null ? 0.03 + ((physioRating - 50) / 49) * 0.05 : 0; // 0.03..0.08
+
+  // Strictly capped below 1.0 so advisory evaluation is never infallible
+  const precision = clamp(
+    facilityScore + healthParkBonus + fitnessScore + doctorScore + physioScore,
+    0.2,
+    0.94,
+  );
+
+  const activeRoles: string[] = [];
+  if (doctorRating !== null) activeRoles.push('médico');
+  if (physioRating !== null) activeRoles.push('fisioterapeuta');
+  if (fitnessRating !== null) activeRoles.push('preparador físico');
 
   let staffContextLabel: string;
-  if (!hasFitnessCoach) {
-    staffContextLabel = 'Avaliação básica (sem preparador físico)';
-  } else if (precision >= 0.72) {
-    staffContextLabel = 'Preparador físico e estrutura avançada';
-  } else if (precision >= 0.45) {
-    staffContextLabel = 'Preparador físico e estrutura intermediária';
+  if (activeRoles.length === 0) {
+    staffContextLabel = 'Avaliação básica (sem equipe de saúde dedicada)';
+  } else if (activeRoles.length === 3 && precision >= 0.72) {
+    staffContextLabel = 'Departamento médico completo e estrutura avançada';
+  } else if (precision >= 0.65) {
+    staffContextLabel = `Suporte de ${activeRoles.join(', ')} com boa estrutura`;
+  } else if (precision >= 0.42) {
+    staffContextLabel = `Suporte de ${activeRoles.join(', ')} em estrutura intermediária`;
   } else {
-    staffContextLabel = 'Preparador físico com estrutura limitada';
+    staffContextLabel = `Suporte de ${activeRoles.join(', ')} com estrutura limitada`;
   }
 
   return { precision, staffContextLabel };
@@ -880,140 +971,124 @@ function buildLensAssessment(
     };
   }
 
-  // Consume deterministic draws for condition/risk perception
-  const fitnessNoiseRoll = rng();
-  const riskNoiseRoll = rng();
-  const falseNegRoll = rng();
-  const falsePosRoll = rng();
+  // Consume deterministic draws for centered bell-shaped perception noise.
+  // Replaces the previous artificial binary FP/FN score jump that inverted
+  // ordering at low precision (Etapa 7.3D.2/7.3D.3).
+  const fitnessNoiseRollA = rng();
+  const fitnessNoiseRollB = rng();
+  const riskNoiseRollA = rng();
+  const riskNoiseRollB = rng();
+  const falseAlarmSignalRoll = rng();
   const signalPickRoll = rng();
   const familyDetectRoll = rng();
   const recurrenceDetectRoll = rng();
 
-  const fitnessHalfWidth = skipNoise ? 0 : (1 - precision) * 16;
-  const riskHalfWidth = skipNoise ? 0 : (1 - precision) * 32;
+  const fitnessHalfWidth = skipNoise ? 0 : (1 - precision) * 14;
+  const riskHalfWidth = skipNoise ? 0 : (1 - precision) * 24;
 
   const perceivedFitness = clamp(
-    snapshot.trueFitness + (fitnessNoiseRoll * 2 - 1) * fitnessHalfWidth + personalityBias * 0.25,
+    snapshot.trueFitness +
+      (fitnessNoiseRollA + fitnessNoiseRollB - 1) * fitnessHalfWidth +
+      personalityBias * 0.25,
     0,
     100,
   );
-  let perceivedRiskScore = clamp(
-    snapshot.overallRiskScore + (riskNoiseRoll * 2 - 1) * riskHalfWidth + personalityBias,
+  const perceivedRiskScore = clamp(
+    snapshot.overallRiskScore +
+      (riskNoiseRollA + riskNoiseRollB - 1) * riskHalfWidth +
+      personalityBias,
     0,
     100,
   );
 
-  // Determine false negative / false positive error thresholds
-  const isTrueSevere = snapshot.overallRiskScore >= 60;
-  const isTrueModerateOrHigher = snapshot.overallRiskScore >= 32;
-
-  let falseNegProb: number;
-  let falsePosProb: number;
-  if (lens === 'medical') {
-    falseNegProb = isTrueSevere
-      ? clamp((1 - precision) * 0.34, 0.01, 0.28)
-      : clamp((1 - precision) * 0.68, 0.04, 0.56);
-    falsePosProb = clamp((1 - precision) * 0.32, 0.02, 0.26);
-  } else {
-    const riskNegShift = riskAppetite > 65 ? 0.12 : 0;
-    const riskPosShift = riskAppetite < 35 ? 0.1 : 0;
-    falseNegProb = isTrueSevere
-      ? clamp((1 - precision) * 0.36 + riskNegShift * 0.65, 0.04, 0.36)
-      : clamp((1 - precision) * 0.72 + riskNegShift, 0.08, 0.68);
-    falsePosProb = clamp((1 - precision) * 0.34 + riskPosShift, 0.03, 0.34);
-  }
-
-  const triggeredFalseNegative =
-    !skipNoise && isTrueModerateOrHigher && falseNegRoll < falseNegProb;
-  const triggeredFalsePositive =
-    !skipNoise && !isTrueModerateOrHigher && falsePosRoll < falsePosProb;
+  // Subtle organic signal uncertainty (never hijacks perceivedRiskScore across bands)
+  const isTrueLowRisk = snapshot.overallRiskScore < 28;
+  const subtleFalseAlarmProb =
+    lens === 'medical'
+      ? clamp((1 - precision) * 0.2, 0.01, 0.16)
+      : clamp((1 - precision) * 0.22 + (riskAppetite < 35 ? 0.06 : 0), 0.02, 0.22);
 
   const suspectedSignals: MedicalSignal[] = [];
 
-  if (triggeredFalseNegative) {
-    // Misses subtle/structural signals and underestimates risk score
-    perceivedRiskScore = clamp(perceivedRiskScore - (22 + (1 - precision) * 18), 0, 100);
-  } else {
-    // Check wear signal
-    if (snapshot.fatigueStress >= 24 || perceivedFitness < 66) {
-      suspectedSignals.push({
-        kind: 'wear',
-        label: 'Sinais de desgaste físico acumulado',
-        certainty: confidence,
-      });
-    }
+  // Check wear signal
+  if (snapshot.fatigueStress >= 24 || perceivedFitness < 66) {
+    suspectedSignals.push({
+      kind: 'wear',
+      label: 'Sinais de desgaste físico acumulado',
+      certainty: confidence,
+    });
+  }
 
-    // Check dominant family vulnerability signal (coach detects hidden structural risk less reliably)
-    const domRisk = snapshot.familyRisks[snapshot.dominantFamily];
-    const familyThreshold = lens === 'medical' ? 46 : 54;
-    const familyDetectProb = skipNoise
+  // Check dominant family vulnerability signal (coach detects hidden structural risk less reliably)
+  const domRisk = snapshot.familyRisks[snapshot.dominantFamily];
+  const familyThreshold = lens === 'medical' ? 32 : 40;
+  const familyDetectProb = skipNoise
+    ? 1
+    : clamp(
+        lens === 'medical' ? 0.42 + precision * 0.56 : 0.28 + precision * 0.52,
+        0.25,
+        0.98,
+      );
+  if (
+    domRisk.vulnerabilityScore >= familyThreshold &&
+    familyDetectRoll < familyDetectProb
+  ) {
+    suspectedSignals.push({
+      kind: 'family_vulnerability',
+      family: domRisk.family,
+      label: FAMILY_SUSPICION_LABELS[domRisk.family],
+      certainty: confidence,
+    });
+  }
+
+  // Check recurrence watch signal
+  if (snapshot.hasRecurrenceRisk && snapshot.highestRecurrenceFamily) {
+    const recDetectProb = skipNoise
       ? 1
       : clamp(
-          lens === 'medical' ? 0.42 + precision * 0.56 : 0.28 + precision * 0.52,
-          0.25,
+          lens === 'medical' ? 0.5 + precision * 0.48 : 0.32 + precision * 0.48,
+          0.3,
           0.98,
         );
-    if (
-      domRisk.vulnerabilityScore >= familyThreshold &&
-      familyDetectRoll < familyDetectProb
-    ) {
+    if (recurrenceDetectRoll < recDetectProb) {
       suspectedSignals.push({
-        kind: 'family_vulnerability',
-        family: domRisk.family,
-        label: FAMILY_SUSPICION_LABELS[domRisk.family],
+        kind: 'recurrence_watch',
+        family: snapshot.highestRecurrenceFamily,
+        label: FAMILY_RECURRENCE_LABELS[snapshot.highestRecurrenceFamily],
         certainty: confidence,
       });
     }
+  }
 
-    // Check recurrence watch signal
-    if (snapshot.hasRecurrenceRisk && snapshot.highestRecurrenceFamily) {
-      const recDetectProb = skipNoise
-        ? 1
-        : clamp(
-            lens === 'medical' ? 0.5 + precision * 0.48 : 0.32 + precision * 0.48,
-            0.3,
-            0.98,
-          );
-      if (recurrenceDetectRoll < recDetectProb) {
-        suspectedSignals.push({
-          kind: 'recurrence_watch',
-          family: snapshot.highestRecurrenceFamily,
-          label: FAMILY_RECURRENCE_LABELS[snapshot.highestRecurrenceFamily],
-          certainty: confidence,
-        });
-      }
-    }
-
-    // Apply false positive alarm on otherwise low-risk player
-    if (triggeredFalsePositive) {
-      perceivedRiskScore = clamp(Math.max(perceivedRiskScore, 36) + 18 + (1 - precision) * 16, 0, 100);
-      const spuriousKind: MedicalSignal =
-        signalPickRoll < 0.45
+  // Low-certainty spurious observation signal on healthy players when precision is low
+  // (preserves organic imperfect observation without artificially spiking riskLevel)
+  if (!skipNoise && isTrueLowRisk && falseAlarmSignalRoll < subtleFalseAlarmProb) {
+    const spuriousKind: MedicalSignal =
+      signalPickRoll < 0.45
+        ? {
+            kind: 'wear',
+            label: 'Sinais aparentes de desgaste físico',
+            certainty: confidence === 'alta' ? 'media' : 'baixa',
+          }
+        : signalPickRoll < 0.78
           ? {
-              kind: 'wear',
-              label: 'Sinais aparentes de desgaste físico',
+              kind: 'family_vulnerability',
+              family: 'muscular',
+              label: FAMILY_SUSPICION_LABELS.muscular,
               certainty: confidence === 'alta' ? 'media' : 'baixa',
             }
-          : signalPickRoll < 0.78
-            ? {
-                kind: 'family_vulnerability',
-                family: 'muscular',
-                label: FAMILY_SUSPICION_LABELS.muscular,
-                certainty: confidence === 'alta' ? 'media' : 'baixa',
-              }
-            : {
-                kind: 'family_vulnerability',
-                family: 'ligament_joint',
-                label: FAMILY_SUSPICION_LABELS.ligament_joint,
-                certainty: confidence === 'alta' ? 'media' : 'baixa',
-              };
-      if (
-        !suspectedSignals.some(
-          (s) => s.kind === spuriousKind.kind && s.family === spuriousKind.family,
-        )
-      ) {
-        suspectedSignals.push(spuriousKind);
-      }
+          : {
+              kind: 'family_vulnerability',
+              family: 'ligament_joint',
+              label: FAMILY_SUSPICION_LABELS.ligament_joint,
+              certainty: confidence === 'alta' ? 'media' : 'baixa',
+            };
+    if (
+      !suspectedSignals.some(
+        (s) => s.kind === spuriousKind.kind && s.family === spuriousKind.family,
+      )
+    ) {
+      suspectedSignals.push(spuriousKind);
     }
   }
 

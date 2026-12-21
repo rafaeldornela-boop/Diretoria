@@ -29,8 +29,15 @@ import {
   PlayerPeerRelation,
   PlayerPersonalLife,
 } from '../types/game';
+import { resolveClubMedicalSupport } from './injuryEngine';
 import { createBehavioralNewsArticle, prependNewsArticles } from './newsEngine';
 import { createSeededRng, ensurePlayerIdentity } from './playerIdentityEngine';
+import {
+  applyMedicalDialogueIntentAdjustment,
+  describePlayerMedicalBehaviorQualitative,
+  evaluatePlayerMedicalBehaviorRound,
+  hasActiveMedicalPsychologyConcern,
+} from './playerMedicalBehaviorEngine';
 import { isPlayerActive, isSeniorSquadPlayer, isYouthAcademyPlayer } from './worldPopulationEngine';
 
 export const BEHAVIOR_SYSTEM_VERSION = 1;
@@ -112,6 +119,10 @@ export function derivePlayerSituationTag(
   }
   if (coachRel.subbedEarlyFriction >= 1) {
     return 'Incomodado após substituição';
+  }
+  const medTag = player.behavior?.medicalPsychology?.statusTag;
+  if (medTag && (hasActiveMedicalPsychologyConcern(player) || (player.behavior?.medicalPsychology?.reliefRoundsRemaining ?? 0) > 0)) {
+    return medTag;
   }
   if (coachRel.status === 'rompido' || coachRel.status === 'frustrado') {
     return 'Insatisfeito com o momento';
@@ -1248,6 +1259,7 @@ export function advanceBehavioralRound(state: GameState, completedRound: number)
   );
   const userSeniorPlayers = userActivePlayers.filter(isSeniorSquadPlayer);
   const userYouthPlayers = userActivePlayers.filter(isYouthAcademyPlayer);
+  const userMedSupport = resolveClubMedicalSupport(migrated, userClub.id);
 
   // 1. Update each player's coach relationship, promises, personal life cooldown, and personality-driven morale
   for (const rawPlayer of userActivePlayers) {
@@ -1588,6 +1600,54 @@ export function advanceBehavioralRound(state: GameState, completedRound: number)
       }
     }
 
+    // Etapa 7.7: Individualized health & recovery behavioral consequences
+    let nextMedicalPsychology = p.behavior?.medicalPsychology;
+    if (!isYouth) {
+      const medOutcome = evaluatePlayerMedicalBehaviorRound({
+        state: migrated,
+        player: p,
+        completedRound,
+        userFixture,
+        playedMinutes: perf?.minutes ?? 0,
+        matchRating,
+        isStarter,
+        consecutiveBenchRounds: updatedCoachRel.consecutiveBenchRounds,
+        coachTrust: updatedCoachRel.trust,
+        trainingLevel: userMedSupport.trainingLevel,
+        hasFitnessCoach: userMedSupport.fitnessCoachRating !== null,
+        healthParkLevel: userMedSupport.healthParkLevel,
+        fitnessCoachRating: userMedSupport.fitnessCoachRating,
+        doctorRating: userMedSupport.doctorRating,
+        physioRating: userMedSupport.physioRating,
+      });
+      nextMedicalPsychology = medOutcome.medicalPsychology;
+      if (medOutcome.changed || medOutcome.moraleDelta !== 0) {
+        moraleDelta += medOutcome.moraleDelta;
+        updatedCoachRel.trust = clamp(updatedCoachRel.trust + medOutcome.coachRelDelta.trust, 5, 100);
+        updatedCoachRel.respect = clamp(updatedCoachRel.respect + medOutcome.coachRelDelta.respect, 5, 100);
+        updatedCoachRel.fairnessPerception = clamp(
+          updatedCoachRel.fairnessPerception + medOutcome.coachRelDelta.fairnessPerception,
+          5,
+          100,
+        );
+        updatedCoachRel.projectIdentification = clamp(
+          updatedCoachRel.projectIdentification + medOutcome.coachRelDelta.projectIdentification,
+          5,
+          100,
+        );
+        const derivedMedRel = deriveCoachRelationStatus(updatedCoachRel);
+        updatedCoachRel.status = derivedMedRel.status;
+        updatedCoachRel.statusLabel = derivedMedRel.statusLabel;
+
+        for (const mem of medOutcome.memories) {
+          p = recordPlayerMemory(p, mem);
+        }
+        if (medOutcome.situation) {
+          addSituation(medOutcome.situation);
+        }
+      }
+    }
+
     const updatedMorale = clamp(p.morale + moraleDelta, 18, 99);
     // Keep legacy playerTrust synced smoothly with coachRelation.trust
     nextPlayerTrust[p.id] = clamp(
@@ -1596,24 +1656,30 @@ export function advanceBehavioralRound(state: GameState, completedRound: number)
       100,
     );
 
+    const nextBehProfile: PlayerBehavioralProfile = {
+      ...p.behavior!,
+      coachRelation: updatedCoachRel,
+      personalLife: life,
+      memories: p.behavior?.memories || [],
+      activePromises: nextPromises.slice(-6),
+      medicalPsychology: nextMedicalPsychology,
+      currentSituationTag: '',
+      squadStandingLabel: '',
+    };
+    const playerForTag: Player = { ...p, morale: updatedMorale, behavior: nextBehProfile };
+    nextBehProfile.currentSituationTag = derivePlayerSituationTag(
+      playerForTag,
+      updatedCoachRel,
+      life,
+      isStarter,
+      dr.relations,
+    );
+    nextBehProfile.squadStandingLabel = deriveSquadStandingLabel(playerForTag, isStarter, dr);
+
     nextPlayers[p.id] = {
       ...p,
       morale: updatedMorale,
-      behavior: {
-        ...p.behavior!,
-        coachRelation: updatedCoachRel,
-        personalLife: life,
-        memories: p.behavior?.memories || [],
-        activePromises: nextPromises.slice(-6),
-        currentSituationTag: derivePlayerSituationTag(
-          p,
-          updatedCoachRel,
-          life,
-          isStarter,
-          dr.relations,
-        ),
-        squadStandingLabel: deriveSquadStandingLabel(p, isStarter, dr),
-      },
+      behavior: nextBehProfile,
     };
   }
 
@@ -2230,6 +2296,34 @@ function getPlayerSituationChoices(
             previewHint: 'Marca posição firme — pode provocar reação defensiva',
           },
         ];
+      case 'retorno_lesao':
+      case 'preocupacao_saude':
+        return [
+          {
+            id: 'c_compreensao',
+            intent: 'compreensao',
+            label: 'Dar respaldo humano e garantir condução cuidadosa no retorno',
+            previewHint: 'Reduz receio e ansiedade preservando a confiança',
+          },
+          {
+            id: 'c_explicar',
+            intent: 'explicar_decisao',
+            label: 'Explicar o plano gradual junto ao DM e à comissão',
+            previewHint: 'Alinha expectativas sobre carga e minutos no retorno',
+          },
+          {
+            id: 'c_negociar',
+            intent: 'negociar_solucao',
+            label: 'Combinar acompanhamento próximo com médico e fisioterapeuta',
+            previewHint: 'Reforça segurança na transição física',
+          },
+          {
+            id: 'c_profissionalismo',
+            intent: 'profissionalismo',
+            label: 'Cobrar postura firme e paciência na rotina do CT',
+            previewHint: 'Pode soar frio para atletas com receio ou frustrados',
+          },
+        ];
       default:
         return [
           {
@@ -2433,6 +2527,20 @@ export function startChainedDialogue(
     } else if (kind === 'oportunidade_base') {
       title = 'Espaço no elenco profissional';
       openingText = `Tenho me dedicado todos os dias na base e sinto que estou pronto para treinar ou ter minutos no profissional. O clube vê esse passo próximo?`;
+    } else if (kind === 'retorno_lesao' || kind === 'preocupacao_saude') {
+      const medView = describePlayerMedicalBehaviorQualitative(player);
+      title =
+        kind === 'retorno_lesao'
+          ? 'Planejamento de retorno pós-lesão'
+          : 'Conversa sobre condição física e recuperação';
+      openingText =
+        medView.toneHint === 'cauteloso'
+          ? `Quero ajudar o ${userClub.shortName}, mas estou sendo sincero: depois dos episódios recentes no DM, ainda sinto receio de forçar antes da hora. Preciso sentir segurança nesse processo.`
+          : medView.toneHint === 'frustrado'
+            ? `Ficar de fora assistindo aos jogos pesa muito para mim. Quero saber como vamos conduzir esse período para eu voltar forte e ajudar de verdade.`
+            : medView.toneHint === 'ansioso'
+              ? `Já me sinto com muita vontade de voltar a jogar logo. Sei que o DM recomenda calma, mas quero entender qual é o plano real para os meus minutos.`
+              : `Agradeço o espaço para conversar sobre minha recuperação e o retorno gradual ao elenco.`;
     } else {
       title = `Alinhamento individual · ${player.name}`;
       if (brokenMemory) {
@@ -2641,6 +2749,16 @@ export function advanceChainedDialogueTurn(
           characterReply = `Obrigado mesmo por entender o momento humano além do campo. Esse respaldo faz toda a diferença para eu retribuir ao ${userClub.shortName}.`;
           memorySummary = 'Sentiu forte apoio humano do clube em um momento pessoal delicado.';
           memorySentiment = 'positivo';
+        } else if (session.situationKind === 'retorno_lesao' || session.situationKind === 'preocupacao_saude') {
+          trustDelta = 7;
+          respectDelta = 5;
+          projectDelta = 4;
+          moraleDelta = 3;
+          toneTag = 'Apoiado';
+          characterReply = `Saber que o clube pensa no meu físico além do próximo jogo me dá tranquilidade. Vou respeitar cada etapa para voltar confiante.`;
+          memoryKind = 'saude';
+          memorySummary = 'Sentiu respaldo da diretoria e comissão durante recuperação/retorno pós-lesão.';
+          memorySentiment = 'positivo';
         } else if (traits.temperament <= 44 && session.situationKind === 'promessa_quebrada') {
           trustDelta = 3;
           respectDelta = 4;
@@ -2668,6 +2786,18 @@ export function advanceChainedDialogueTurn(
           toneTag = 'Magoado';
           characterReply = `Eu sei das minhas obrigações, mas esperava um mínimo de sensibilidade num momento difícil. Vou cumprir meu contrato, mas isso marca.`;
           memorySummary = 'Sentiu frieza do comando ao compartilhar uma dificuldade pessoal.';
+          memorySentiment = 'negativo';
+        } else if (
+          (session.situationKind === 'retorno_lesao' || session.situationKind === 'preocupacao_saude') &&
+          traits.professionalism < 76
+        ) {
+          trustDelta = -6;
+          fairnessDelta = -4;
+          moraleDelta = -4;
+          toneTag = 'Inseguro';
+          characterReply = `Estou me esforçando todo dia para voltar bem. Esperava mais compreensão sobre o que passei no DM em vez de cobrança fria.`;
+          memoryKind = 'saude';
+          memorySummary = 'Sentiu pouca compreensão sobre sua condição física em conversa pós-lesão.';
           memorySentiment = 'negativo';
         } else if (traits.professionalism >= 72 && traits.temperament >= 55) {
           respectDelta = 6;
@@ -2854,6 +2984,7 @@ export function advanceChainedDialogueTurn(
       ? [...player.behavior.activePromises, createdPromise].slice(-6)
       : player.behavior.activePromises;
 
+    const adjustedMedPsych = applyMedicalDialogueIntentAdjustment(player, choice.intent);
     player = {
       ...player,
       morale: clamp(player.morale + moraleDelta, 18, 99),
@@ -2861,6 +2992,7 @@ export function advanceChainedDialogueTurn(
         ...player.behavior,
         coachRelation: { ...rel, status, statusLabel },
         activePromises: updatedPromises,
+        medicalPsychology: adjustedMedPsych ?? player.behavior.medicalPsychology,
       },
     };
 
@@ -3162,6 +3294,17 @@ export function advanceBehavioralSeason(
       (pr) => pr.status === 'ativa' && pr.deadlineSeason >= nextSeason,
     );
 
+    const carriedMed = p.behavior.medicalPsychology
+      ? {
+          ...p.behavior.medicalPsychology,
+          physicalConfidence: clamp(p.behavior.medicalPsychology.physicalConfidence + 14, 40, 100),
+          reinjuryFear: Math.max(0, p.behavior.medicalPsychology.reinjuryFear - 18),
+          absenceFrustration: Math.max(0, p.behavior.medicalPsychology.absenceFrustration - 24),
+          returnAnxiety: Math.max(0, p.behavior.medicalPsychology.returnAnxiety - 24),
+          reliefRoundsRemaining: 0,
+        }
+      : undefined;
+
     nextPlayers[id] = {
       ...p,
       behavior: {
@@ -3169,6 +3312,7 @@ export function advanceBehavioralSeason(
         coachRelation: { ...rel, status, statusLabel },
         personalLife: life,
         activePromises: carriedPromises,
+        medicalPsychology: carriedMed,
       },
     };
   }
@@ -3280,6 +3424,8 @@ export function getPlayerBehavioralOverview(
     sentiment: 'positivo' | 'neutro' | 'negativo';
   }>;
   pendingSituation?: PendingBehavioralSituation;
+  medicalBehaviorTag?: string;
+  medicalBehaviorSummary?: string;
 } {
   const beh = player.behavior;
   const dr = player.clubId ? state.behaviorSystem?.dressingRooms?.[player.clubId] : undefined;
@@ -3339,6 +3485,8 @@ export function getPlayerBehavioralOverview(
     (s) => s.entityId === player.id && !s.resolved,
   );
 
+  const medView = describePlayerMedicalBehaviorQualitative(player);
+
   return {
     coachStatusLabel: beh?.coachRelation.statusLabel || 'Relação profissional',
     coachStatus: beh?.coachRelation.status || 'profissional',
@@ -3350,6 +3498,8 @@ export function getPlayerBehavioralOverview(
     memories: (beh?.memories || []).slice(0, 6),
     relevantRelations,
     pendingSituation,
+    medicalBehaviorTag: medView.tag || undefined,
+    medicalBehaviorSummary: medView.summary || undefined,
   };
 }
 
@@ -3495,14 +3645,25 @@ export function applyValidatedPlayerAIProposal(
     };
 
     const nextMorale = clamp(player.morale + sign * moraleStep, 18, 98);
+    const adjustedMedPsych = applyMedicalDialogueIntentAdjustment(
+      player,
+      sign > 0 ? 'positiva' : 'negativa',
+    );
     const updatedPlayer: Player = {
       ...player,
       morale: nextMorale,
       behavior: {
         ...player.behavior,
         coachRelation: nextCoachRel,
+        medicalPsychology: adjustedMedPsych ?? player.behavior.medicalPsychology,
         currentSituationTag: derivePlayerSituationTag(
-          player,
+          {
+            ...player,
+            behavior: {
+              ...player.behavior,
+              medicalPsychology: adjustedMedPsych ?? player.behavior.medicalPsychology,
+            },
+          },
           nextCoachRel,
           player.behavior.personalLife,
           starterSet.has(player.id),

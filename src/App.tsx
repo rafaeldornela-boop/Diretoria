@@ -2117,7 +2117,17 @@ export default function App() {
                   (e) => e.role === 'Preparador Físico' || e.id === 'staff_fitness',
                 ) ?? null
               }
-              healthParkActive={(gameState.town?.projects?.healthPark ?? 0) > 0}
+              doctor={
+                gameState.owner.staff.find(
+                  (e) => e.role === 'Médico do Clube' || e.id === 'staff_doctor',
+                ) ?? null
+              }
+              physio={
+                gameState.owner.staff.find(
+                  (e) => e.role === 'Fisioterapeuta' || e.id === 'staff_physio',
+                ) ?? null
+              }
+              healthParkLevel={gameState.town?.projects?.healthPark ?? 0}
               lastMatchResult={gameState.lastMatchResult}
               fixtures={gameState.fixtures}
               worldSeed={gameState.worldSeed}
@@ -2233,7 +2243,17 @@ export default function App() {
                     (e) => e.role === 'Preparador Físico' || e.id === 'staff_fitness',
                   ) ?? null
                 }
-                healthParkActive={(gameState.town?.projects?.healthPark ?? 0) > 0}
+                doctor={
+                  gameState.owner.staff.find(
+                    (e) => e.role === 'Médico do Clube' || e.id === 'staff_doctor',
+                  ) ?? null
+                }
+                physio={
+                  gameState.owner.staff.find(
+                    (e) => e.role === 'Fisioterapeuta' || e.id === 'staff_physio',
+                  ) ?? null
+                }
+                healthParkLevel={gameState.town?.projects?.healthPark ?? 0}
                 lastMatchResult={gameState.lastMatchResult}
                 fixtures={gameState.fixtures}
                 worldSeed={gameState.worldSeed}

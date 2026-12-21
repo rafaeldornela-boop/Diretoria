@@ -24,6 +24,7 @@ function mapPlayerMemoryKind(kind: PlayerMemoryKind): AIMemoryCategory {
     case 'relacao':
       return 'relacionamento';
     case 'vida_pessoal':
+    case 'saude':
       return 'vida_pessoal';
     case 'substituicao':
       return 'tatica';

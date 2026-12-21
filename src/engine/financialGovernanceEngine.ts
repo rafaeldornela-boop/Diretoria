@@ -27,6 +27,7 @@ import {
   upgradeClubYouthInfrastructure,
 } from './youthAcademyEngine';
 import { syncClubCaptureNetwork } from './regionalCaptureEngine';
+import { computeWeeklyStaffPayroll } from './staffMarketEngine';
 import { prependNewsArticles } from './newsEngine';
 import { formatMoney } from '../utils/format';
 import type { NewsArticle } from '../types/game';
@@ -519,10 +520,7 @@ export function computeFinancialProjections(state: GameState): FinancialProjecti
     .filter((s) => s.hired)
     .reduce((sum, s) => sum + s.weeklyWage, 0);
   const weeklyYouthCost = computeClubYouthWeeklyCost(club, prepared.players).totalWeeklyCost;
-  const weeklyStaffCost = (prepared.owner?.staff || []).reduce(
-    (sum, s) => sum + s.weeklyWage,
-    0,
-  );
+  const weeklyStaffCost = computeWeeklyStaffPayroll(prepared.owner).totalWeeklyStaffPayroll;
   const weeklyWageBill = weeklyPlayerWages + weeklyScoutsCost + weeklyYouthCost + weeklyStaffCost;
 
   const avgHomeTicket = Math.round(

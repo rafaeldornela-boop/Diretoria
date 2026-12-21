@@ -72,6 +72,58 @@ export interface CoachPlayerAccumulatedStats {
 
 export type CoachPlayerPitchStatus = 'on_pitch' | 'bench' | 'subbed_off' | 'sent_off';
 
+export type PreMatchMedicalRiskLevel =
+  | 'baixo'
+  | 'moderado'
+  | 'elevado'
+  | 'alto'
+  | 'confirmado';
+
+export type PreMatchMedicalRecommendation =
+  | 'liberado'
+  | 'observar'
+  | 'restringir_carga'
+  | 'preservar'
+  | 'avaliacao_dm'
+  | 'tratamento_dm';
+
+export type PreMatchMedicalConfidence = 'baixa' | 'media' | 'alta';
+
+/**
+ * Frozen, read-only return-to-play projection for clinically cleared players
+ * undergoing progressive post-injury reconditioning (Etapa 7.5).
+ */
+export interface PreMatchReturnToPlayAdvisory {
+  readonly phase:
+    | 'recondicionamento_inicial'
+    | 'recondicionamento_progressivo'
+    | 'liberado_progressivo';
+  readonly sportClearance:
+    | 'recondicionamento'
+    | 'liberado_minutos_restritos'
+    | 'liberado_gradual';
+  readonly recommendedMaxMinutes: number;
+  readonly reconditioningProgress: number;
+  readonly cautionLevel: 'baixa' | 'moderada' | 'alta';
+  readonly injuryFamily: InjuryFamily;
+}
+
+/**
+ * Frozen, read-only summary of a player's pre-match medical & coach intelligence reports.
+ * Never recalculated inside match checkpoints and never consumes match or coach RNG.
+ */
+export interface PreMatchMedicalAdvisory {
+  readonly medicalRiskLevel: PreMatchMedicalRiskLevel;
+  readonly medicalRecommendation: PreMatchMedicalRecommendation;
+  readonly medicalConfidence: PreMatchMedicalConfidence;
+  readonly coachRiskLevel: PreMatchMedicalRiskLevel;
+  readonly coachRecommendation: PreMatchMedicalRecommendation;
+  readonly coachConfidence: PreMatchMedicalConfidence;
+  readonly confirmedMildInjurySeverity?: 'discomfort' | 'monitoring';
+  readonly returnToPlay?: PreMatchReturnToPlayAdvisory;
+  readonly advisoryOnly: true;
+}
+
 export interface CoachPlayerSnapshot {
   playerId: string;
   name: string;
@@ -98,6 +150,7 @@ export interface CoachPlayerSnapshot {
   overall: number;
   availableForSubstitution: boolean;
   livePerformanceScore: number;
+  preMatchMedicalAdvisory?: PreMatchMedicalAdvisory;
   stats: CoachPlayerAccumulatedStats;
 }
 
@@ -190,6 +243,8 @@ export interface CoachPerceivedPlayer {
   playingProfile?: PlayingProfile;
   injured: boolean;
   incapacitated?: boolean;
+  minutesPlayed?: number;
+  preMatchMedicalAdvisory?: PreMatchMedicalAdvisory;
 }
 
 export type CoachEvaluationTrigger = 'scheduled' | 'post_goal';

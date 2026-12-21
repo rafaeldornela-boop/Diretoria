@@ -182,7 +182,7 @@ test('4. estimativas e divergências são visualmente distintas de fatos (borda 
         season: state.season,
         round,
         trainingLevel: state.clubs[state.userClubId]?.facilities?.training ?? 2,
-        healthParkActive: false,
+        healthParkLevel: 0,
         fitnessCoach: extractSeniorFitnessCoach(state.owner?.staff),
         coach: state.owner?.coach ?? null,
         recentMatchMinutes: 90,
@@ -307,7 +307,7 @@ test('6. compatibilidade com saves legados e campos opcionais ausentes', () => {
     clubId: state.userClubId,
     fitnessCoach: null,
     coach: null,
-    healthParkActive: false,
+    healthParkLevel: 0,
     recentMatchMinutes: 0,
   });
   assert.equal(viewNoStaff.hasConfirmedInjury, false);

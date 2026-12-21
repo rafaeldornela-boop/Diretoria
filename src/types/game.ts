@@ -1755,6 +1755,8 @@ export type ClubEmployeeRole =
   | 'Diretor Financeiro'
   | 'Diretor de Base'
   | 'Preparador Físico'
+  | 'Médico do Clube'
+  | 'Fisioterapeuta'
   | 'Chefe de Olheiros'
   | 'Diretor de Marketing';
 
@@ -2221,7 +2223,8 @@ export type PlayerMemoryKind =
   | 'relacao'
   | 'vida_pessoal'
   | 'decisao'
-  | 'substituicao';
+  | 'substituicao'
+  | 'saude';
 
 export interface PlayerMemoryEntry {
   id: string;
@@ -2256,6 +2259,31 @@ export interface PlayerBehavioralPromise {
   progressMatches?: number;
 }
 
+export type ReturnManagementPerception =
+  | 'respaldado'
+  | 'equilibrado'
+  | 'pressionado'
+  | 'esquecido';
+
+export interface PlayerMedicalPsychologyState {
+  physicalConfidence: number; // 0-100: confidence in own physical condition
+  reinjuryFear: number; // 0-100: fear of suffering another injury
+  absenceFrustration: number; // 0-100: frustration from prolonged absence / missed decisive matches
+  returnAnxiety: number; // 0-100: eagerness/anxiety to rush back after important injury
+  returnManagementPerception: ReturnManagementPerception;
+  statusTag: string; // concise PT-BR tag (empty when at baseline)
+  lastProcessedSeason: number;
+  lastProcessedRound: number;
+  lastInjuryEventId?: string;
+  lastClearedEventId?: string;
+  lastReliefEventId?: string;
+  missedDecisiveMatchIds?: string[];
+  postClearanceCleanAppearances: number;
+  reliefRoundsRemaining: number;
+  lastSituationSeason?: number;
+  lastSituationRound?: number;
+}
+
 export interface PlayerBehavioralProfile {
   coachRelation: CoachRelationshipState;
   personalLife: PlayerPersonalLife;
@@ -2263,6 +2291,7 @@ export interface PlayerBehavioralProfile {
   activePromises: PlayerBehavioralPromise[];
   currentSituationTag: string; // concise human-readable status e.g. 'Integrado ao grupo', 'Busca mais minutos'
   squadStandingLabel: string; // e.g. 'Referência do vestiário', 'Titular consolidado', 'Em adaptação'
+  medicalPsychology?: PlayerMedicalPsychologyState;
 }
 
 export type PeerRelationType =
@@ -2311,6 +2340,8 @@ export type DialogueSituationKind =
   | 'vida_pessoal'
   | 'oportunidade_base'
   | 'substituicao_tensa'
+  | 'retorno_lesao'
+  | 'preocupacao_saude'
   | 'apoio_lideranca'
   | 'renovacao_lealdade'
   | 'iniciativa_treinador'
@@ -3174,6 +3205,7 @@ export type GovernanceDepartment =
   | 'financas'
   | 'base'
   | 'preparacao_fisica'
+  | 'departamento_medico'
   | 'scouting'
   | 'marketing'
   | 'conselho_consultivo';
@@ -3185,6 +3217,8 @@ export type OrganizationalRoleId =
   | 'cfo'
   | 'youth_director'
   | 'fitness_coach'
+  | 'club_doctor'
+  | 'physio'
   | 'chief_scout'
   | 'marketing_director'
   | 'board_advisor';

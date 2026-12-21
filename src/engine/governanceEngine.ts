@@ -36,6 +36,8 @@ export const ORG_MEMBER_IDS = {
   cfo: 'org_cfo',
   youthDirector: 'org_youth_director',
   fitnessCoach: 'org_fitness_coach',
+  clubDoctor: 'org_club_doctor',
+  physio: 'org_physio',
   chiefScout: 'org_chief_scout',
   marketingDirector: 'org_marketing_director',
   boardAdvisor: 'org_board_advisor',
@@ -67,6 +69,7 @@ export const DEPARTMENT_LABELS: Record<GovernanceDepartment, string> = {
   financas: 'Departamento Financeiro',
   base: 'Categorias de Base',
   preparacao_fisica: 'Preparação Física & Saúde',
+  departamento_medico: 'Departamento Médico',
   scouting: 'Departamento de Scouting',
   marketing: 'Marketing & Comercial',
   conselho_consultivo: 'Conselho Consultivo',
@@ -470,6 +473,18 @@ function mapEmployeeRoleToGovernance(role: ClubEmployeeRole): {
         memberId: ORG_MEMBER_IDS.fitnessCoach,
         roleId: 'fitness_coach',
         department: 'preparacao_fisica',
+      };
+    case 'Médico do Clube':
+      return {
+        memberId: ORG_MEMBER_IDS.clubDoctor,
+        roleId: 'club_doctor',
+        department: 'departamento_medico',
+      };
+    case 'Fisioterapeuta':
+      return {
+        memberId: ORG_MEMBER_IDS.physio,
+        roleId: 'physio',
+        department: 'departamento_medico',
       };
     case 'Chefe de Olheiros':
       return {

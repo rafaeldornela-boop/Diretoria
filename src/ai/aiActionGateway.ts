@@ -46,6 +46,7 @@ export const ALLOWED_AI_ADVISORY_ACTIONS: ReadonlySet<AllowedAIAdvisoryActionTyp
   'adjust_staff_trust',
   'register_behavioral_promise',
   'adjust_peer_relation',
+  'suggest_medical_return_plan',
 ]);
 
 const VALID_FORMATIONS: ReadonlySet<FormationKey> = new Set([
@@ -441,6 +442,38 @@ export function evaluateSingleAIActionProposal(
         approved: true,
         requiresEngineExecution: true,
         reason: 'Proposta de correção/desmentido validada com evidência verificável (execução controlada pelo motor).',
+      };
+    }
+
+    case 'suggest_medical_return_plan': {
+      const targetId = proposal.targetEntityId;
+      const targetPlayer = targetId ? state.players[targetId] : undefined;
+      if (!targetPlayer || targetPlayer.clubId !== state.userClubId) {
+        return {
+          proposal,
+          approved: false,
+          requiresEngineExecution: false,
+          reason: 'Recomendação de retorno gradual exige atleta pertencente ao clube atual.',
+        };
+      }
+      const hasMedicalContext = Boolean(
+        (targetPlayer.activeInjury && targetPlayer.activeInjury.roundsRemaining > 0) ||
+          (targetPlayer.injuryHistory && targetPlayer.injuryHistory.length > 0) ||
+          targetPlayer.behavior?.medicalPsychology,
+      );
+      if (!hasMedicalContext) {
+        return {
+          proposal,
+          approved: false,
+          requiresEngineExecution: false,
+          reason: 'Atleta não possui lesão ativa, histórico recente ou acompanhamento pós-lesão registrado.',
+        };
+      }
+      return {
+        proposal,
+        approved: true,
+        requiresEngineExecution: true,
+        reason: 'Sugestão consultiva de plano gradual de retorno validada (decisão final permanece com treinador e departamento médico).',
       };
     }
 
