@@ -32,6 +32,11 @@ import type {
 } from '../../types/game';
 import { buildDeterministicOpponentCoach } from '../coachDecisionInfrastructure';
 import {
+  describeInstitutionalMedicalCapacity,
+  resolveClubMedicalSupport,
+  type MedicalStaffSupport,
+} from '../injuryEngine';
+import {
   evaluatePlayerMedicalIntelligence,
   type AdvisoryRecommendation,
   type AssessmentConfidence,
@@ -166,9 +171,17 @@ export interface PredictionSnapshot {
   assessedRound: number;
   playerId: string;
   clubId: string;
+  leagueId: string;
   isUserClub: boolean;
+  supportSource: 'user_staff' | 'ai_implicit';
   hasFitnessCoach: boolean;
+  hasDoctor: boolean;
+  hasPhysio: boolean;
+  fitnessCoachRating: number | null;
+  doctorRating: number | null;
+  physioRating: number | null;
   trainingLevel: number;
+  healthParkLevel: number;
   age: number;
   positionGroup: 'GOL' | 'DEF' | 'MEI' | 'ATA';
   recentMatchMinutes: number;
@@ -230,6 +243,21 @@ export interface ValidationRunReport {
   totalPredictions: number;
   totalExcludedActiveInjury: number;
   userClubWithFitnessCoachCount: number;
+  institutionalSupportSummary: {
+    userSeedSeasons: number;
+    userWithFitnessCoach: number;
+    userWithDoctor: number;
+    userWithPhysio: number;
+    userHealthParkLevelsSeen: number[];
+    aiClubsObserved: number;
+    aiWithFitnessCoach: number;
+    aiWithDoctor: number;
+    aiWithPhysio: number;
+    aiCapacityBreakdown: Record<
+      'Precária' | 'Básica' | 'Intermediária' | 'Estruturada' | 'Avançada',
+      number
+    >;
+  };
   totalNewInjuries: number;
   injuryDistribution: {
     byFamily: Record<InjuryFamily, number>;
@@ -291,9 +319,71 @@ function ageGroupFor(age: number): '<=22' | '23-27' | '28-31' | '32+' {
   return '32+';
 }
 
-function extractSeniorFitnessCoach(staff: ClubEmployee[] | undefined): ClubEmployee | null {
-  if (!Array.isArray(staff)) return null;
-  return staff.find((e) => e.role === 'Preparador Físico' || e.id === 'staff_fitness') ?? null;
+type StaffDescriptor = Pick<ClubEmployee, 'name' | 'rating' | 'trust' | 'specialty'>;
+
+function extractUserMedicalStaffEmployees(staff: ClubEmployee[] | undefined): {
+  fitnessCoach: ClubEmployee | null;
+  doctor: ClubEmployee | null;
+  physio: ClubEmployee | null;
+} {
+  if (!Array.isArray(staff)) {
+    return { fitnessCoach: null, doctor: null, physio: null };
+  }
+  return {
+    fitnessCoach:
+      staff.find((e) => e.role === 'Preparador Físico' || e.id === 'staff_fitness') ?? null,
+    doctor:
+      staff.find((e) => e.role === 'Médico do Clube' || e.id === 'staff_doctor') ?? null,
+    physio:
+      staff.find((e) => e.role === 'Fisioterapeuta' || e.id === 'staff_physio') ?? null,
+  };
+}
+
+/**
+ * Maps canonical `MedicalStaffSupport` (from `resolveClubMedicalSupport`) to the
+ * read-only staff descriptors accepted by `evaluatePlayerMedicalIntelligence`.
+ * Does NOT duplicate formulas and does NOT invent persisted staff on AI clubs.
+ */
+function resolveStaffDescriptors(
+  support: MedicalStaffSupport,
+  userStaff: ClubEmployee[] | undefined,
+): {
+  fitnessCoach: StaffDescriptor | null;
+  doctor: StaffDescriptor | null;
+  physio: StaffDescriptor | null;
+} {
+  if (!support.isImplicitAIClub) {
+    return extractUserMedicalStaffEmployees(userStaff);
+  }
+  return {
+    fitnessCoach:
+      support.fitnessCoachRating !== null
+        ? {
+            name: 'Preparador Físico (suporte implícito IA)',
+            rating: support.fitnessCoachRating,
+            trust: 60,
+            specialty: 'Condicionamento',
+          }
+        : null,
+    doctor:
+      support.doctorRating !== null
+        ? {
+            name: 'Médico do Clube (suporte implícito IA)',
+            rating: support.doctorRating,
+            trust: 60,
+            specialty: 'Medicina esportiva',
+          }
+        : null,
+    physio:
+      support.physioRating !== null
+        ? {
+            name: 'Fisioterapeuta (suporte implícito IA)',
+            rating: support.physioRating,
+            trust: 60,
+            specialty: 'Fisioterapia',
+          }
+        : null,
+  };
 }
 
 function toLensSnapshot(a: MedicalIntelligenceAssessment): LensSnapshot {
@@ -581,8 +671,12 @@ export function extractNewInjuriesForRound(
   afterPlayers: Record<string, Player>,
   targetSeason: number,
   targetRound: number,
+  options?: { includeAdjacentNextRound?: boolean },
 ): NewInjuryEvent[] {
   const events: NewInjuryEvent[] = [];
+  const acceptRound = (round: number): boolean =>
+    round === targetRound ||
+    (Boolean(options?.includeAdjacentNextRound) && round === targetRound + 1);
 
   for (const [playerId, after] of Object.entries(afterPlayers)) {
     const before = beforePlayers[playerId];
@@ -608,7 +702,7 @@ export function extractNewInjuriesForRound(
         h.id &&
         !seenIds.has(h.id) &&
         h.season === targetSeason &&
-        h.round === targetRound
+        acceptRound(h.round)
       ) {
         seenIds.add(h.id);
         events.push({
@@ -633,7 +727,7 @@ export function extractNewInjuriesForRound(
       after.activeInjury.id &&
       !seenIds.has(after.activeInjury.id) &&
       after.activeInjury.startedSeason === targetSeason &&
-      after.activeInjury.startedRound === targetRound
+      acceptRound(after.activeInjury.startedRound)
     ) {
       seenIds.add(after.activeInjury.id);
       events.push({
@@ -672,8 +766,8 @@ export function collectPreRoundSnapshots(
   const season = state.season;
   const round = state.currentRound;
   const worldSeed = state.worldSeed ?? seed;
-  const userFitnessCoach = extractSeniorFitnessCoach(state.owner?.staff);
-  const userHealthPark = (state.town?.projects?.healthPark ?? 0) > 0;
+  const supportCache = new Map<string, MedicalStaffSupport>();
+  const descriptorCache = new Map<string, ReturnType<typeof resolveStaffDescriptors>>();
   const aiCoachCache = new Map<string, ReturnType<typeof buildDeterministicOpponentCoach>>();
 
   for (const player of Object.values(state.players)) {
@@ -703,8 +797,17 @@ export function collectPreRoundSnapshots(
       coach = cached;
     }
 
-    const fitnessCoach = isUserClub ? userFitnessCoach : null;
-    const healthParkLevel = isUserClub ? (state.town?.projects?.healthPark ?? 0) : 0;
+    let support = supportCache.get(club.id);
+    if (!support) {
+      support = resolveClubMedicalSupport(state, club.id);
+      supportCache.set(club.id, support);
+    }
+    let staffDescriptors = descriptorCache.get(club.id);
+    if (!staffDescriptors) {
+      staffDescriptors = resolveStaffDescriptors(support, state.owner?.staff);
+      descriptorCache.set(club.id, staffDescriptors);
+    }
+
     const recentMatchMinutes = previousRoundMinutes.get(player.id) ?? 0;
 
     const report = evaluatePlayerMedicalIntelligence({
@@ -712,9 +815,11 @@ export function collectPreRoundSnapshots(
       season,
       round,
       clubId: club.id,
-      trainingLevel: club.facilities?.training ?? 2,
-      healthParkLevel,
-      fitnessCoach,
+      trainingLevel: support.trainingLevel,
+      healthParkLevel: support.healthParkLevel,
+      fitnessCoach: staffDescriptors.fitnessCoach,
+      doctor: staffDescriptors.doctor,
+      physio: staffDescriptors.physio,
       coach,
       recentMatchMinutes,
       worldSeed,
@@ -745,9 +850,17 @@ export function collectPreRoundSnapshots(
       assessedRound: round,
       playerId: player.id,
       clubId: club.id,
+      leagueId: club.leagueId,
       isUserClub,
-      hasFitnessCoach: Boolean(fitnessCoach),
-      trainingLevel: club.facilities?.training ?? 2,
+      supportSource: support.isImplicitAIClub ? 'ai_implicit' : 'user_staff',
+      hasFitnessCoach: support.fitnessCoachRating !== null,
+      hasDoctor: support.doctorRating !== null,
+      hasPhysio: support.physioRating !== null,
+      fitnessCoachRating: support.fitnessCoachRating,
+      doctorRating: support.doctorRating,
+      physioRating: support.physioRating,
+      trainingLevel: support.trainingLevel,
+      healthParkLevel: support.healthParkLevel,
       age: player.age,
       positionGroup: positionGroupFor(player.position),
       recentMatchMinutes,
@@ -798,6 +911,21 @@ export function runMedicalValidation(config: ValidationRunConfig): ValidationRun
   let totalPredictions = 0;
   let totalExcludedActiveInjury = 0;
   let userClubWithFitnessCoachCount = 0;
+  let userSeedSeasons = 0;
+  let userWithDoctor = 0;
+  let userWithPhysio = 0;
+  const userHealthParkLevels = new Set<number>();
+  const aiSupportSeen = new Set<string>();
+  let aiWithFitnessCoach = 0;
+  let aiWithDoctor = 0;
+  let aiWithPhysio = 0;
+  const aiCapacityBreakdown: ValidationRunReport['institutionalSupportSummary']['aiCapacityBreakdown'] = {
+    Precária: 0,
+    Básica: 0,
+    Intermediária: 0,
+    Estruturada: 0,
+    Avançada: 0,
+  };
 
   const seedSeasonSummaries: SeedSeasonSummary[] = [];
 
@@ -811,8 +939,26 @@ export function runMedicalValidation(config: ValidationRunConfig): ValidationRun
       }
       const season = state.season;
 
-      if (extractSeniorFitnessCoach(state.owner?.staff)) {
-        userClubWithFitnessCoachCount += 1;
+      userSeedSeasons += 1;
+      const userSupport = resolveClubMedicalSupport(state, state.userClubId);
+      if (userSupport.fitnessCoachRating !== null) userClubWithFitnessCoachCount += 1;
+      if (userSupport.doctorRating !== null) userWithDoctor += 1;
+      if (userSupport.physioRating !== null) userWithPhysio += 1;
+      userHealthParkLevels.add(userSupport.healthParkLevel);
+
+      if (clubScope === 'all') {
+        for (const club of Object.values(state.clubs)) {
+          if (club.id === state.userClubId) continue;
+          const aiKey = `${seed}:${season}:${club.id}`;
+          if (aiSupportSeen.has(aiKey)) continue;
+          aiSupportSeen.add(aiKey);
+          const aiSupport = resolveClubMedicalSupport(state, club.id);
+          if (aiSupport.fitnessCoachRating !== null) aiWithFitnessCoach += 1;
+          if (aiSupport.doctorRating !== null) aiWithDoctor += 1;
+          if (aiSupport.physioRating !== null) aiWithPhysio += 1;
+          const cap = describeInstitutionalMedicalCapacity(aiSupport);
+          aiCapacityBreakdown[cap.levelLabel] += 1;
+        }
       }
 
       // Strictly past-round minutes map (0 before round 1)
@@ -879,12 +1025,14 @@ export function runMedicalValidation(config: ValidationRunConfig): ValidationRun
         }
         prevRoundMinutes = thisRoundMinutes;
 
-        // Extract brand-new injury events from round r
+        // Extract brand-new injury events from round r transition
+        // (includes post-round training injuries stamped with round = r + 1)
         const newEvents = extractNewInjuriesForRound(
           beforePlayers,
           state.players,
           season,
           r,
+          { includeAdjacentNextRound: true },
         );
         for (const ev of newEvents) {
           if (clubScope === 'user' && ev.clubId !== state.userClubId) continue;
@@ -898,7 +1046,8 @@ export function runMedicalValidation(config: ValidationRunConfig): ValidationRun
           if (ev.isRecurrence) totalRecurrences += 1;
           if (ev.roundsMissed > 0) totalWithAbsence += 1;
 
-          const key = `${ev.playerId}:${ev.round}`;
+          // Index by transition round `r` so pre-round snapshot `r` strictly precedes outcome
+          const key = `${ev.playerId}:${r}`;
           const list = seasonInjuriesByPlayerRound.get(key);
           if (list) list.push(ev);
           else seasonInjuriesByPlayerRound.set(key, [ev]);
@@ -1010,6 +1159,18 @@ export function runMedicalValidation(config: ValidationRunConfig): ValidationRun
     totalPredictions,
     totalExcludedActiveInjury,
     userClubWithFitnessCoachCount,
+    institutionalSupportSummary: {
+      userSeedSeasons,
+      userWithFitnessCoach: userClubWithFitnessCoachCount,
+      userWithDoctor,
+      userWithPhysio,
+      userHealthParkLevelsSeen: [...userHealthParkLevels].sort((a, b) => a - b),
+      aiClubsObserved: aiSupportSeen.size,
+      aiWithFitnessCoach,
+      aiWithDoctor,
+      aiWithPhysio,
+      aiCapacityBreakdown,
+    },
     totalNewInjuries:
       totalByFamily.muscular + totalByFamily.ligament_joint + totalByFamily.contusion,
     injuryDistribution: {
@@ -1060,7 +1221,9 @@ export function formatValidationReportMarkdown(report: ValidationRunReport): str
   lines.push(`# Validação Estatística — Inteligência Médica (${report.config.groupLabel.toUpperCase()})`);
   lines.push('');
   lines.push(`- **Seeds:** \`${report.config.seeds.join(', ')}\` (${report.config.seeds.length} seeds × ${report.config.seasonsPerSeed} temp., ${report.config.maxRoundsPerSeason} rodadas/temp.)`);
-  lines.push(`- **Escopo de clubes:** \`${report.config.clubScope}\` (${report.totalClubsObserved} clubes, clube do usuário: \`${report.config.userClubId}\`, preparador físico presente em ${report.userClubWithFitnessCoachCount}/${report.seedSeasonSummaries.length} seed-temporadas do usuário)`);
+  lines.push(`- **Escopo de clubes:** \`${report.config.clubScope}\` (${report.totalClubsObserved} clubes, clube do usuário: \`${report.config.userClubId}\`)`);
+  const sup = report.institutionalSupportSummary;
+  lines.push(`- **Suporte médico (Etapa 7.6, via \`resolveClubMedicalSupport\`):** Usuário (${sup.userSeedSeasons} temp.-seed): PF ${sup.userWithFitnessCoach}, Médico ${sup.userWithDoctor}, Fisio ${sup.userWithPhysio}, Parque de Saúde níveis [${sup.userHealthParkLevelsSeen.join(', ')}] | Clubes IA implícitos (${sup.aiClubsObserved} clube-temp.-seed): PF ${sup.aiWithFitnessCoach}, Médico ${sup.aiWithDoctor}, Fisio ${sup.aiWithPhysio} (Avançada=${sup.aiCapacityBreakdown.Avançada}, Estruturada=${sup.aiCapacityBreakdown.Estruturada}, Intermediária=${sup.aiCapacityBreakdown.Intermediária}, Básica=${sup.aiCapacityBreakdown.Básica}, Precária=${sup.aiCapacityBreakdown.Precária})`);
   lines.push(`- **Amostra:** ${report.totalUniquePlayersObserved} jogadores-seed únicos | ${report.totalPredictions} previsões elegíveis | ${report.totalExcludedActiveInjury} exclusões por lesão ativa`);
   lines.push(`- **Lesões novas registradas:** ${report.totalNewInjuries} (Muscular: ${report.injuryDistribution.byFamily.muscular}, Articular/Lig.: ${report.injuryDistribution.byFamily.ligament_joint}, Contusão: ${report.injuryDistribution.byFamily.contusion}; Partida: ${report.injuryDistribution.byOrigin.match}, Treino: ${report.injuryDistribution.byOrigin.training}; Com ausência: ${report.injuryDistribution.withAbsence}, Recorrências: ${report.injuryDistribution.recurrences})`);
   lines.push(`- **Gravidade:** discomfort=${report.injuryDistribution.bySeverity.discomfort}, monitoring=${report.injuryDistribution.bySeverity.monitoring}, incapacitating=${report.injuryDistribution.bySeverity.incapacitating}, long_term=${report.injuryDistribution.bySeverity.long_term}`);

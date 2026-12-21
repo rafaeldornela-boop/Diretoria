@@ -250,4 +250,74 @@ test('6. execução end-to-end determinística usando os motores reais (seed cur
   assert.match(md, /Horizonte H3/);
   assert.match(md, /H3 Não-Sobreposto/);
   assert.match(md, /Brier Score/);
+  assert.match(md, /resolveClubMedicalSupport/);
+
+  // Etapa 7.6 / 7.8A: clubes IA NÃO devem ser classificados como sem suporte médico
+  assert.ok(a.institutionalSupportSummary.aiClubsObserved >= 60);
+  assert.ok(
+    a.institutionalSupportSummary.aiWithFitnessCoach > 0,
+    'Clubes IA devem ter suporte implícito de Preparador Físico via resolveClubMedicalSupport()',
+  );
+  assert.ok(
+    a.institutionalSupportSummary.aiWithDoctor > 0,
+    'Clubes IA elegíveis devem ter suporte implícito de Médico via resolveClubMedicalSupport()',
+  );
+  assert.ok(
+    a.institutionalSupportSummary.aiWithPhysio > 0,
+    'Clubes IA elegíveis devem ter suporte implícito de Fisioterapeuta via resolveClubMedicalSupport()',
+  );
+  assert.ok(a.institutionalSupportSummary.userWithFitnessCoach >= 1);
+  assert.ok(a.institutionalSupportSummary.userHealthParkLevelsSeen.length >= 1);
 });
+
+test('7. collectPreRoundSnapshots reutiliza resolveClubMedicalSupport e não zera suporte de clubes IA', () => {
+  const state = createNewGameState('flamengo', undefined, { worldSeed: 202611 });
+  const res = collectPreRoundSnapshots(state, 202611, new Map(), 'all');
+  const aiSnaps = res.snapshots.filter((s) => !s.isUserClub);
+  const userSnaps = res.snapshots.filter((s) => s.isUserClub);
+
+  assert.ok(userSnaps.length > 0);
+  assert.ok(aiSnaps.length > 0);
+  assert.ok(userSnaps.every((s) => s.supportSource === 'user_staff'));
+  assert.ok(aiSnaps.every((s) => s.supportSource === 'ai_implicit'));
+  assert.ok(
+    aiSnaps.some((s) => s.hasFitnessCoach && s.hasDoctor && s.hasPhysio && s.fitnessCoachRating !== null),
+    'Clubes IA devem registrar ratings implícitos de staff médico',
+  );
+});
+
+test('8. extractNewInjuriesForRound captura lesões pós-rodada carimbadas com r+1 quando habilitado', () => {
+  const state = createNewGameState('flamengo', undefined, { worldSeed: 202611 });
+  const p = Object.values(state.players).find(
+    (pl) => pl.clubId === state.userClubId && pl.squadLevel !== 'youth',
+  );
+  assert.ok(p);
+
+  const trainNextStamp: InjuryHistoryEntry = {
+    id: 'inj_post_round_train',
+    family: 'muscular',
+    severity: 'incapacitating',
+    bodyArea: 'panturrilha',
+    label: 'Estiramento em treino pós-rodada',
+    origin: 'training',
+    season: state.season,
+    round: 6,
+    roundsMissed: 3,
+  };
+
+  const beforePlayers: Record<string, Player> = {
+    [p.id]: { ...p, injuryHistory: [] },
+  };
+  const afterPlayers: Record<string, Player> = {
+    [p.id]: { ...p, injuryHistory: [trainNextStamp] },
+  };
+
+  assert.equal(extractNewInjuriesForRound(beforePlayers, afterPlayers, state.season, 5).length, 0);
+  const captured = extractNewInjuriesForRound(beforePlayers, afterPlayers, state.season, 5, {
+    includeAdjacentNextRound: true,
+  });
+  assert.equal(captured.length, 1);
+  assert.equal(captured[0].id, 'inj_post_round_train');
+  assert.equal(captured[0].origin, 'training');
+});
+
