@@ -739,15 +739,25 @@ test('10. Newly generated professional training injuries never receive recovery 
         );
       }
 
-      // Now advance ONE more round and verify recovery ticks on the NEXT cycle (for players not re-injured)
+      // Now advance ONE more round and verify clinical recovery ticks on the NEXT cycle.
+      // Because candidates have recovery attributes = 30 (< 60), Priority 4 may bank fractional
+      // recoveryProgress (< 1.0) instead of decrementing a full integer round on the first tick.
       const tracked = freshTrainingInjured[0];
-      const expectedAfterNext = Math.max(0, tracked.activeInjury!.initialRounds - 1);
       const afterR2 = advanceRoundAndSimulateOthers(afterR1);
       const afterTracked = afterR2.players[tracked.id];
-      if (expectedAfterNext === 0) {
-        assert.equal(afterTracked.activeInjury ?? null, null);
+      const prevRounds = tracked.activeInjury!.roundsRemaining;
+      const prevProg = tracked.activeInjury!.recoveryProgress ?? 0;
+      if (afterTracked.activeInjury == null) {
+        assert.ok(prevRounds <= 1, 'Injury should only clear when remaining rounds <= 1');
       } else {
-        assert.equal(afterTracked.activeInjury?.roundsRemaining, expectedAfterNext);
+        const progressed =
+          afterTracked.activeInjury.roundsRemaining < prevRounds ||
+          (afterTracked.activeInjury.recoveryProgress ?? 0) > prevProg;
+        assert.equal(
+          progressed,
+          true,
+          `Expected clinical recovery to advance on next cycle for ${tracked.id}`,
+        );
       }
       verified = true;
     }
