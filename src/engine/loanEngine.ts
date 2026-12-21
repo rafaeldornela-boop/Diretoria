@@ -222,15 +222,16 @@ export function migrateLoanSystemState(state: GameState): GameState {
     : [];
 
   let playersChanged = false;
-  const nextPlayers: Record<string, Player> = { ...withNeg.players };
+  let nextPlayers: Record<string, Player> | null = null;
 
-  for (const pid in nextPlayers) {
-    const p = nextPlayers[pid];
+  for (const pid in withNeg.players) {
+    const p = withNeg.players[pid];
     if (!p.activeLoan) continue;
 
     const originExists = Boolean(withNeg.clubs[p.activeLoan.originClubId]);
     const destExists = Boolean(withNeg.clubs[p.activeLoan.loanClubId]);
     if (!originExists || !destExists || !isPlayerActive(p)) {
+      if (!nextPlayers) nextPlayers = { ...withNeg.players };
       nextPlayers[pid] = { ...p, activeLoan: null };
       playersChanged = true;
       continue;
@@ -244,6 +245,7 @@ export function migrateLoanSystemState(state: GameState): GameState {
       p.clubId !== normalized.loanClubId;
 
     if (needsSync) {
+      if (!nextPlayers) nextPlayers = { ...withNeg.players };
       nextPlayers[pid] = {
         ...p,
         clubId: normalized.loanClubId,
@@ -260,7 +262,7 @@ export function migrateLoanSystemState(state: GameState): GameState {
 
   return {
     ...withNeg,
-    players: playersChanged ? nextPlayers : withNeg.players,
+    players: playersChanged && nextPlayers ? nextPlayers : withNeg.players,
     negotiations: withNeg.negotiations
       ? {
           ...withNeg.negotiations,
@@ -1158,7 +1160,20 @@ export function convertLoanToPermanentTransfer(params: {
   seasonOverride?: number;
   roundOverride?: number;
 }): { state: GameState; ok: boolean; message: string } {
-  const migrated = migrateLoanSystemState(params.state);
+  return convertLoanToPermanentTransferInternal(params, false);
+}
+
+function convertLoanToPermanentTransferInternal(
+  params: {
+    state: GameState;
+    playerId: string;
+    trigger: 'opcao' | 'obrigacao';
+    seasonOverride?: number;
+    roundOverride?: number;
+  },
+  skipMigrate: boolean,
+): { state: GameState; ok: boolean; message: string } {
+  const migrated = skipMigrate ? params.state : migrateLoanSystemState(params.state);
   const player = migrated.players[params.playerId];
   if (!player || !player.activeLoan) {
     return { state: migrated, ok: false, message: 'Jogador não possui empréstimo ativo.' };
@@ -1506,6 +1521,80 @@ export function declineLoanBuyOption(
  * Returns a loaned player cleanly to their origin club and archives the stint in loanHistory.
  * Strictly idempotent via processedLoanEventIds.
  */
+interface LoanBatchContext {
+  players: Record<string, Player>;
+  clubs: Record<string, Club>;
+  seniorSquadsByClub: Map<string, Player[]>;
+  playerOrderIndex: Map<string, number>;
+  processedEventIds: string[];
+  processedEventSet: Set<string>;
+}
+
+function buildSeniorSquadsByClub(players: Record<string, Player>): {
+  seniorSquadsByClub: Map<string, Player[]>;
+  playerOrderIndex: Map<string, number>;
+} {
+  const seniorSquadsByClub = new Map<string, Player[]>();
+  const playerOrderIndex = new Map<string, number>();
+  let idx = 0;
+  for (const p of Object.values(players)) {
+    playerOrderIndex.set(p.id, idx++);
+    if (!p.clubId || !isSeniorSquadPlayer(p)) continue;
+    let squad = seniorSquadsByClub.get(p.clubId);
+    if (!squad) {
+      squad = [];
+      seniorSquadsByClub.set(p.clubId, squad);
+    }
+    squad.push(p);
+  }
+  return { seniorSquadsByClub, playerOrderIndex };
+}
+
+function replaceSquadPlayer(
+  seniorSquadsByClub: Map<string, Player[]>,
+  playerOrderIndex: Map<string, number>,
+  fromClubId: string | null,
+  toClubId: string | null,
+  updatedPlayer: Player,
+): void {
+  if (fromClubId && fromClubId !== toClubId) {
+    const fromSquad = seniorSquadsByClub.get(fromClubId);
+    if (fromSquad) {
+      const idx = fromSquad.findIndex((p) => p.id === updatedPlayer.id);
+      if (idx >= 0) fromSquad.splice(idx, 1);
+    }
+  }
+  if (!toClubId) return;
+  if (!isSeniorSquadPlayer(updatedPlayer)) {
+    const targetSquad = seniorSquadsByClub.get(toClubId);
+    if (targetSquad) {
+      const idx = targetSquad.findIndex((p) => p.id === updatedPlayer.id);
+      if (idx >= 0) targetSquad.splice(idx, 1);
+    }
+    return;
+  }
+  let toSquad = seniorSquadsByClub.get(toClubId);
+  if (!toSquad) {
+    toSquad = [];
+    seniorSquadsByClub.set(toClubId, toSquad);
+  }
+  const existingIdx = toSquad.findIndex((p) => p.id === updatedPlayer.id);
+  if (existingIdx >= 0) {
+    toSquad[existingIdx] = updatedPlayer;
+  } else {
+    const targetOrder = playerOrderIndex.get(updatedPlayer.id) ?? Number.MAX_SAFE_INTEGER;
+    let insertAt = toSquad.length;
+    for (let i = 0; i < toSquad.length; i++) {
+      const otherOrder = playerOrderIndex.get(toSquad[i].id) ?? Number.MAX_SAFE_INTEGER;
+      if (otherOrder > targetOrder) {
+        insertAt = i;
+        break;
+      }
+    }
+    toSquad.splice(insertAt, 0, updatedPlayer);
+  }
+}
+
 export function returnLoanedPlayerToOrigin(params: {
   state: GameState;
   playerId: string;
@@ -1513,21 +1602,53 @@ export function returnLoanedPlayerToOrigin(params: {
   roundOverride?: number;
   reasonNote?: string;
 }): { state: GameState; ok: boolean; message: string } {
-  const migrated = migrateLoanSystemState(params.state);
-  const player = migrated.players[params.playerId];
+  return returnLoanedPlayerInternal(params, undefined);
+}
+
+function returnLoanedPlayerInternal(
+  params: {
+    state: GameState;
+    playerId: string;
+    seasonOverride?: number;
+    roundOverride?: number;
+    reasonNote?: string;
+  },
+  batch?: LoanBatchContext,
+): { state: GameState; ok: boolean; message: string } {
+  const migrated = batch ? params.state : migrateLoanSystemState(params.state);
+  const playersMap = batch ? batch.players : migrated.players;
+  const clubsMap = batch ? batch.clubs : migrated.clubs;
+
+  const player = playersMap[params.playerId];
   if (!player || !player.activeLoan) {
     return { state: migrated, ok: false, message: 'Atleta não possui empréstimo ativo.' };
   }
 
   const loan = normalizePlayerLoanState(player.activeLoan, player, migrated);
   const returnKey = `loan_return_${loan.id}`;
-  if (hasProcessedLoanEvent(migrated, returnKey)) {
+  const alreadyProcessed = batch
+    ? batch.processedEventSet.has(returnKey)
+    : hasProcessedLoanEvent(migrated, returnKey);
+  if (alreadyProcessed) {
     return { state: migrated, ok: false, message: 'Retorno já processado anteriormente.' };
   }
 
-  const originClub = migrated.clubs[loan.originClubId];
-  const loanClub = migrated.clubs[loan.loanClubId];
+  const originClub = clubsMap[loan.originClubId];
+  const loanClub = clubsMap[loan.loanClubId];
   if (!originClub) {
+    if (batch) {
+      batch.players[player.id] = { ...player, activeLoan: null };
+      batch.processedEventIds.unshift(returnKey);
+      if (batch.processedEventIds.length > 400) {
+        batch.processedEventIds.length = 400;
+      }
+      batch.processedEventSet = new Set(batch.processedEventIds);
+      return {
+        state: migrated,
+        ok: true,
+        message: 'Empréstimo encerrado.',
+      };
+    }
     return {
       state: recordProcessedLoanEvent(
         {
@@ -1571,15 +1692,32 @@ export function returnLoanedPlayerToOrigin(params: {
     loanHistory: [historyEntry, ...(player.loanHistory || [])],
   };
 
-  const nextPlayers: Record<string, Player> = {
-    ...migrated.players,
-    [player.id]: updatedPlayer,
-  };
+  let nextPlayers: Record<string, Player>;
+  let nextClubs: Record<string, Club>;
+  if (batch) {
+    batch.players[player.id] = updatedPlayer;
+    replaceSquadPlayer(
+      batch.seniorSquadsByClub,
+      batch.playerOrderIndex,
+      player.clubId,
+      originClub.id,
+      updatedPlayer,
+    );
+    nextPlayers = batch.players;
+    nextClubs = batch.clubs;
+  } else {
+    nextPlayers = {
+      ...migrated.players,
+      [player.id]: updatedPlayer,
+    };
+    nextClubs = { ...migrated.clubs };
+  }
 
-  const nextClubs: Record<string, Club> = { ...migrated.clubs };
-  const originSquad = Object.values(nextPlayers).filter(
-    (p) => p.clubId === originClub.id && isSeniorSquadPlayer(p),
-  );
+  const originSquad = batch
+    ? batch.seniorSquadsByClub.get(originClub.id) ?? []
+    : Object.values(nextPlayers).filter(
+        (p) => p.clubId === originClub.id && isSeniorSquadPlayer(p),
+      );
   const originLineup = autoPickBestLineup(originSquad, originClub.tactics.formation);
   nextClubs[originClub.id] = {
     ...originClub,
@@ -1591,9 +1729,11 @@ export function returnLoanedPlayerToOrigin(params: {
   };
 
   if (loanClub) {
-    const destSquad = Object.values(nextPlayers).filter(
-      (p) => p.clubId === loanClub.id && isSeniorSquadPlayer(p),
-    );
+    const destSquad = batch
+      ? batch.seniorSquadsByClub.get(loanClub.id) ?? []
+      : Object.values(nextPlayers).filter(
+          (p) => p.clubId === loanClub.id && isSeniorSquadPlayer(p),
+        );
     const destLineup = autoPickBestLineup(destSquad, loanClub.tactics.formation);
     nextClubs[loanClub.id] = {
       ...loanClub,
@@ -1605,13 +1745,24 @@ export function returnLoanedPlayerToOrigin(params: {
     };
   }
 
-  let nextState: GameState = {
-    ...migrated,
-    players: nextPlayers,
-    clubs: nextClubs,
-  };
-
-  nextState = recordProcessedLoanEvent(nextState, returnKey);
+  let nextState: GameState;
+  if (batch) {
+    if (!batch.processedEventSet.has(returnKey)) {
+      batch.processedEventIds.unshift(returnKey);
+      if (batch.processedEventIds.length > 400) {
+        batch.processedEventIds.length = 400;
+      }
+      batch.processedEventSet = new Set(batch.processedEventIds);
+    }
+    nextState = migrated;
+  } else {
+    nextState = {
+      ...migrated,
+      players: nextPlayers,
+      clubs: nextClubs,
+    };
+    nextState = recordProcessedLoanEvent(nextState, returnKey);
+  }
 
   if (originClub.id === migrated.userClubId || loanClub?.id === migrated.userClubId) {
     nextState = {
@@ -1863,39 +2014,69 @@ export function processSeasonEndLoans(
     .filter((pid) => Boolean(current.players[pid]?.activeLoan))
     .sort();
 
+  if (loanedPlayerIds.length === 0) {
+    return current;
+  }
+
+  const initialProcessed = current.negotiations?.processedLoanEventIds || [];
+  const initialIndex = buildSeniorSquadsByClub(current.players);
+  const batch: LoanBatchContext = {
+    players: { ...current.players },
+    clubs: { ...current.clubs },
+    seniorSquadsByClub: initialIndex.seniorSquadsByClub,
+    playerOrderIndex: initialIndex.playerOrderIndex,
+    processedEventIds: [...initialProcessed],
+    processedEventSet: new Set(initialProcessed),
+  };
+
+  const flushBatchToCurrent = (): GameState => {
+    const withNeg = current.negotiations
+      ? {
+          ...current.negotiations,
+          processedLoanEventIds: batch.processedEventIds,
+        }
+      : current.negotiations;
+    return {
+      ...current,
+      players: batch.players,
+      clubs: batch.clubs,
+      negotiations: withNeg,
+    };
+  };
+
+  const refreshBatchFromState = (next: GameState): void => {
+    current = next;
+    batch.players = { ...next.players };
+    batch.clubs = { ...next.clubs };
+    const refreshedIndex = buildSeniorSquadsByClub(batch.players);
+    batch.seniorSquadsByClub = refreshedIndex.seniorSquadsByClub;
+    batch.playerOrderIndex = refreshedIndex.playerOrderIndex;
+    const refreshedProcessed = next.negotiations?.processedLoanEventIds || [];
+    batch.processedEventIds = [...refreshedProcessed];
+    batch.processedEventSet = new Set(batch.processedEventIds);
+  };
+
   for (const pid of loanedPlayerIds) {
-    const player = current.players[pid];
+    const player = batch.players[pid];
     if (!player || !player.activeLoan) continue;
     const loan = normalizePlayerLoanState(player.activeLoan, player, current);
 
     if (!isPlayerActive(player)) {
-      current = {
-        ...current,
-        players: {
-          ...current.players,
-          [pid]: { ...player, activeLoan: null },
-        },
-      };
+      batch.players[pid] = { ...player, activeLoan: null };
       continue;
     }
 
     // Multi-season loan continuing into nextSeason: reset per-season delta snapshots
     if (loan.endSeason > finishedSeason) {
-      current = {
-        ...current,
-        players: {
-          ...current.players,
-          [pid]: {
-            ...player,
-            activeLoan: {
-              ...loan,
-              lastTrackedSeason: nextSeason,
-              lastTrackedRound: 0,
-              lastSeasonMatchesSnapshot: 0,
-              lastSeasonGoalsSnapshot: 0,
-              lastSeasonAssistsSnapshot: 0,
-            },
-          },
+      batch.players[pid] = {
+        ...player,
+        activeLoan: {
+          ...loan,
+          lastTrackedSeason: nextSeason,
+          lastTrackedRound: 0,
+          lastSeasonMatchesSnapshot: 0,
+          lastSeasonGoalsSnapshot: 0,
+          lastSeasonAssistsSnapshot: 0,
         },
       };
       continue;
@@ -1937,32 +2118,32 @@ export function processSeasonEndLoans(
             metRound: current.totalRounds,
           },
         };
-        current = {
-          ...current,
-          players: {
-            ...current.players,
-            [pid]: {
-              ...current.players[pid],
-              activeLoan: triggeredLoan,
-            },
-          },
+        batch.players[pid] = {
+          ...batch.players[pid],
+          activeLoan: triggeredLoan,
         };
-        const conv = convertLoanToPermanentTransfer({
-          state: current,
-          playerId: pid,
-          trigger: 'obrigacao',
-          seasonOverride: finishedSeason,
-          roundOverride: current.totalRounds,
-        });
-        current = conv.state;
+        const conv = convertLoanToPermanentTransferInternal(
+          {
+            state: flushBatchToCurrent(),
+            playerId: pid,
+            trigger: 'obrigacao',
+            seasonOverride: finishedSeason,
+            roundOverride: current.totalRounds,
+          },
+          true,
+        );
+        refreshBatchFromState(conv.state);
       } else {
-        const ret = returnLoanedPlayerToOrigin({
-          state: current,
-          playerId: pid,
-          seasonOverride: finishedSeason,
-          roundOverride: current.totalRounds,
-          reasonNote: `Obrigação de compra não ativada (${cond.label})`,
-        });
+        const ret = returnLoanedPlayerInternal(
+          {
+            state: current,
+            playerId: pid,
+            seasonOverride: finishedSeason,
+            roundOverride: current.totalRounds,
+            reasonNote: `Obrigação de compra não ativada (${cond.label})`,
+          },
+          batch,
+        );
         current = ret.state;
       }
       continue;
@@ -1970,42 +2151,52 @@ export function processSeasonEndLoans(
 
     if (loan.type === 'opcao_compra') {
       if (loan.optionDecision === 'pendente' && loan.loanClubId !== current.userClubId) {
-        if (shouldAiExerciseBuyOption(current, player, loan)) {
-          const conv = convertLoanToPermanentTransfer({
-            state: current,
-            playerId: pid,
-            trigger: 'opcao',
-            seasonOverride: finishedSeason,
-            roundOverride: current.totalRounds,
-          });
-          current = conv.state;
+        const clubState = { ...current, clubs: batch.clubs };
+        if (shouldAiExerciseBuyOption(clubState, player, loan)) {
+          const conv = convertLoanToPermanentTransferInternal(
+            {
+              state: flushBatchToCurrent(),
+              playerId: pid,
+              trigger: 'opcao',
+              seasonOverride: finishedSeason,
+              roundOverride: current.totalRounds,
+            },
+            true,
+          );
+          refreshBatchFromState(conv.state);
           continue;
         }
       }
 
-      const ret = returnLoanedPlayerToOrigin({
-        state: current,
-        playerId: pid,
-        seasonOverride: finishedSeason,
-        roundOverride: current.totalRounds,
-        reasonNote:
-          loan.optionDecision === 'recusada'
-            ? 'Opção de compra não exercida'
-            : 'Prazo da opção de compra encerrado sem exercício',
-      });
+      const ret = returnLoanedPlayerInternal(
+        {
+          state: current,
+          playerId: pid,
+          seasonOverride: finishedSeason,
+          roundOverride: current.totalRounds,
+          reasonNote:
+            loan.optionDecision === 'recusada'
+              ? 'Opção de compra não exercida'
+              : 'Prazo da opção de compra encerrado sem exercício',
+        },
+        batch,
+      );
       current = ret.state;
       continue;
     }
 
     // Simple loan: automatic return to origin club
-    const ret = returnLoanedPlayerToOrigin({
-      state: current,
-      playerId: pid,
-      seasonOverride: finishedSeason,
-      roundOverride: current.totalRounds,
-    });
+    const ret = returnLoanedPlayerInternal(
+      {
+        state: current,
+        playerId: pid,
+        seasonOverride: finishedSeason,
+        roundOverride: current.totalRounds,
+      },
+      batch,
+    );
     current = ret.state;
   }
 
-  return current;
+  return flushBatchToCurrent();
 }
