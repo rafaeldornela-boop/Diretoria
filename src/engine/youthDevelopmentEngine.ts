@@ -40,11 +40,11 @@ import {
 import {
   advancePlayerInjuryRecovery,
   appendInjuryHistory,
+  applyClinicalRecoveryBonus,
   buildActiveInjuryFromTraining,
   countPlayerInjuriesInSeason,
   getActiveInjuryRounds,
   hasActiveInjury,
-  stampInjuryHistoryCleared,
 } from './injuryEngine';
 import { isYouthAcademyPlayer } from './worldPopulationEngine';
 
@@ -954,33 +954,30 @@ function resolveCompletedSpecialProgram(params: {
   season: number;
   round: number;
   rng: () => number;
+  maxInjuryDecrement?: number;
 }): {
   player: Player;
   dev: YouthIndividualDevelopment;
 } {
-  const { player, dev, program, club, season, round, rng } = params;
+  const { player, dev, program, club, season, round, rng, maxInjuryDecrement } = params;
   const spec = YOUTH_SPECIAL_PROGRAMS[program.type];
 
   // Special case: Recovery & Prevention heals fatigue/overload and prevents setbacks
   if (program.type === 'recuperacao_prevencao') {
     const nextLoad = clamp(dev.trainingLoad - 26, 20, 100);
     const nextFatigue = clamp(dev.fatigue - 34, 4, 100);
-    let nextActiveInjury = player.activeInjury ?? null;
-    let nextInjuryHistory = Array.isArray(player.injuryHistory) ? [...player.injuryHistory] : [];
-    if (nextActiveInjury && nextActiveInjury.roundsRemaining > 0) {
-      const reducedRounds = Math.max(0, nextActiveInjury.roundsRemaining - 2);
-      if (reducedRounds === 0) {
-        nextInjuryHistory = stampInjuryHistoryCleared(nextInjuryHistory, nextActiveInjury, season, round);
-        nextActiveInjury = null;
-      } else {
-        const progressRatio = reducedRounds / Math.max(1, nextActiveInjury.initialRounds);
-        nextActiveInjury = {
-          ...nextActiveInjury,
-          roundsRemaining: reducedRounds,
-          aggravationRisk: Math.round(clamp(nextActiveInjury.aggravationRisk * progressRatio, 0.1, 0.9) * 100) / 100,
-        };
-      }
-    }
+    const recoveryResult =
+      player.activeInjury && player.activeInjury.roundsRemaining > 0
+        ? applyClinicalRecoveryBonus(player, season, round, 2, {
+            maxDecrement: maxInjuryDecrement ?? 2,
+          })
+        : {
+            activeInjury: player.activeInjury ?? null,
+            injuryHistory: Array.isArray(player.injuryHistory) ? [...player.injuryHistory] : [],
+            recovered: false,
+          };
+    const nextActiveInjury = recoveryResult.activeInjury;
+    const nextInjuryHistory = recoveryResult.injuryHistory;
     const record: YouthSpecialProgramRecord = {
       id: program.id,
       type: program.type,
@@ -1341,30 +1338,27 @@ export function advanceYouthDevelopmentRound(state: GameState): GameState {
       if (hasActiveInjury(player) && player.activeInjury) {
         const previousLabel = player.activeInjury.label || 'lesão muscular';
         const hadActive = player.activeInjury;
+        const hasFitnessCoach = Boolean(
+          clubId === state.userClubId &&
+            state.owner?.staff?.some((e) => e.role === 'Preparador Físico'),
+        );
+        const extraHealBonus =
+          dev.activeSpecialProgram?.type === 'recuperacao_prevencao' && rng() < 0.45 ? 1 : 0;
         const recovery = advancePlayerInjuryRecovery(
           player,
           season,
           round,
           club.facilities?.training ?? 2,
-          false,
+          hasFitnessCoach,
+          { bonusProgress: extraHealBonus, maxDecrement: 2 },
         );
-        let nextActiveInjury = recovery.activeInjury;
-        let nextInjuryHistory = recovery.injuryHistory;
-        const extraHeal = dev.activeSpecialProgram?.type === 'recuperacao_prevencao' ? 1 : 0;
-        if (nextActiveInjury && extraHeal && rng() < 0.45) {
-          const acceleratedRounds = Math.max(0, nextActiveInjury.roundsRemaining - 1);
-          if (acceleratedRounds === 0) {
-            nextInjuryHistory = stampInjuryHistoryCleared(nextInjuryHistory, nextActiveInjury, season, round);
-            nextActiveInjury = null;
-          } else {
-            const progressRatio = acceleratedRounds / Math.max(1, nextActiveInjury.initialRounds);
-            nextActiveInjury = {
-              ...nextActiveInjury,
-              roundsRemaining: acceleratedRounds,
-              aggravationRisk: Math.round(clamp(nextActiveInjury.aggravationRisk * progressRatio, 0.1, 0.9) * 100) / 100,
-            };
-          }
-        }
+        const nextActiveInjury = recovery.activeInjury;
+        const nextInjuryHistory = recovery.injuryHistory;
+        const roundsReducedThisRound = Math.max(
+          0,
+          hadActive.roundsRemaining - (nextActiveInjury?.roundsRemaining ?? 0),
+        );
+        const remainingMaxDecrement = Math.max(0, 2 - roundsReducedThisRound);
         const nextLoad = clamp(dev.trainingLoad - (10 + facYouth), 15, 100);
         const nextFatigue = clamp(dev.fatigue - (12 + facYouth), 4, 100);
         if (!nextActiveInjury && hadActive) {
@@ -1404,6 +1398,7 @@ export function advanceYouthDevelopmentRound(state: GameState): GameState {
               season,
               round,
               rng,
+              maxInjuryDecrement: remainingMaxDecrement,
             });
             player = resolved.player;
             dev = resolved.dev;

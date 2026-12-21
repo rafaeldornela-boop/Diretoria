@@ -219,6 +219,12 @@ test('4. Recovery advances cleanly before promotion (no double-decrement) and af
       ...baseState.players,
       [youth.id]: {
         ...youth,
+        physicalProfile: {
+          injuryProneness: youth.physicalProfile?.injuryProneness ?? 50,
+          muscleRecovery: 60,
+          impactResistance: youth.physicalProfile?.impactResistance ?? 60,
+          jointStability: youth.physicalProfile?.jointStability ?? 60,
+        },
         activeInjury: activeTraining,
         injuryHistory: [histEntry],
         youthDevelopment: {
@@ -265,7 +271,7 @@ test('4. Recovery advances cleanly before promotion (no double-decrement) and af
     const step = advancePlayerInjuryRecovery(
       state.players[youth.id],
       state.season,
-      state.currentRound + i,
+      state.currentRound + 1 + i,
       club.facilities.training,
       false,
     );

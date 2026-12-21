@@ -706,6 +706,7 @@ export interface ActivePlayerInjury {
   startedRound: number;
   initialRounds: number;
   roundsRemaining: number; // 0 for discomfort; >=1 for match absence
+  recoveryProgress?: number; // Fractional clinical recovery progress accumulated across rounds
   unavailableForMatch: boolean;
   aggravationRisk: number; // 0-1
   recurrenceOfInjuryId?: string;

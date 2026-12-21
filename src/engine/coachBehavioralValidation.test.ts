@@ -1057,7 +1057,17 @@ test('8. Injury system covers 3 families, 4 severities, injuryProneness effect, 
     isRecurrence: false,
   };
   const active = buildActiveInjuryFromMatchDetail(detail, samplePlayer.id, 'fx_test', 1, 5);
-  const injuredPlayer: Player = { ...structuredClone(samplePlayer), activeInjury: active, injuryHistory: [] };
+  const injuredPlayer: Player = {
+    ...structuredClone(samplePlayer),
+    physicalProfile: {
+      injuryProneness: samplePlayer.physicalProfile?.injuryProneness ?? 50,
+      muscleRecovery: 60,
+      impactResistance: samplePlayer.physicalProfile?.impactResistance ?? 60,
+      jointStability: samplePlayer.physicalProfile?.jointStability ?? 60,
+    },
+    activeInjury: active,
+    injuryHistory: [],
+  };
   assert.equal(isPlayerUnavailableDueToInjury(injuredPlayer), true);
 
   const after1 = advancePlayerInjuryRecovery(injuredPlayer, 1, 6, 3, false);

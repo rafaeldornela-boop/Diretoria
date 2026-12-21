@@ -901,6 +901,7 @@ export function buildActiveInjuryFromMatchDetail(
     startedRound: round,
     initialRounds: detail.rounds,
     roundsRemaining: detail.rounds,
+    recoveryProgress: 0,
     unavailableForMatch,
     aggravationRisk,
     recurrenceOfInjuryId: detail.recurrenceOfInjuryId,
@@ -943,6 +944,7 @@ export function buildActiveInjuryFromTraining(params: {
     startedRound: round,
     initialRounds: rounds,
     roundsRemaining: rounds,
+    recoveryProgress: 0,
     unavailableForMatch: rounds > 0,
     aggravationRisk: severity === 'long_term' ? 0.85 : severity === 'incapacitating' ? 0.65 : 0.4,
   };
@@ -1043,8 +1045,177 @@ export function computeBetweenRoundsFitnessRecovery(
   return clamp(Math.round(recovery), 2, 14);
 }
 
+function round4(value: number): number {
+  return Math.round(value * 10000) / 10000;
+}
+
 /**
- * Advances active injury recovery by one round deterministically.
+ * Returns the physical profile attribute that drives clinical recovery for an injury family.
+ * injuryProneness governs occurrence susceptibility only and never affects recovery speed.
+ */
+export function getRecoveryAttributeForFamily(
+  family: InjuryFamily,
+): 'muscleRecovery' | 'impactResistance' | 'jointStability' {
+  switch (family) {
+    case 'muscular':
+      return 'muscleRecovery';
+    case 'contusion':
+      return 'impactResistance';
+    case 'ligament_joint':
+      return 'jointStability';
+  }
+}
+
+/**
+ * Computes individualized clinical recovery rate per round:
+ * - base rate from family-specific attribute: clamp(1.0 + ((attribute - 60) / 100) * 0.35, 0.80, 1.20)
+ * - Preparador Físico available: +0.04
+ * - trainingLevel >= 4: +0.03
+ * - trainingLevel <= 1: -0.03
+ * - final rate clamped to [0.78, 1.22]
+ */
+export function computeClinicalRecoveryRate(
+  player: Player,
+  family: InjuryFamily,
+  trainingLevel: number,
+  hasFitnessCoach: boolean,
+): number {
+  const profile = ensurePlayerPhysicalProfile(player);
+  const attrKey = getRecoveryAttributeForFamily(family);
+  const attribute = profile[attrKey];
+
+  let rate = clamp(1.0 + ((attribute - 60) / 100) * 0.35, 0.8, 1.2);
+  if (hasFitnessCoach) {
+    rate += 0.04;
+  }
+  const safeTraining = clamp(trainingLevel, 1, 5);
+  if (safeTraining >= 4) {
+    rate += 0.03;
+  } else if (safeTraining <= 1) {
+    rate -= 0.03;
+  }
+  return round4(clamp(rate, 0.78, 1.22));
+}
+
+/**
+ * Returns the minimum elapsed rounds required before medical clearance (~80% of initialRounds).
+ */
+export function computeClinicalMinimumRounds(initialRounds: number): number {
+  return Math.max(1, Math.ceil(Math.max(1, initialRounds) * 0.8));
+}
+
+export interface AdvanceInjuryRecoveryOptions {
+  /** Extra fractional recovery progress (e.g. from youth recuperacao_prevencao program). */
+  bonusProgress?: number;
+  /** Hard cap on integer rounds reduced in this single call (clamped to [0, 2]). */
+  maxDecrement?: number;
+}
+
+function applyClinicalProgress(
+  active: ActivePlayerInjury,
+  history: InjuryHistoryEntry[],
+  season: number,
+  round: number,
+  addedProgress: number,
+  maxDecrement: number,
+): {
+  activeInjury: ActivePlayerInjury | null;
+  injuryHistory: InjuryHistoryEntry[];
+  recovered: boolean;
+} {
+  const stampClearedInHistory = (): InjuryHistoryEntry[] =>
+    stampInjuryHistoryCleared(history, active, season, round);
+
+  if (active.roundsRemaining <= 0) {
+    return {
+      activeInjury: null,
+      injuryHistory: stampClearedInHistory(),
+      recovered: true,
+    };
+  }
+
+  const prevProgress =
+    typeof active.recoveryProgress === 'number' && Number.isFinite(active.recoveryProgress)
+      ? Math.max(0, active.recoveryProgress)
+      : 0;
+  const safeAdded = Number.isFinite(addedProgress) ? Math.max(0, addedProgress) : 0;
+  const totalProgress = round4(prevProgress + safeAdded);
+  const safeMaxDec = clamp(Math.floor(maxDecrement), 0, 2);
+
+  const rawDecrement = Math.min(safeMaxDec, Math.floor(totalProgress));
+  let nextProgress = round4(Math.max(0, totalProgress - rawDecrement));
+  let nextRounds = Math.max(0, active.roundsRemaining - rawDecrement);
+
+  const initialRounds = Math.max(1, active.initialRounds);
+  const minElapsedRounds = computeClinicalMinimumRounds(initialRounds);
+  const elapsedRounds = Math.max(
+    0,
+    toAbsoluteRound(season, round) - toAbsoluteRound(active.startedSeason, active.startedRound),
+  );
+
+  if (nextRounds === 0 && elapsedRounds < minElapsedRounds) {
+    nextRounds = 1;
+    // Preserve banked progress strictly below 1 so clearance happens once the clinical floor is met.
+    nextProgress = Math.min(nextProgress, 0.99);
+  }
+
+  if (nextRounds === 0) {
+    return {
+      activeInjury: null,
+      injuryHistory: stampClearedInHistory(),
+      recovered: true,
+    };
+  }
+
+  const progressRatio = nextRounds / initialRounds;
+  const nextAggravationRisk = round2(clamp(active.aggravationRisk * progressRatio, 0.1, 0.9));
+
+  return {
+    activeInjury: {
+      ...active,
+      roundsRemaining: nextRounds,
+      recoveryProgress: nextProgress,
+      aggravationRisk: nextAggravationRisk,
+    },
+    injuryHistory: history,
+    recovered: false,
+  };
+}
+
+/**
+ * Applies an external clinical recovery bonus (such as youth recuperacao_prevencao completion)
+ * strictly through the fractional bank, per-round decrement cap, and clinical minimum floor.
+ */
+export function applyClinicalRecoveryBonus(
+  player: Player,
+  season: number,
+  round: number,
+  bonusProgress: number,
+  options?: { maxDecrement?: number },
+): {
+  activeInjury: ActivePlayerInjury | null;
+  injuryHistory: InjuryHistoryEntry[];
+  recovered: boolean;
+} {
+  const history = Array.isArray(player.injuryHistory) ? [...player.injuryHistory] : [];
+  const active = player.activeInjury ?? null;
+  if (!active) {
+    return { activeInjury: null, injuryHistory: history, recovered: false };
+  }
+  return applyClinicalProgress(
+    active,
+    history,
+    season,
+    round,
+    bonusProgress,
+    options?.maxDecrement ?? 2,
+  );
+}
+
+/**
+ * Advances active injury recovery by one round deterministically using the family-specific
+ * physical recovery attribute, fractional recoveryProgress bank, staff/facility modifiers,
+ * 2-unit/round cap, and ~80% clinical minimum duration floor.
  * Clears activeInjury when roundsRemaining reaches 0 and stamps clearance on injuryHistory.
  */
 export function advancePlayerInjuryRecovery(
@@ -1053,6 +1224,7 @@ export function advancePlayerInjuryRecovery(
   round: number,
   trainingLevel: number,
   hasFitnessCoach: boolean,
+  options?: AdvanceInjuryRecoveryOptions,
 ): {
   activeInjury: ActivePlayerInjury | null;
   injuryHistory: InjuryHistoryEntry[];
@@ -1065,50 +1237,19 @@ export function advancePlayerInjuryRecovery(
     return { activeInjury: null, injuryHistory: history, recovered: false };
   }
 
-  const stampClearedInHistory = (): InjuryHistoryEntry[] =>
-    stampInjuryHistoryCleared(history, active, season, round);
-
-  if (active.roundsRemaining <= 0) {
-    return {
-      activeInjury: null,
-      injuryHistory: stampClearedInHistory(),
-      recovered: true,
-    };
-  }
-
-  let decrement = 1;
-  if (
-    active.severity === 'long_term' &&
-    active.roundsRemaining >= 8 &&
-    trainingLevel >= 4 &&
-    hasFitnessCoach &&
-    round % 4 === 0
-  ) {
-    decrement = 2;
-  }
-
-  const nextRounds = Math.max(0, active.roundsRemaining - decrement);
-
-  if (nextRounds === 0) {
-    return {
-      activeInjury: null,
-      injuryHistory: stampClearedInHistory(),
-      recovered: true,
-    };
-  }
-
-  const progressRatio = nextRounds / Math.max(1, active.initialRounds);
-  const nextAggravationRisk = round2(clamp(active.aggravationRisk * progressRatio, 0.1, 0.9));
-
-  return {
-    activeInjury: {
-      ...active,
-      roundsRemaining: nextRounds,
-      aggravationRisk: nextAggravationRisk,
-    },
-    injuryHistory: history,
-    recovered: false,
-  };
+  const rate = computeClinicalRecoveryRate(player, active.family, trainingLevel, hasFitnessCoach);
+  const bonus =
+    typeof options?.bonusProgress === 'number' && Number.isFinite(options.bonusProgress)
+      ? Math.max(0, options.bonusProgress)
+      : 0;
+  return applyClinicalProgress(
+    active,
+    history,
+    season,
+    round,
+    rate + bonus,
+    options?.maxDecrement ?? 2,
+  );
 }
 
 /**
