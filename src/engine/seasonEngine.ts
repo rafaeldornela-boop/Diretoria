@@ -43,6 +43,7 @@ import {
 import { clamp } from './playerIdentityEngine';
 import {
   advancePlayerInjuryRecovery,
+  advanceProTrainingInjuriesRound,
   appendInjuryHistory,
   buildActiveInjuryFromMatchDetail,
   computeBetweenRoundsFitnessRecovery,
@@ -938,6 +939,14 @@ export function advanceRoundAndSimulateOthers(
     };
   }
 
+  // Capture pre-match season minutes to compute strictly current-round exposure
+  const minutesBeforeMatches = new Map<string, number>();
+  for (const [pid, p] of Object.entries(working.players)) {
+    if (isPlayerActive(p) && !isYouthAcademyPlayer(p)) {
+      minutesBeforeMatches.set(pid, p.seasonStats.minutes);
+    }
+  }
+
   if (userMatchFixtureId && userMatchResult) {
     working = applyMatchResultToState(working, userMatchFixtureId, userMatchResult);
   }
@@ -1009,6 +1018,17 @@ export function advanceRoundAndSimulateOthers(
     working = applyMatchResultToState(working, fx.id, sim);
   }
 
+  // Compute actual minutes played in THIS round only (never season totals)
+  const roundMinutesByPlayerId = new Map<string, number>();
+  for (const [pid, beforeMin] of minutesBeforeMatches.entries()) {
+    const p = working.players[pid];
+    if (!p) continue;
+    const delta = p.seasonStats.minutes - beforeMin;
+    if (delta > 0) {
+      roundMinutesByPlayerId.set(pid, delta);
+    }
+  }
+
   // Advance any Cup brackets that just completed a stage in currentRound
   working = advanceCupBracketsAfterRound(working, working.currentRound);
 
@@ -1048,6 +1068,7 @@ export function advanceRoundAndSimulateOthers(
   const youthRecoveryBonus = getYouthInfrastructureSpec(userClubRef.facilities.youth).recoveryBonus;
   const userStarterSet = new Set(userClubRef.tactics.starterIds);
   const updatedPlayers: Record<string, Player> = { ...working.players };
+  const clearedThisRoundIds = new Set<string>();
   for (const p of Object.values(updatedPlayers)) {
     if (!isPlayerActive(p)) continue;
     const isYouth = isYouthAcademyPlayer(p);
@@ -1076,6 +1097,9 @@ export function advanceRoundAndSimulateOthers(
             isUser && hasFitnessCoach,
           )
         : null;
+    if (injAdvance?.recovered) {
+      clearedThisRoundIds.add(p.id);
+    }
 
     let nextMorale = p.morale;
 
@@ -1108,6 +1132,15 @@ export function advanceRoundAndSimulateOthers(
     }
   }
   working = { ...working, players: updatedPlayers };
+
+  // Etapa 7.2: Professional squad training injuries (user + AI clubs).
+  // Runs AFTER between-rounds fitness recovery and active injury recovery so newly
+  // sustained training injuries never receive recovery in the same cycle.
+  working = advanceProTrainingInjuriesRound(working, {
+    round: working.currentRound,
+    recentMatchMinutesByPlayerId: roundMinutesByPlayerId,
+    excludePlayerIds: clearedThisRoundIds,
+  });
 
   // Weekly Club Finances + Hometown Symbiotic Loop
   const userClub = working.clubs[working.userClubId];
@@ -1754,6 +1787,8 @@ export function startNextSeason(state: GameState): GameState {
     proposals: [],
     worldSeed,
     populationSequence: youthPost.populationSequence,
+    lastProTrainingInjurySeason: nextSeasonNum,
+    lastProTrainingInjuryRound: 0,
   };
 
   nextState.proposals = generateRoundProposals(nextState);

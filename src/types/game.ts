@@ -3500,4 +3500,6 @@ export interface GameState {
   agentAI?: import('../ai/agentAI').AgentAIState;
   governance?: GovernanceState;
   staffMarket?: StaffMarketState;
+  lastProTrainingInjurySeason?: number;
+  lastProTrainingInjuryRound?: number;
 }

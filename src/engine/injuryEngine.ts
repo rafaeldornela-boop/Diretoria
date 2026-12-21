@@ -921,6 +921,7 @@ export function buildActiveInjuryFromTraining(params: {
   rounds: number;
   severity?: InjurySeverity;
   origin?: InjuryOrigin;
+  recurrenceOfInjuryId?: string;
 }): ActivePlayerInjury {
   const {
     playerId,
@@ -932,6 +933,7 @@ export function buildActiveInjuryFromTraining(params: {
     rounds,
     severity = 'incapacitating',
     origin = 'training',
+    recurrenceOfInjuryId,
   } = params;
   return {
     id: `inj_train_${playerId}_${season}_${round}`,
@@ -946,7 +948,15 @@ export function buildActiveInjuryFromTraining(params: {
     roundsRemaining: rounds,
     recoveryProgress: 0,
     unavailableForMatch: rounds > 0,
-    aggravationRisk: severity === 'long_term' ? 0.85 : severity === 'incapacitating' ? 0.65 : 0.4,
+    aggravationRisk:
+      severity === 'long_term'
+        ? 0.85
+        : severity === 'incapacitating'
+          ? 0.65
+          : severity === 'monitoring'
+            ? 0.4
+            : 0.25,
+    ...(recurrenceOfInjuryId ? { recurrenceOfInjuryId } : {}),
   };
 }
 
@@ -1293,4 +1303,384 @@ export function isPlayerUnavailableDueToInjury(player: Player): boolean {
   return Boolean(
     player.activeInjury?.unavailableForMatch && player.activeInjury.roundsRemaining > 0,
   );
+}
+
+// ============================================================================
+// PROFESSIONAL TRAINING INJURY EVALUATION (ETAPA 7.2)
+// ============================================================================
+
+export const PRO_TRAINING_BASE_PROB = 0.0042;
+export const PRO_TRAINING_MAX_PROB = 0.08;
+
+export interface ProTrainingInjuryRiskBreakdown {
+  probability: number;
+  exposureFactor: number;
+  fitnessFactor: number;
+  pronenessFactor: number;
+  familyAttributeFactor: number;
+  recurrenceMultiplier: number;
+  matchedInjuryId?: string;
+  facilityFactor: number;
+  coachFactor: number;
+  ageFactor: number;
+  positionFactor: number;
+}
+
+export interface EvaluateProTrainingInjuryInput {
+  player: Player;
+  fitness: number;
+  recentMatchMinutes: number;
+  trainingLevel: number;
+  hasFitnessCoach: boolean;
+  season: number;
+  round: number;
+  rng: () => number;
+}
+
+/**
+ * Returns true if the player is an active professional attached to an existing club,
+ * with no active injury and no injury already sustained in the same (season, round).
+ */
+export function isEligibleForProTrainingInjury(
+  player: Player | undefined | null,
+  clubs: Record<string, Club>,
+  season: number,
+  round: number,
+): player is Player {
+  if (!player) return false;
+  if (player.careerStatus === 'retired') return false;
+  if (player.squadLevel === 'youth') return false;
+  if (!player.clubId || !clubs[player.clubId]) return false;
+  if (typeof player.contractYears === 'number' && player.contractYears <= 0) return false;
+  if (hasActiveInjury(player)) return false;
+  if (
+    player.activeInjury &&
+    player.activeInjury.startedSeason === season &&
+    player.activeInjury.startedRound === round
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function pickProTrainingFamily(position: Player['position'], rng: () => number): InjuryFamily {
+  const roll = rng();
+  if (position === 'GOL') {
+    if (roll < 0.42) return 'muscular';
+    if (roll < 0.75) return 'ligament_joint';
+    return 'contusion';
+  }
+  if (roll < 0.62) return 'muscular';
+  if (roll < 0.86) return 'ligament_joint';
+  return 'contusion';
+}
+
+/**
+ * Pure risk calculation for professional training injuries for a given family and body area.
+ * Uses only current-round match minutes (never cumulative season minutes), current fitness,
+ * physical profile attributes matching the injury family, recurrence multiplier,
+ * training infrastructure, and fitness coach presence.
+ */
+export function computeProTrainingInjuryRisk(params: {
+  player: Player;
+  family: InjuryFamily;
+  bodyArea: string;
+  fitness: number;
+  recentMatchMinutes: number;
+  trainingLevel: number;
+  hasFitnessCoach: boolean;
+  season: number;
+  round: number;
+}): ProTrainingInjuryRiskBreakdown {
+  const {
+    player,
+    family,
+    bodyArea,
+    fitness,
+    recentMatchMinutes,
+    trainingLevel,
+    hasFitnessCoach,
+    season,
+    round,
+  } = params;
+
+  const profile = ensurePlayerPhysicalProfile(player);
+  const clampedFit = clamp(fitness, 0, 100);
+  const roundMinutes = Math.max(0, recentMatchMinutes);
+
+  // Recent round exposure (strictly weekly/round minutes, never season totals)
+  let exposureFactor = 0.62;
+  if (roundMinutes > 105) {
+    exposureFactor = 1.28;
+  } else if (roundMinutes >= 75) {
+    exposureFactor = 1.12;
+  } else if (roundMinutes >= 45) {
+    exposureFactor = 1.0;
+  } else if (roundMinutes > 0) {
+    exposureFactor = 0.85;
+  }
+
+  // Smooth fitness fatigue curve (lower fitness raises training overload risk)
+  let fitnessFactor = 0.78;
+  if (clampedFit < 60) {
+    fitnessFactor = 1.55 + clamp((60 - clampedFit) / 20, 0, 0.7);
+  } else if (clampedFit < 70) {
+    fitnessFactor = 1.2 + ((70 - clampedFit) / 10) * 0.35;
+  } else if (clampedFit < 80) {
+    fitnessFactor = 0.95 + ((80 - clampedFit) / 10) * 0.25;
+  } else if (clampedFit < 90) {
+    fitnessFactor = 0.78 + ((90 - clampedFit) / 10) * 0.17;
+  }
+
+  const pronenessFactor = 0.5 + (profile.injuryProneness / 100) * 1.25;
+
+  // Match the dedicated physical profile attribute to the injury family
+  let familyAttributeFactor = 1.0;
+  if (family === 'muscular') {
+    familyAttributeFactor = clamp(1.36 - (profile.muscleRecovery / 100) * 0.68, 0.7, 1.26);
+  } else if (family === 'contusion') {
+    familyAttributeFactor = clamp(1.42 - (profile.impactResistance / 100) * 0.84, 0.58, 1.42);
+  } else {
+    familyAttributeFactor = clamp(1.42 - (profile.jointStability / 100) * 0.84, 0.58, 1.42);
+  }
+
+  const recurrence = computeRecurrenceMultiplier(
+    player.injuryHistory,
+    family,
+    bodyArea,
+    season,
+    round,
+    clampedFit,
+  );
+
+  const clampedTraining = clamp(trainingLevel, 1, 5);
+  const facilityFactor = round2(clamp(1.16 - (clampedTraining - 1) * 0.08, 0.84, 1.16));
+  const coachFactor = hasFitnessCoach ? 0.88 : 1.0;
+
+  let ageFactor = 1.0;
+  if (player.age <= 24) ageFactor = 0.95;
+  else if (player.age >= 33) ageFactor = 1.14;
+  else if (player.age >= 30) ageFactor = 1.06;
+
+  const positionFactor = player.position === 'GOL' ? 0.72 : 1.0;
+
+  const probability = clamp(
+    PRO_TRAINING_BASE_PROB *
+      exposureFactor *
+      fitnessFactor *
+      pronenessFactor *
+      familyAttributeFactor *
+      recurrence.multiplier *
+      facilityFactor *
+      coachFactor *
+      ageFactor *
+      positionFactor,
+    0,
+    PRO_TRAINING_MAX_PROB,
+  );
+
+  return {
+    probability,
+    exposureFactor: round2(exposureFactor),
+    fitnessFactor: round2(fitnessFactor),
+    pronenessFactor: round2(pronenessFactor),
+    familyAttributeFactor: round2(familyAttributeFactor),
+    recurrenceMultiplier: recurrence.multiplier,
+    matchedInjuryId: recurrence.matchedInjuryId,
+    facilityFactor,
+    coachFactor,
+    ageFactor,
+    positionFactor,
+  };
+}
+
+/**
+ * Evaluates a single professional player's risk of sustaining a training injury
+ * during the current round using the central injury catalog and recurrence system.
+ */
+export function evaluateProTrainingInjury(
+  input: EvaluateProTrainingInjuryInput,
+): MatchPlayerInjuryDetail | null {
+  const { player, fitness, recentMatchMinutes, trainingLevel, hasFitnessCoach, season, round, rng } =
+    input;
+
+  const profile = ensurePlayerPhysicalProfile(player);
+  const family = pickProTrainingFamily(player.position, rng);
+  const preferredAreas =
+    player.position === 'GOL' && (family === 'contusion' || family === 'ligament_joint')
+      ? family === 'contusion'
+        ? ['ombro', 'costela', 'coxa']
+        : ['ombro', 'joelho', 'tornozelo']
+      : undefined;
+  const entry = pickCatalogEntry(family, rng, preferredAreas);
+
+  const risk = computeProTrainingInjuryRisk({
+    player,
+    family,
+    bodyArea: entry.bodyArea,
+    fitness,
+    recentMatchMinutes,
+    trainingLevel,
+    hasFitnessCoach,
+    season,
+    round,
+  });
+
+  if (rng() >= risk.probability) {
+    return null;
+  }
+
+  const sevRoll = rng();
+  const severityBias = clamp(
+    (risk.exposureFactor - 1) * 0.06 +
+      (fitness < 70 ? 0.06 : 0) +
+      (profile.injuryProneness - 45) / 500 +
+      (risk.recurrenceMultiplier - 1) * 0.12,
+    -0.06,
+    0.22,
+  );
+
+  let severity: InjurySeverity;
+  if (family === 'muscular') {
+    if (sevRoll < 0.34 - severityBias * 0.7) severity = 'discomfort';
+    else if (sevRoll < 0.64 - severityBias * 0.5) severity = 'monitoring';
+    else if (sevRoll < 0.96 - severityBias * 0.2) severity = 'incapacitating';
+    else severity = 'long_term';
+  } else if (family === 'contusion') {
+    if (sevRoll < 0.48 - severityBias * 0.5) severity = 'discomfort';
+    else if (sevRoll < 0.78 - severityBias * 0.4) severity = 'monitoring';
+    else if (sevRoll < 0.98 - severityBias * 0.2) severity = 'incapacitating';
+    else severity = 'long_term';
+  } else {
+    if (sevRoll < 0.18 - severityBias * 0.4) severity = 'discomfort';
+    else if (sevRoll < 0.48 - severityBias * 0.5) severity = 'monitoring';
+    else if (sevRoll < 0.92 - severityBias * 0.3) severity = 'incapacitating';
+    else severity = 'long_term';
+  }
+
+  const rounds = rollDurationRounds(family, severity, rng);
+
+  return {
+    family,
+    severity,
+    bodyArea: entry.bodyArea,
+    label: entry.labels[severity],
+    rounds,
+    forcedExit: false,
+    isRecurrence: Boolean(risk.matchedInjuryId),
+    recurrenceOfInjuryId: risk.matchedInjuryId,
+  };
+}
+
+export interface AdvanceProTrainingInjuriesOptions {
+  round?: number;
+  recentMatchMinutesByPlayerId?: ReadonlyMap<string, number> | Record<string, number>;
+  excludePlayerIds?: ReadonlySet<string>;
+}
+
+/**
+ * Processes professional training injury checks once per round for all eligible
+ * senior players (user + AI clubs) using an independent per-player deterministic RNG stream.
+ * Must run AFTER between-rounds fitness recovery and active injury recovery so new injuries
+ * are never decremented in the same cycle.
+ */
+export function advanceProTrainingInjuriesRound(
+  state: GameState,
+  options: AdvanceProTrainingInjuriesOptions = {},
+): GameState {
+  const season = state.season ?? 1;
+  const round = options.round ?? state.currentRound ?? 1;
+
+  // Guard against duplicate processing in the same (season, round)
+  if (
+    state.lastProTrainingInjurySeason === season &&
+    (state.lastProTrainingInjuryRound ?? 0) >= round
+  ) {
+    return state;
+  }
+
+  const worldSeed = state.worldSeed ?? 20260712;
+  const userHasFitnessCoach = Boolean(
+    state.owner?.staff?.some((e) => e.role === 'Preparador Físico'),
+  );
+  const minutesLookup = options.recentMatchMinutesByPlayerId;
+  const excludeIds = options.excludePlayerIds;
+
+  let nextPlayers: Record<string, Player> | null = null;
+
+  for (const [playerId, player] of Object.entries(state.players)) {
+    if (excludeIds?.has(playerId)) continue;
+    if (!isEligibleForProTrainingInjury(player, state.clubs, season, round)) continue;
+
+    const club = state.clubs[player.clubId!];
+    const recentMatchMinutes = !minutesLookup
+      ? 0
+      : minutesLookup instanceof Map
+        ? minutesLookup.get(playerId) ?? 0
+        : (minutesLookup as Record<string, number>)[playerId] ?? 0;
+    const trainingLevel = club.facilities?.training ?? 2;
+    const hasFitnessCoach = club.id === state.userClubId && userHasFitnessCoach;
+
+    const rng = createSeededRng(`pro_train_inj_${worldSeed}_s${season}_r${round}_${playerId}`);
+    const detail = evaluateProTrainingInjury({
+      player,
+      fitness: player.fitness,
+      recentMatchMinutes,
+      trainingLevel,
+      hasFitnessCoach,
+      season,
+      round,
+      rng,
+    });
+
+    if (!detail) continue;
+
+    const built = buildActiveInjuryFromTraining({
+      playerId,
+      family: detail.family,
+      bodyArea: detail.bodyArea,
+      label: detail.label,
+      season,
+      round,
+      rounds: detail.rounds,
+      severity: detail.severity,
+      origin: 'training',
+      recurrenceOfInjuryId: detail.recurrenceOfInjuryId,
+    });
+
+    const existingHistory = Array.isArray(player.injuryHistory) ? player.injuryHistory : [];
+    if (existingHistory.some((h) => h.id === built.id)) continue;
+
+    const nextActiveInjury =
+      detail.rounds > 0 || detail.severity === 'monitoring' ? built : (player.activeInjury ?? null);
+
+    const nextHistory = appendInjuryHistory(existingHistory, {
+      id: built.id,
+      family: detail.family,
+      severity: detail.severity,
+      bodyArea: detail.bodyArea,
+      label: detail.label,
+      origin: 'training',
+      season,
+      round,
+      roundsMissed: detail.rounds,
+      isRecurrence: detail.isRecurrence,
+    });
+
+    if (!nextPlayers) {
+      nextPlayers = { ...state.players };
+    }
+    nextPlayers[playerId] = {
+      ...player,
+      activeInjury: nextActiveInjury,
+      injuryHistory: nextHistory,
+    };
+  }
+
+  return {
+    ...state,
+    ...(nextPlayers ? { players: nextPlayers } : {}),
+    lastProTrainingInjurySeason: season,
+    lastProTrainingInjuryRound: round,
+  };
 }
