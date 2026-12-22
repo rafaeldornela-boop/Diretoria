@@ -1220,6 +1220,7 @@ export function advanceRoundAndSimulateOthers(
         coach: rawHomeCoach,
         isKnockout: isFxKnockout,
         currentRound: fx.round,
+        currentSeason: working.season,
       });
       if (homeRot.rotatedOutIds.length > 0) {
         simClubs = {
@@ -1245,6 +1246,7 @@ export function advanceRoundAndSimulateOthers(
         coach: rawAwayCoach,
         isKnockout: isFxKnockout,
         currentRound: fx.round,
+        currentSeason: working.season,
       });
       if (awayRot.rotatedOutIds.length > 0) {
         simClubs = {

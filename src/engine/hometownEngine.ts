@@ -1186,7 +1186,7 @@ export function hireClubCoach(
   const squad = Object.values(auditedState.players).filter(
     (p) => p.clubId === club.id && isSeniorSquadPlayer(p),
   );
-  const { starterIds, benchIds } = autoPickBestLineup(squad, coach.preferredFormation);
+  const { starterIds, benchIds } = autoPickBestLineup(squad, coach.preferredFormation, auditedState.currentRound);
   const normalizedCoach = ensureCoachPersonalityTraits(ensureCoachCompetencies(coach));
   const hiredCoach: ClubStaffCoach = {
     name: normalizedCoach.name,

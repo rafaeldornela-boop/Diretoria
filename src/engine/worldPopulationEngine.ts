@@ -1236,7 +1236,7 @@ export function runAnnualWorldPopulationCycle(
       validBench.length !== club.tactics.benchIds.length;
 
     if (needsLineupRebuild || clubId !== userClubId) {
-      const picked = autoPickBestLineup(activeSquad, club.tactics.formation);
+      const picked = autoPickBestLineup(activeSquad, club.tactics.formation, 1, nextSeason);
       nextClubs[clubId] = {
         ...club,
         tactics: {

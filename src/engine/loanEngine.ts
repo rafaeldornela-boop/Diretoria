@@ -1007,8 +1007,8 @@ export function executeLoanAgreement(params: {
   const targetSquad = Object.values(nextPlayers).filter(
     (p) => p.clubId === targetClub.id && isSeniorSquadPlayer(p),
   );
-  const originLineup = autoPickBestLineup(originSquad, originClub.tactics.formation);
-  const targetLineup = autoPickBestLineup(targetSquad, targetClub.tactics.formation);
+  const originLineup = autoPickBestLineup(originSquad, originClub.tactics.formation, migrated.currentRound);
+  const targetLineup = autoPickBestLineup(targetSquad, targetClub.tactics.formation, migrated.currentRound);
 
   const nextClubs: Record<string, Club> = {
     ...migrated.clubs,
@@ -1718,7 +1718,8 @@ function returnLoanedPlayerInternal(
     : Object.values(nextPlayers).filter(
         (p) => p.clubId === originClub.id && isSeniorSquadPlayer(p),
       );
-  const originLineup = autoPickBestLineup(originSquad, originClub.tactics.formation);
+  const lineupRound = params.roundOverride ?? migrated.currentRound;
+  const originLineup = autoPickBestLineup(originSquad, originClub.tactics.formation, lineupRound);
   nextClubs[originClub.id] = {
     ...originClub,
     tactics: {
@@ -1734,7 +1735,7 @@ function returnLoanedPlayerInternal(
       : Object.values(nextPlayers).filter(
           (p) => p.clubId === loanClub.id && isSeniorSquadPlayer(p),
         );
-    const destLineup = autoPickBestLineup(destSquad, loanClub.tactics.formation);
+    const destLineup = autoPickBestLineup(destSquad, loanClub.tactics.formation, lineupRound);
     nextClubs[loanClub.id] = {
       ...loanClub,
       tactics: {

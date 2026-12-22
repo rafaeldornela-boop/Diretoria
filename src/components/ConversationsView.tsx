@@ -617,6 +617,28 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
               );
             })}
           </div>
+          {(behaviorSys?.leaveHistory || []).length > 0 && (
+            <div className="pt-2 border-t border-amber-200/70 space-y-1">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-600">
+                Decisões recentes de licença
+              </div>
+              {(behaviorSys?.leaveHistory || []).slice(0, 3).map((hist) => (
+                <div
+                  key={hist.id}
+                  className="text-[11px] text-slate-600 flex flex-wrap items-center justify-between gap-2 bg-white/70 rounded px-2.5 py-1 border border-slate-100"
+                >
+                  <span>
+                    <strong className="text-slate-800">{hist.playerName}</strong> ·{' '}
+                    {hist.disclosedReason ? PERSONAL_LEAVE_LABELS[hist.reason] : 'Motivo sigiloso'} (
+                    {hist.status})
+                  </span>
+                  <span className="text-[10px] text-slate-500">
+                    Decidido por: {hist.resolvedBy ? LEAVE_RECIPIENT_LABELS[hist.resolvedBy] : '—'}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 

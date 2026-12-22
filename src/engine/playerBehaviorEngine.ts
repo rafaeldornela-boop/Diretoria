@@ -1704,10 +1704,27 @@ export const PERSONAL_LEAVE_LABELS: Record<PersonalLeaveReason, string> = {
  * Pure read-only check for an active approved personal leave.
  * Strictly distinct from medical injury, suspension, or disciplinary action.
  */
-export function isPlayerOnApprovedLeave(player: Player, currentRound?: number): boolean {
+function hasLeaveStarted(
+  leave: ActivePersonalLeave,
+  currentRound?: number,
+  currentSeason?: number,
+): boolean {
+  if (currentRound === undefined) return true;
+  if (currentSeason !== undefined) {
+    if (currentSeason > leave.startedSeason) return true;
+    if (currentSeason < leave.startedSeason) return false;
+  }
+  return currentRound >= leave.startedRound;
+}
+
+export function isPlayerOnApprovedLeave(
+  player: Player,
+  currentRound?: number,
+  currentSeason?: number,
+): boolean {
   const leave = player.behavior?.personalLife.activeLeave;
   if (!leave) return false;
-  if (currentRound !== undefined && currentRound < leave.startedRound) return false;
+  if (!hasLeaveStarted(leave, currentRound, currentSeason)) return false;
   return leave.matchesRemaining > 0 || leave.trainingDaysRemaining > 0;
 }
 
@@ -1718,14 +1735,11 @@ export function isPlayerOnApprovedLeave(player: Player, currentRound?: number): 
 export function getPlayerUnavailabilityReason(
   player: Player,
   currentRound?: number,
+  currentSeason?: number,
 ): 'lesao' | 'licenca_pessoal' | 'afastamento_disciplinar' | null {
   if (isPlayerUnavailableDueToInjury(player)) return 'lesao';
   const leave = player.behavior?.personalLife.activeLeave;
-  if (
-    leave &&
-    leave.matchesRemaining > 0 &&
-    (currentRound === undefined || currentRound >= leave.startedRound)
-  ) {
+  if (leave && leave.matchesRemaining > 0 && hasLeaveStarted(leave, currentRound, currentSeason)) {
     return 'licenca_pessoal';
   }
   if ((player.behavior?.personalLife.activeEffect?.unavailableRoundsRemaining ?? 0) > 0) {
@@ -1738,12 +1752,14 @@ export function getPlayerUnavailabilityReason(
  * Pure read-only check for temporary non-medical unavailability (approved leave OR disciplinary/legal).
  * Kept strictly separate from medical injury checks (isPlayerUnavailableDueToInjury).
  */
-export function isPlayerUnavailableBehaviorally(player: Player, currentRound?: number): boolean {
+export function isPlayerUnavailableBehaviorally(
+  player: Player,
+  currentRound?: number,
+  currentSeason?: number,
+): boolean {
   const leave = player.behavior?.personalLife.activeLeave;
   const leaveActive = Boolean(
-    leave &&
-      leave.matchesRemaining > 0 &&
-      (currentRound === undefined || currentRound >= leave.startedRound),
+    leave && leave.matchesRemaining > 0 && hasLeaveStarted(leave, currentRound, currentSeason),
   );
   return (
     (player.behavior?.personalLife.activeEffect?.unavailableRoundsRemaining ?? 0) > 0 ||
@@ -2154,6 +2170,185 @@ export function resolvePersonalLeaveRequest(
     request: updatedReq,
     newsArticle,
   };
+}
+
+/**
+ * Checks whether the competent club authority exists and is not vacant,
+ * reusing `owner.coach`, `owner.staff`, `owner.sportingDirector`, and `owner.vacantStaffRoles`.
+ */
+export function isLeaveDepartmentAvailable(
+  state: GameState,
+  recipient: PersonalLeaveRecipient,
+): boolean {
+  if (recipient === 'ceo') return true;
+  const owner = state.owner;
+  const vacantSet = new Set(owner.vacantStaffRoles || []);
+  const staff = Array.isArray(owner.staff) ? owner.staff : [];
+
+  if (recipient === 'treinador') {
+    return Boolean(owner.coach && owner.coach.name?.trim());
+  }
+  if (recipient === 'diretor_futebol') {
+    if (vacantSet.has('Diretor de Futebol')) return false;
+    return (
+      staff.some((s) => s.role === 'Diretor de Futebol' || s.id === 'staff_director') ||
+      Boolean(owner.sportingDirector?.name?.trim())
+    );
+  }
+  if (recipient === 'diretor_base') {
+    if (vacantSet.has('Diretor de Base')) return false;
+    return staff.some((s) => s.role === 'Diretor de Base' || s.id === 'staff_youth_director');
+  }
+  return false;
+}
+
+/**
+ * Computes rounds elapsed between two (season, round) points across season rollovers,
+ * supporting variable calendar lengths (e.g., 32- and 38-round seasons).
+ */
+export function roundsElapsedAcrossSeasons(
+  prevSeason: number,
+  prevRound: number,
+  curSeason: number,
+  curRound: number,
+  seasonLength: number,
+): number {
+  if (curSeason < prevSeason) return 0;
+  if (curSeason === prevSeason) return Math.max(0, curRound - prevRound);
+  const safeLen = Math.max(1, seasonLength);
+  const fullSeasonsBetween = curSeason - prevSeason - 1;
+  const remainingInPrev = Math.max(0, safeLen - prevRound);
+  return Math.max(0, fullSeasonsBetween * safeLen + remainingInPrev + curRound);
+}
+
+export const SPONTANEOUS_LEAVE_COOLDOWN_ROUNDS = 12;
+
+/**
+ * Returns true if the player already has a pending/recent personal leave request
+ * within the continuous 12-round cooldown (preserved across season boundaries).
+ */
+export function isPlayerOnLeaveRequestCooldown(
+  state: GameState,
+  playerId: string,
+  currentRound: number = state.currentRound,
+  extraRequests: PersonalLeaveRequest[] = [],
+): boolean {
+  const sys = state.behaviorSystem;
+  const allRequests = [
+    ...extraRequests,
+    ...(sys?.leaveRequests || []),
+    ...(sys?.leaveHistory || []),
+  ];
+  const seasonLen = Math.max(1, state.totalRounds || 38);
+  return allRequests.some((lr) => {
+    if (lr.playerId !== playerId) return false;
+    const reqSeason = lr.requestedSeason ?? state.season;
+    const reqRound = lr.requestedRound ?? 1;
+    const elapsed = roundsElapsedAcrossSeasons(
+      reqSeason,
+      reqRound,
+      state.season,
+      currentRound,
+      seasonLen,
+    );
+    return elapsed < SPONTANEOUS_LEAVE_COOLDOWN_ROUNDS;
+  });
+}
+
+/**
+ * Autonomously evaluates and resolves routine department-owned personal leave requests
+ * using the true responsible authority (`decidedBy: req.recipient`).
+ * If the designated department authority is vacant/unavailable, escalates the request
+ * to the CEO instead of leaving it stuck pending indefinitely.
+ * Requests with `requiresCEODecision === true` or `recipient === 'ceo'` are never touched.
+ */
+export function processAutonomousDepartmentLeaveRequests(
+  state: GameState,
+  currentRound: number = state.currentRound,
+): GameState {
+  const migrated = migrateBehavioralSystemState(state);
+  const system = migrated.behaviorSystem;
+  if (!system) return migrated;
+
+  const pendingRoutine = (system.leaveRequests || []).filter(
+    (r) => r.status === 'pendente' && !r.requiresCEODecision && r.recipient !== 'ceo',
+  );
+  if (pendingRoutine.length === 0) return migrated;
+
+  let working: GameState = migrated;
+  const userClubId = working.userClubId;
+
+  for (const req of pendingRoutine) {
+    // Re-read current pending item in case prior iterations mutated state
+    const currentReq = (working.behaviorSystem?.leaveRequests || []).find(
+      (r) => r.id === req.id && r.status === 'pendente',
+    );
+    if (!currentReq || currentReq.requiresCEODecision || currentReq.recipient === 'ceo') {
+      continue;
+    }
+
+    // Fallback when department authority is missing/vacant: escalate to CEO
+    if (!isLeaveDepartmentAvailable(working, currentReq.recipient)) {
+      const updatedRequests = (working.behaviorSystem?.leaveRequests || []).map((r) =>
+        r.id === currentReq.id
+          ? {
+              ...r,
+              recipient: 'ceo' as const,
+              requiresCEODecision: true,
+              decisionNote: `Encaminhado ao CEO por ausência de responsável disponível (${currentReq.recipient}).`,
+            }
+          : r,
+      );
+      working = {
+        ...working,
+        behaviorSystem: {
+          ...working.behaviorSystem!,
+          leaveRequests: updatedRequests,
+        },
+      };
+      continue;
+    }
+
+    const eligibleCount = Object.values(working.players).filter(
+      (p) =>
+        p.clubId === userClubId &&
+        isSeniorSquadPlayer(p) &&
+        !isPlayerUnavailableDueToInjury(p) &&
+        !isPlayerUnavailableBehaviorally(p, currentRound),
+    ).length;
+
+    let action: 'aprovar' | 'negociar' | 'recusar' = 'aprovar';
+    let approvedMatches: number | undefined;
+    let decisionNote = 'Aprovado pelo departamento responsável após avaliação do pedido pessoal.';
+
+    if (
+      currentReq.reason === 'casamento' ||
+      currentReq.reason === 'nascimento_adocao' ||
+      currentReq.urgency === 'alta'
+    ) {
+      action = 'aprovar';
+      decisionNote = `Aprovado por ${currentReq.recipient} considerando a natureza e urgência do pedido pessoal.`;
+    } else if (currentReq.requestedMatches >= 2 && currentReq.urgency === 'baixa') {
+      action = 'negociar';
+      approvedMatches = 1;
+      decisionNote = `Duração ajustada por ${currentReq.recipient} para 1 partida, conciliando o pedido com o calendário.`;
+    } else if (currentReq.urgency === 'baixa' && eligibleCount < 13) {
+      action = 'recusar';
+      decisionNote = `Recusado temporariamente por ${currentReq.recipient} devido ao elenco reduzido disponível nesta rodada.`;
+    }
+
+    const result = resolvePersonalLeaveRequest(working, currentReq.id, {
+      action,
+      decidedBy: currentReq.recipient,
+      approvedMatches,
+      decisionNote,
+    });
+    if (result.resolved) {
+      working = result.state;
+    }
+  }
+
+  return working;
 }
 
 /**
@@ -2766,7 +2961,12 @@ export function advanceBehavioralRound(state: GameState, completedRound: number)
     }
 
     // Active approved personal leave tick (distinct from injury/suspension/indiscipline)
-    if (life.activeLeave && completedRound >= life.activeLeave.startedRound) {
+    const leaveStartSeason = life.activeLeave?.startedSeason ?? migrated.season;
+    const leaveHasStarted =
+      life.activeLeave &&
+      (migrated.season > leaveStartSeason ||
+        (migrated.season === leaveStartSeason && completedRound >= life.activeLeave.startedRound));
+    if (life.activeLeave && leaveHasStarted) {
       const medicallyOut = isPlayerUnavailableDueToInjury(p);
       const prevLeaveMatches = life.activeLeave.matchesRemaining;
       // Do NOT decrement leave matches while a medical injury already prevents the player from playing
@@ -3263,11 +3463,11 @@ export function advanceBehavioralRound(state: GameState, completedRound: number)
             mudanca_residencia: { reason: 'mudanca_emergencia', urgency: 'baixa', matches: 1, prob: 0.2 },
           };
           const mappedLeave = leaveMap[evKind];
-          const recentLeaveForPlayer = [...nextLeaveRequests, ...(system.leaveHistory || [])].some(
-            (lr) =>
-              lr.playerId === chosen.id &&
-              lr.requestedSeason === migrated.season &&
-              completedRound - lr.requestedRound < 12,
+          const recentLeaveForPlayer = isPlayerOnLeaveRequestCooldown(
+            migrated,
+            chosen.id,
+            completedRound,
+            nextLeaveRequests,
           );
           if (mappedLeave && !recentLeaveForPlayer && rng() < mappedLeave.prob) {
             const leaveState: GameState = {
@@ -3700,7 +3900,7 @@ export function advanceBehavioralRound(state: GameState, completedRound: number)
     }
   }
 
-  return {
+  const nextState: GameState = {
     ...migrated,
     players: nextPlayers,
     playerTrust: nextPlayerTrust,
@@ -3728,6 +3928,8 @@ export function advanceBehavioralRound(state: GameState, completedRound: number)
       ),
     },
   };
+
+  return processAutonomousDepartmentLeaveRequests(nextState, completedRound);
 }
 
 // ============================================================================

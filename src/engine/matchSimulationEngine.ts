@@ -830,6 +830,7 @@ function buildTeamRuntime(
   behavioral?: MatchBehavioralModifiers,
   fixtureId?: string,
   fixtureRound?: number,
+  fixtureSeason?: number,
 ): TeamRuntime {
   const tactics = club.tactics;
   const formation: FormationKey = FORMATION_SLOTS[tactics.formation] ? tactics.formation : '4-3-3';
@@ -838,7 +839,7 @@ function buildTeamRuntime(
     (p) => p.clubId === club.id && isSeniorSquadPlayer(p),
   );
   const behaviorAvailableSenior = allSeniorSquad.filter(
-    (p) => !isPlayerUnavailableBehaviorally(p, fixtureRound),
+    (p) => !isPlayerUnavailableBehaviorally(p, fixtureRound, fixtureSeason),
   );
   const eligibleSenior = behaviorAvailableSenior.filter(
     (p) => !isPlayerUnavailableDueToInjury(p),
@@ -857,7 +858,7 @@ function buildTeamRuntime(
       p &&
       p.careerStatus !== 'retired' &&
       !isPlayerUnavailableDueToInjury(p) &&
-      !isPlayerUnavailableBehaviorally(p, fixtureRound) &&
+      !isPlayerUnavailableBehaviorally(p, fixtureRound, fixtureSeason) &&
       !usedIds.has(p.id)
     ) {
       resolvedStarters.push(p);
@@ -868,7 +869,7 @@ function buildTeamRuntime(
   }
 
   if (resolvedStarters.some((p) => !p)) {
-    const auto = autoPickBestLineup(clubSeniorSquad, formation, fixtureRound);
+    const auto = autoPickBestLineup(clubSeniorSquad, formation, fixtureRound, fixtureSeason);
     for (let i = 0; i < slots.length; i++) {
       if (!resolvedStarters[i]) {
         const fallbackId = auto.starterIds[i];
@@ -876,7 +877,7 @@ function buildTeamRuntime(
           (fallbackId &&
           !usedIds.has(fallbackId) &&
           players[fallbackId] &&
-          !isPlayerUnavailableBehaviorally(players[fallbackId], fixtureRound)
+          !isPlayerUnavailableBehaviorally(players[fallbackId], fixtureRound, fixtureSeason)
             ? players[fallbackId]
             : undefined) ||
           clubSeniorSquad.find((p) => !usedIds.has(p.id)) ||
@@ -884,7 +885,7 @@ function buildTeamRuntime(
             (p) =>
               !usedIds.has(p.id) &&
               p.careerStatus !== 'retired' &&
-              !isPlayerUnavailableBehaviorally(p, fixtureRound),
+              !isPlayerUnavailableBehaviorally(p, fixtureRound, fixtureSeason),
           );
         if (candidate) {
           resolvedStarters[i] = candidate;
@@ -902,7 +903,7 @@ function buildTeamRuntime(
       p &&
       p.careerStatus !== 'retired' &&
       !isPlayerUnavailableDueToInjury(p) &&
-      !isPlayerUnavailableBehaviorally(p, fixtureRound) &&
+      !isPlayerUnavailableBehaviorally(p, fixtureRound, fixtureSeason) &&
       !usedIds.has(p.id)
     ) {
       bench.push(p);
@@ -3568,6 +3569,7 @@ export function simulateMatch(
     context.homeBehavioral,
     fixture.id,
     fixture.round,
+    context.season,
   );
   const awayRt = buildTeamRuntime(
     'away',
@@ -3580,6 +3582,7 @@ export function simulateMatch(
     context.awayBehavioral,
     fixture.id,
     fixture.round,
+    context.season,
   );
 
   // Seed baseline off-the-ball structural positioning samples reflecting real tactical setup

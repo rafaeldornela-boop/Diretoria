@@ -6,11 +6,15 @@ import {
   countUrgentBehavioralAlerts,
   createPersonalLeaveRequest,
   getPlayerUnavailabilityReason,
+  isLeaveDepartmentAvailable,
   isPlayerOnApprovedLeave,
+  isPlayerOnLeaveRequestCooldown,
   isPlayerUnavailableBehaviorally,
   migrateBehavioralSystemState,
+  processAutonomousDepartmentLeaveRequests,
   resolvePersonalLeaveRequest,
   resolvePersonalLeaveRouting,
+  roundsElapsedAcrossSeasons,
 } from './playerBehaviorEngine';
 import { isPlayerUnavailableDueToInjury } from './injuryEngine';
 import { autoPickBestLineup } from './tacticsEngine';
@@ -599,16 +603,195 @@ test('13. Spontaneous leave generation works deterministically with alert counte
       ];
       s = advanceBehavioralRound(s, r);
       const pending = (s.behaviorSystem?.leaveRequests || []).filter((lr) => lr.status === 'pendente');
-      if (pending.length > 0) {
-        generated += pending.length;
-        assert.ok(
-          countUrgentBehavioralAlerts(s) >= pending.length,
-          'Pending leave requests must be reflected in countUrgentBehavioralAlerts',
-        );
+      const history = s.behaviorSystem?.leaveHistory || [];
+      if (pending.length > 0 || history.length > 0) {
+        generated += pending.length + history.length;
+        if (pending.length > 0) {
+          assert.ok(
+            countUrgentBehavioralAlerts(s) >= pending.length,
+            'Pending leave requests must be reflected in countUrgentBehavioralAlerts',
+          );
+        }
+        for (const h of history) {
+          assert.ok(h.resolvedBy, 'Resolved autonomous leave must record true author');
+          assert.notEqual(h.resolvedBy, 'ceo', 'Autonomous department decision must never impersonate CEO');
+        }
         break;
       }
     }
   }
 
   assert.ok(generated >= 1, 'Expected at least 1 spontaneous leave request across 80 deterministic seasons');
+});
+
+test('14. Autonomous department resolves routine leaves with true author, keeps CEO requests pending, and escalates vacant departments', () => {
+  const base = createNewGameState('flamengo');
+  const seniors = Object.values(base.players).filter(
+    (p) => p.clubId === base.userClubId && isSeniorSquadPlayer(p),
+  );
+  const youth = Object.values(base.players).find(
+    (p) => p.clubId === base.userClubId && isYouthAcademyPlayer(p),
+  )!;
+  assert.ok(youth, 'Expected youth player');
+
+  // Routine request for coach -> resolved autonomously with resolvedBy === 'treinador'
+  let s = createPersonalLeaveRequest(base, seniors[0].id, {
+    reason: 'mudanca_emergencia',
+    urgency: 'baixa',
+    requestedMatches: 2,
+    recipientOverride: 'treinador',
+  }).state;
+
+  // Critical request (falecimento) -> MUST stay pending for CEO
+  s = createPersonalLeaveRequest(s, seniors[1].id, {
+    reason: 'falecimento_familiar',
+    urgency: 'critica',
+    requestedMatches: 3,
+  }).state;
+
+  // Youth request when Diretor de Base is VACANT -> MUST escalate to CEO instead of staying stuck
+  s.owner = {
+    ...s.owner,
+    vacantStaffRoles: [...(s.owner.vacantStaffRoles || []), 'Diretor de Base'],
+  };
+  assert.equal(isLeaveDepartmentAvailable(s, 'diretor_base'), false);
+  const youthReq = createPersonalLeaveRequest(s, youth.id, {
+    reason: 'mudanca_emergencia',
+    urgency: 'media',
+    requestedMatches: 1,
+    recipientOverride: 'diretor_base',
+  });
+  s = youthReq.state;
+
+  const afterAuto = processAutonomousDepartmentLeaveRequests(s, s.currentRound);
+
+  // Coach routine request moved to leaveHistory with true author 'treinador' (negotiated to 1 match due to low urgency)
+  const coachResolved = (afterAuto.behaviorSystem?.leaveHistory || []).find(
+    (h) => h.playerId === seniors[0].id,
+  );
+  assert.ok(coachResolved, 'Routine coach request must be resolved autonomously');
+  assert.equal(coachResolved!.resolvedBy, 'treinador');
+  assert.equal(coachResolved!.status, 'negociada');
+  assert.equal(coachResolved!.approvedMatches, 1);
+
+  // Critical request remains pending for CEO
+  const stillPendingCEO = (afterAuto.behaviorSystem?.leaveRequests || []).find(
+    (r) => r.playerId === seniors[1].id,
+  );
+  assert.ok(stillPendingCEO, 'Critical CEO request must remain pending');
+  assert.equal(stillPendingCEO!.requiresCEODecision, true);
+
+  // Vacant youth director request escalated to CEO cleanly
+  const escalatedYouth = (afterAuto.behaviorSystem?.leaveRequests || []).find(
+    (r) => r.playerId === youth.id,
+  );
+  assert.ok(escalatedYouth, 'Vacant department request must be escalated, not dropped');
+  assert.equal(escalatedYouth!.recipient, 'ceo');
+  assert.equal(escalatedYouth!.requiresCEODecision, true);
+});
+
+test('15. Cross-season 12-round cooldown works identically on 32- and 38-round calendars (11 blocked, 12 & 13 allowed)', () => {
+  // Exact arithmetic check
+  assert.equal(roundsElapsedAcrossSeasons(1, 35, 2, 8, 38), 11);
+  assert.equal(roundsElapsedAcrossSeasons(1, 35, 2, 9, 38), 12);
+  assert.equal(roundsElapsedAcrossSeasons(1, 35, 2, 10, 38), 13);
+  assert.equal(roundsElapsedAcrossSeasons(1, 28, 2, 7, 32), 11);
+  assert.equal(roundsElapsedAcrossSeasons(1, 28, 2, 8, 32), 12);
+  assert.equal(roundsElapsedAcrossSeasons(1, 28, 2, 9, 32), 13);
+
+  const base = createNewGameState('palmeiras');
+  const p = getFirstSenior(base);
+
+  // 38-round calendar: request on S1 R35 -> S2 R8 (11) blocked, R9 (12) allowed, R10 (13) allowed
+  const s38 = structuredClone(base);
+  s38.season = 1;
+  s38.totalRounds = 38;
+  s38.currentRound = 35;
+  const req38 = createPersonalLeaveRequest(s38, p.id, {
+    reason: 'casamento',
+    urgency: 'media',
+    requestedMatches: 1,
+  });
+  const next38 = { ...req38.state, season: 2, totalRounds: 38 };
+  assert.equal(isPlayerOnLeaveRequestCooldown(next38, p.id, 8), true, '11 rounds elapsed (38r) must be blocked');
+  assert.equal(isPlayerOnLeaveRequestCooldown(next38, p.id, 9), false, '12 rounds elapsed (38r) must be allowed');
+  assert.equal(isPlayerOnLeaveRequestCooldown(next38, p.id, 10), false, '13 rounds elapsed (38r) must be allowed');
+
+  // 32-round calendar: request on S1 R28 -> S2 R7 (11) blocked, R8 (12) allowed, R9 (13) allowed
+  const s32 = structuredClone(base);
+  s32.season = 1;
+  s32.totalRounds = 32;
+  s32.currentRound = 28;
+  const req32 = createPersonalLeaveRequest(s32, p.id, {
+    reason: 'casamento',
+    urgency: 'media',
+    requestedMatches: 1,
+  });
+  const next32 = { ...req32.state, season: 2, totalRounds: 32 };
+  assert.equal(isPlayerOnLeaveRequestCooldown(next32, p.id, 7), true, '11 rounds elapsed (32r) must be blocked');
+  assert.equal(isPlayerOnLeaveRequestCooldown(next32, p.id, 8), false, '12 rounds elapsed (32r) must be allowed');
+  assert.equal(isPlayerOnLeaveRequestCooldown(next32, p.id, 9), false, '13 rounds elapsed (32r) must be allowed');
+  // Cross-league length transition (prevRound 38 > new seasonLength 32) must never clamp to 0
+  assert.equal(roundsElapsedAcrossSeasons(1, 38, 2, 1, 32), 1);
+  assert.equal(roundsElapsedAcrossSeasons(1, 38, 2, 12, 32), 12);
+});
+
+test('16. Leave started in S1 R38 stays active in S2 R1 across lineup, coach fallback, and simulateMatch', () => {
+  const base = createNewGameState('flamengo');
+  const club = base.clubs[base.userClubId];
+  const starterId = club.tactics.starterIds[0];
+
+  const s1 = structuredClone(base);
+  s1.season = 1;
+  s1.totalRounds = 38;
+  s1.currentRound = 38;
+  const req = createPersonalLeaveRequest(s1, starterId, {
+    reason: 'nascimento_adocao',
+    urgency: 'alta',
+    requestedMatches: 2,
+    startRound: 38,
+  });
+  const approved = resolvePersonalLeaveRequest(req.state, req.request!.id, {
+    action: 'aprovar',
+    decidedBy: req.request!.recipient,
+  }).state;
+
+  // Transition to Season 2, Round 1
+  const s2 = { ...approved, season: 2, currentRound: 1 };
+  const p = s2.players[starterId];
+
+  assert.equal(isPlayerOnApprovedLeave(p, 1, 2), true);
+  assert.equal(isPlayerUnavailableBehaviorally(p, 1, 2), true);
+  assert.equal(getPlayerUnavailabilityReason(p, 1, 2), 'licenca_pessoal');
+
+  const squad = Object.values(s2.players).filter((pl) => pl.clubId === club.id);
+  const auto = autoPickBestLineup(squad, club.tactics.formation, 1, 2);
+  assert.ok(!auto.starterIds.includes(starterId) && !auto.benchIds.includes(starterId));
+
+  const coachFallback = selectDelegatedCoachLineup({
+    clubId: club.id,
+    squadPlayers: squad,
+    formation: club.tactics.formation,
+    coach: s2.owner.coach,
+    medicalReportsByPlayerId: null,
+    season: 2,
+    round: 1,
+    worldSeed: s2.worldSeed,
+  });
+  assert.ok(
+    !coachFallback.starterIds.includes(starterId) && !coachFallback.benchIds.includes(starterId),
+    'Delegated coach fallback in S2 R1 must exclude player on S1 R38 leave',
+  );
+
+  const fx = s2.fixtures.find(
+    (f) => f.homeClubId === club.id || f.awayClubId === club.id,
+  )!;
+  const fxR1 = { ...fx, id: 'fx_s2_r1_reg', round: 1, played: false };
+  const sim = simulateMatch(fxR1, s2.clubs, s2.players, {
+    season: 2,
+    worldSeed: s2.worldSeed,
+    includeFullReport: true,
+  });
+  const simPlayer = sim.report?.players[starterId];
+  assert.ok(!simPlayer || simPlayer.minutes === 0, 'S1 R38 leave must prevent playing in S2 R1');
 });

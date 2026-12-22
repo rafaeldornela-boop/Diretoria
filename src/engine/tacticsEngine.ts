@@ -271,13 +271,14 @@ export function autoPickBestLineup(
   squadPlayers: Player[],
   formation: FormationKey,
   currentRound?: number,
+  currentSeason?: number,
 ): { starterIds: string[]; benchIds: string[] } {
   const slots = FORMATION_SLOTS[formation];
   const senior = squadPlayers
     .filter((p) => isSeniorSquadPlayer(p))
     .sort((a, b) => b.overall - a.overall);
   const behaviorEligible = senior.filter(
-    (p) => !isPlayerUnavailableBehaviorally(p, currentRound),
+    (p) => !isPlayerUnavailableBehaviorally(p, currentRound, currentSeason),
   );
   const healthy = behaviorEligible.filter((p) => !isPlayerUnavailableDueToInjury(p));
   // Never fall back to behaviorally unavailable players; play short-handed if < 11 eligible
