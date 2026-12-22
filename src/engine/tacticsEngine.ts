@@ -275,10 +275,10 @@ export function autoPickBestLineup(
   const senior = squadPlayers
     .filter((p) => isSeniorSquadPlayer(p))
     .sort((a, b) => b.overall - a.overall);
-  const healthy = senior.filter(
-    (p) => !isPlayerUnavailableDueToInjury(p) && !isPlayerUnavailableBehaviorally(p),
-  );
-  const available = healthy.length >= 11 ? healthy : senior.filter((p) => !isPlayerUnavailableBehaviorally(p)).length >= 11 ? senior.filter((p) => !isPlayerUnavailableBehaviorally(p)) : senior;
+  const behaviorEligible = senior.filter((p) => !isPlayerUnavailableBehaviorally(p));
+  const healthy = behaviorEligible.filter((p) => !isPlayerUnavailableDueToInjury(p));
+  // Never fall back to behaviorally unavailable players; play short-handed if < 11 eligible
+  const available = healthy.length >= 11 ? healthy : behaviorEligible;
   const used = new Set<string>();
   const starterIds: string[] = new Array(11);
 
@@ -316,7 +316,7 @@ export function autoPickBestLineup(
     .slice(0, 7)
     .map((p) => p.id);
 
-  return { starterIds, benchIds };
+  return { starterIds: starterIds.filter(Boolean), benchIds };
 }
 
 export function computeTacticalMetrics(

@@ -836,20 +836,17 @@ function buildTeamRuntime(
   const allSeniorSquad = Object.values(players).filter(
     (p) => p.clubId === club.id && isSeniorSquadPlayer(p),
   );
-  const eligibleSenior = allSeniorSquad.filter(
-    (p) => !isPlayerUnavailableDueToInjury(p) && !isPlayerUnavailableBehaviorally(p),
-  );
   const behaviorAvailableSenior = allSeniorSquad.filter(
     (p) => !isPlayerUnavailableBehaviorally(p),
   );
+  const eligibleSenior = behaviorAvailableSenior.filter(
+    (p) => !isPlayerUnavailableDueToInjury(p),
+  );
+  // Never fall back to behaviorally unavailable players; play short-handed if < 11 eligible
   const clubSeniorSquad =
-    eligibleSenior.length >= 11
-      ? eligibleSenior
-      : behaviorAvailableSenior.length >= 11
-        ? behaviorAvailableSenior
-        : allSeniorSquad;
+    eligibleSenior.length >= 11 ? eligibleSenior : behaviorAvailableSenior;
 
-  // Resolve valid 11 starters, falling back cleanly if legacy tactics have missing/retired/injured/unavailable IDs
+  // Resolve valid starters (up to 11), never selecting retired/injured/behaviorally unavailable IDs
   const resolvedStarters: Player[] = [];
   const usedIds = new Set<string>();
   for (let i = 0; i < slots.length; i++) {
@@ -875,12 +872,19 @@ function buildTeamRuntime(
       if (!resolvedStarters[i]) {
         const fallbackId = auto.starterIds[i];
         const candidate =
-          (fallbackId && !usedIds.has(fallbackId) ? players[fallbackId] : undefined) ||
+          (fallbackId &&
+          !usedIds.has(fallbackId) &&
+          players[fallbackId] &&
+          !isPlayerUnavailableBehaviorally(players[fallbackId])
+            ? players[fallbackId]
+            : undefined) ||
           clubSeniorSquad.find((p) => !usedIds.has(p.id)) ||
           allSeniorSquad.find(
-            (p) => !usedIds.has(p.id) && p.careerStatus !== 'retired' && !isPlayerUnavailableBehaviorally(p),
-          ) ||
-          allSeniorSquad.find((p) => !usedIds.has(p.id) && p.careerStatus !== 'retired');
+            (p) =>
+              !usedIds.has(p.id) &&
+              p.careerStatus !== 'retired' &&
+              !isPlayerUnavailableBehaviorally(p),
+          );
         if (candidate) {
           resolvedStarters[i] = candidate;
           usedIds.add(candidate.id);

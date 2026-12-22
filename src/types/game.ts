@@ -2203,7 +2203,8 @@ export type LegalStatus =
   | 'suspeita'
   | 'investigacao'
   | 'acusacao'
-  | 'condenacao';
+  | 'condenacao'
+  | 'arquivado';
 
 export type PersonalLifeEventKind =
   | 'casamento'
@@ -2282,6 +2283,71 @@ export interface PlayerPersonalLife {
   disciplinaryIncidentsCount?: number;
   /** Optional legal status when a rare legal occurrence is active. */
   activeLegalStatus?: LegalStatus;
+  /** Optional approved personal leave (distinct from injury, suspension, or indiscipline). */
+  activeLeave?: ActivePersonalLeave | null;
+}
+
+export type PersonalLeaveReason =
+  | 'casamento'
+  | 'nascimento_adocao'
+  | 'saude_familiar'
+  | 'falecimento_familiar'
+  | 'mudanca_emergencia'
+  | 'motivo_pessoal_sigiloso';
+
+export type PersonalLeaveUrgency = 'baixa' | 'media' | 'alta' | 'critica';
+
+export type PersonalLeaveStatus =
+  | 'pendente'
+  | 'aprovada'
+  | 'negociada'
+  | 'recusada'
+  | 'concluida'
+  | 'cancelada';
+
+export type PersonalLeaveRecipient =
+  | 'ceo'
+  | 'treinador'
+  | 'diretor_futebol'
+  | 'diretor_base';
+
+export interface ActivePersonalLeave {
+  requestId: string;
+  reason: PersonalLeaveReason;
+  label: string;
+  privacy: PersonalEventPrivacyLevel;
+  startedSeason: number;
+  startedRound: number;
+  matchesRemaining: number;
+  trainingDaysRemaining: number;
+  totalMatchesApproved: number;
+}
+
+export interface PersonalLeaveRequest {
+  id: string;
+  playerId: string;
+  playerName: string;
+  clubId: string;
+  reason: PersonalLeaveReason;
+  disclosedReason: boolean;
+  urgency: PersonalLeaveUrgency;
+  requestedMatches: number;
+  requestedTrainingDays: number;
+  approvedMatches?: number;
+  approvedTrainingDays?: number;
+  requestedSeason: number;
+  requestedRound: number;
+  startRound: number;
+  endRound?: number;
+  recipient: PersonalLeaveRecipient;
+  resolvedBy?: PersonalLeaveRecipient;
+  requiresCEODecision: boolean;
+  privacy: PersonalEventPrivacyLevel;
+  status: PersonalLeaveStatus;
+  playerMessage: string;
+  decisionNote?: string;
+  resolvedSeason?: number;
+  resolvedRound?: number;
 }
 
 export type PlayerMemoryKind =
@@ -2527,6 +2593,10 @@ export interface ClubBehavioralSystemState {
   lastPersonalEventRound: number;
   lastAgentOutreachRound: number;
   processedEventIds: string[];
+  /** Optional pending/active personal leave requests (safe default [] for legacy saves). */
+  leaveRequests?: PersonalLeaveRequest[];
+  /** Optional bounded history of resolved personal leave requests. */
+  leaveHistory?: PersonalLeaveRequest[];
 }
 
 // ============================================================

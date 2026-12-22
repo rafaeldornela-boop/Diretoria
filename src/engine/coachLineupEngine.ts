@@ -378,12 +378,10 @@ export function selectDelegatedCoachLineup(
   const senior = input.squadPlayers
     .filter((p) => isSeniorSquadPlayer(p))
     .sort((a, b) => b.overall - a.overall);
-  const eligible = senior.filter(
-    (p) => !isPlayerUnavailableDueToInjury(p) && !isPlayerUnavailableBehaviorally(p),
-  );
   const behaviorOnly = senior.filter((p) => !isPlayerUnavailableBehaviorally(p));
-  const available =
-    eligible.length >= 11 ? eligible : behaviorOnly.length >= 11 ? behaviorOnly : senior;
+  const eligible = behaviorOnly.filter((p) => !isPlayerUnavailableDueToInjury(p));
+  // Never fall back to behaviorally unavailable players; play short-handed if < 11 eligible
+  const available = eligible.length >= 11 ? eligible : behaviorOnly;
 
   if (available.length === 0 || !slots || slots.length === 0) {
     const base = autoPickBestLineup(input.squadPlayers, input.formation);

@@ -1,4 +1,5 @@
 import {
+  ActivePersonalLeave,
   ActivePersonalLifeEffect,
   AgentOutreachItem,
   AgentOutreachKind,
@@ -22,6 +23,10 @@ import {
   PendingBehavioralSituation,
   PersonalEventCategory,
   PersonalEventPrivacyLevel,
+  PersonalLeaveReason,
+  PersonalLeaveRecipient,
+  PersonalLeaveRequest,
+  PersonalLeaveUrgency,
   PersonalLifeEventKind,
   PersonalLifeEventRecord,
   Player,
@@ -33,7 +38,7 @@ import {
   PlayerPeerRelation,
   PlayerPersonalLife,
 } from '../types/game';
-import { resolveClubMedicalSupport } from './injuryEngine';
+import { isPlayerUnavailableDueToInjury, resolveClubMedicalSupport } from './injuryEngine';
 import { createBehavioralNewsArticle, prependNewsArticles } from './newsEngine';
 import { createSeededRng, ensurePlayerIdentity } from './playerIdentityEngine';
 import {
@@ -228,7 +233,8 @@ function hydratePersonalLifeDefaults(life: PlayerPersonalLife): PlayerPersonalLi
     life.publicImage === undefined ||
     life.eventHistory === undefined ||
     life.disciplinaryIncidentsCount === undefined ||
-    life.activeLegalStatus === undefined;
+    life.activeLegalStatus === undefined ||
+    life.activeLeave === undefined;
 
   if (!needsHydration) return life;
   const ownsProperty = life.ownsProperty ?? (life.propertyCount ?? 0) > 0;
@@ -243,6 +249,7 @@ function hydratePersonalLifeDefaults(life: PlayerPersonalLife): PlayerPersonalLi
     eventHistory: Array.isArray(life.eventHistory) ? life.eventHistory : [],
     disciplinaryIncidentsCount: life.disciplinaryIncidentsCount ?? 0,
     activeLegalStatus: life.activeLegalStatus ?? 'nenhum',
+    activeLeave: life.activeLeave ?? null,
   };
 }
 
@@ -766,6 +773,12 @@ export function migrateBehavioralSystemState(state: GameState): GameState {
     processedEventIds: Array.isArray(existingSystem?.processedEventIds)
       ? existingSystem!.processedEventIds.slice(-80)
       : [],
+    leaveRequests: Array.isArray(existingSystem?.leaveRequests)
+      ? existingSystem!.leaveRequests
+      : [],
+    leaveHistory: Array.isArray(existingSystem?.leaveHistory)
+      ? existingSystem!.leaveHistory.slice(-40)
+      : [],
   };
 
   return {
@@ -1070,6 +1083,7 @@ const LEGAL_STATUS_LABELS: Record<LegalStatus, string> = {
   investigacao: 'sob investigação em curso',
   acusacao: 'formalmente acusado (aguardando julgamento)',
   condenacao: 'condenado judicialmente',
+  arquivado: 'caso arquivado (sem condenação)',
 };
 
 const PERSONAL_EVENT_SPECS: Record<PersonalLifeEventKind, PersonalEventSpec> = {
@@ -1675,8 +1689,440 @@ function pickEligiblePersonalEvent(
  * Pure read-only check for temporary behavioral/disciplinary/legal unavailability.
  * Kept strictly separate from medical injury checks (isPlayerUnavailableDueToInjury).
  */
+const MAX_LEAVE_HISTORY = 40;
+
+export const PERSONAL_LEAVE_LABELS: Record<PersonalLeaveReason, string> = {
+  casamento: 'Licença para casamento',
+  nascimento_adocao: 'Licença-paternidade (nascimento/adoção)',
+  saude_familiar: 'Acompanhamento de saúde familiar',
+  falecimento_familiar: 'Licença por luto familiar',
+  mudanca_emergencia: 'Mudança ou emergência familiar',
+  motivo_pessoal_sigiloso: 'Licença por motivo pessoal',
+};
+
+/**
+ * Pure read-only check for an active approved personal leave.
+ * Strictly distinct from medical injury, suspension, or disciplinary action.
+ */
+export function isPlayerOnApprovedLeave(player: Player): boolean {
+  const leave = player.behavior?.personalLife.activeLeave;
+  return Boolean(leave && (leave.matchesRemaining > 0 || leave.trainingDaysRemaining > 0));
+}
+
+/**
+ * Returns the canonical non-overlapping unavailability reason for a player,
+ * never conflating personal leave with medical injury or disciplinary action.
+ */
+export function getPlayerUnavailabilityReason(
+  player: Player,
+): 'lesao' | 'licenca_pessoal' | 'afastamento_disciplinar' | null {
+  if (isPlayerUnavailableDueToInjury(player)) return 'lesao';
+  if ((player.behavior?.personalLife.activeLeave?.matchesRemaining ?? 0) > 0) {
+    return 'licenca_pessoal';
+  }
+  if ((player.behavior?.personalLife.activeEffect?.unavailableRoundsRemaining ?? 0) > 0) {
+    return 'afastamento_disciplinar';
+  }
+  return null;
+}
+
+/**
+ * Pure read-only check for temporary non-medical unavailability (approved leave OR disciplinary/legal).
+ * Kept strictly separate from medical injury checks (isPlayerUnavailableDueToInjury).
+ */
 export function isPlayerUnavailableBehaviorally(player: Player): boolean {
-  return (player.behavior?.personalLife.activeEffect?.unavailableRoundsRemaining ?? 0) > 0;
+  return (
+    (player.behavior?.personalLife.activeEffect?.unavailableRoundsRemaining ?? 0) > 0 ||
+    (player.behavior?.personalLife.activeLeave?.matchesRemaining ?? 0) > 0
+  );
+}
+
+/**
+ * Determines who the player approaches, whether personal details are disclosed,
+ * and whether the request requires direct CEO approval (respecting department autonomy).
+ */
+export function resolvePersonalLeaveRouting(
+  player: Player,
+  reason: PersonalLeaveReason,
+  urgency: PersonalLeaveUrgency,
+  requestedMatches: number,
+): {
+  recipient: PersonalLeaveRecipient;
+  disclosedReason: boolean;
+  requiresCEODecision: boolean;
+  privacy: PersonalEventPrivacyLevel;
+  playerMessage: string;
+} {
+  const traits = getPersonalityTraits(player);
+  const trust = player.behavior?.coachRelation.trust ?? 62;
+  const isYouth = player.squadLevel === 'youth';
+
+  // Reserved or low-trust players may withhold personal details
+  const disclosedReason =
+    reason === 'motivo_pessoal_sigiloso'
+      ? false
+      : traits.sociability >= 40 || trust >= 52 || urgency === 'critica';
+
+  const requiresCEODecision =
+    requestedMatches >= 3 || urgency === 'critica' || reason === 'falecimento_familiar';
+
+  let recipient: PersonalLeaveRecipient;
+  if (isYouth && !requiresCEODecision) {
+    recipient = 'diretor_base';
+  } else if (requiresCEODecision || (trust >= 74 && traits.sociability >= 60)) {
+    recipient = 'ceo';
+  } else if (requestedMatches <= 1 && urgency !== 'alta') {
+    recipient = 'treinador';
+  } else {
+    recipient = 'diretor_futebol';
+  }
+
+  const privacy: PersonalEventPrivacyLevel =
+    !disclosedReason || reason === 'saude_familiar' || reason === 'motivo_pessoal_sigiloso'
+      ? 'privado'
+      : reason === 'mudanca_emergencia'
+        ? 'clube'
+        : 'clube';
+
+  const reasonText = disclosedReason
+    ? PERSONAL_LEAVE_LABELS[reason].toLowerCase()
+    : 'um assunto pessoal que prefiro manter em reserva';
+  const tonePrefix =
+    trust >= 70
+      ? 'Tenho total confiança no clube, por isso estou sendo transparente:'
+      : traits.sociability < 44
+        ? 'Com todo respeito e discrição,'
+        : 'Gostaria de alinhar um pedido com o clube:';
+
+  const playerMessage = `${tonePrefix} solicito ${requestedMatches} partida(s) de ${reasonText}.`;
+
+  return {
+    recipient,
+    disclosedReason,
+    requiresCEODecision,
+    privacy,
+    playerMessage,
+  };
+}
+
+/**
+ * Creates a personal leave request without applying any punishment, morale loss,
+ * or contractual penalty. Prevents duplicate pending requests and overlapping leaves.
+ */
+export function createPersonalLeaveRequest(
+  state: GameState,
+  playerId: string,
+  params: {
+    reason: PersonalLeaveReason;
+    urgency: PersonalLeaveUrgency;
+    requestedMatches: number;
+    requestedTrainingDays?: number;
+    startRound?: number;
+    recipientOverride?: PersonalLeaveRecipient;
+    discloseReasonOverride?: boolean;
+    privacyOverride?: PersonalEventPrivacyLevel;
+  },
+): {
+  state: GameState;
+  created: boolean;
+  request?: PersonalLeaveRequest;
+  error?: string;
+} {
+  const migrated = migrateBehavioralSystemState(state);
+  const system = migrated.behaviorSystem;
+  const player = migrated.players[playerId];
+  const userClub = migrated.clubs[migrated.userClubId];
+  if (!system || !player || !player.behavior || !userClub) {
+    return { state: migrated, created: false, error: 'Atleta indisponível.' };
+  }
+
+  if (isPlayerOnApprovedLeave(player)) {
+    return { state: migrated, created: false, error: 'Atleta já possui uma licença pessoal ativa.' };
+  }
+
+  const existingPending = (system.leaveRequests || []).find(
+    (r) => r.playerId === playerId && r.status === 'pendente',
+  );
+  if (existingPending) {
+    return { state: migrated, created: false, error: 'Já existe uma solicitação de licença pendente para este atleta.' };
+  }
+
+  const requestedMatches = Math.max(1, Math.min(8, Math.round(params.requestedMatches)));
+  const requestedTrainingDays = Math.max(
+    1,
+    Math.min(24, Math.round(params.requestedTrainingDays ?? requestedMatches * 3)),
+  );
+  const startRound = params.startRound ?? migrated.currentRound;
+  const routing = resolvePersonalLeaveRouting(player, params.reason, params.urgency, requestedMatches);
+  const disclosedReason =
+    params.discloseReasonOverride !== undefined
+      ? params.discloseReasonOverride && params.reason !== 'motivo_pessoal_sigiloso'
+      : routing.disclosedReason;
+  const privacy: PersonalEventPrivacyLevel =
+    params.privacyOverride ?? (disclosedReason ? routing.privacy : 'privado');
+
+  const request: PersonalLeaveRequest = {
+    id: `leave_${migrated.season}_${migrated.currentRound}_${playerId}_${params.reason}`,
+    playerId,
+    playerName: player.name,
+    clubId: userClub.id,
+    reason: disclosedReason ? params.reason : 'motivo_pessoal_sigiloso',
+    disclosedReason,
+    urgency: params.urgency,
+    requestedMatches,
+    requestedTrainingDays,
+    requestedSeason: migrated.season,
+    requestedRound: migrated.currentRound,
+    startRound,
+    recipient: params.recipientOverride ?? routing.recipient,
+    requiresCEODecision: routing.requiresCEODecision,
+    privacy,
+    status: 'pendente',
+    playerMessage: routing.playerMessage,
+  };
+
+  // No morale loss, trust loss, or contractual penalty for requesting leave
+  const nextBehaviorSystem: ClubBehavioralSystemState = {
+    ...system,
+    leaveRequests: [request, ...(system.leaveRequests || [])],
+  };
+
+  return {
+    state: {
+      ...migrated,
+      behaviorSystem: nextBehaviorSystem,
+    },
+    created: true,
+    request,
+  };
+}
+
+/**
+ * Resolves a pending personal leave request: approve, negotiate duration, or refuse with justification.
+ * Respects club hierarchy (requiresCEODecision requests require 'ceo'), avoids double-counting
+ * overlapping absences, and publishes news strictly when justified and privacy permits.
+ */
+export function resolvePersonalLeaveRequest(
+  state: GameState,
+  requestId: string,
+  decision: {
+    action: 'aprovar' | 'negociar' | 'recusar';
+    decidedBy: PersonalLeaveRecipient;
+    approvedMatches?: number;
+    approvedTrainingDays?: number;
+    decisionNote?: string;
+    publishNews?: boolean;
+  },
+): {
+  state: GameState;
+  resolved: boolean;
+  request?: PersonalLeaveRequest;
+  newsArticle?: NewsArticle;
+  error?: string;
+} {
+  const migrated = migrateBehavioralSystemState(state);
+  const system = migrated.behaviorSystem;
+  const userClub = migrated.clubs[migrated.userClubId];
+  if (!system || !userClub) {
+    return { state: migrated, resolved: false, error: 'Sistema indisponível.' };
+  }
+
+  const req = (system.leaveRequests || []).find((r) => r.id === requestId && r.status === 'pendente');
+  if (!req) {
+    return { state: migrated, resolved: false, error: 'Solicitação de licença não encontrada ou já resolvida.' };
+  }
+
+  // Hierarchy enforcement: critical/extended leaves require CEO approval
+  if (req.requiresCEODecision && decision.decidedBy !== 'ceo') {
+    return {
+      state: migrated,
+      resolved: false,
+      error: 'Esta licença exige decisão direta do CEO.',
+    };
+  }
+
+  // Refusals must be grounded/justified
+  if (decision.action === 'recusar' && (!decision.decisionNote || decision.decisionNote.trim().length < 5)) {
+    return {
+      state: migrated,
+      resolved: false,
+      error: 'A recusa de licença pessoal precisa de justificativa fundamentada.',
+    };
+  }
+
+  const player = migrated.players[req.playerId];
+  if (!player || !player.behavior) {
+    return { state: migrated, resolved: false, error: 'Atleta indisponível.' };
+  }
+
+  const remainingRequests = (system.leaveRequests || []).filter((r) => r.id !== requestId);
+  const nextPlayers = { ...migrated.players };
+  let newsArticle: NewsArticle | undefined;
+  let updatedReq: PersonalLeaveRequest;
+
+  if (decision.action === 'recusar') {
+    const traits = getPersonalityTraits(player);
+    updatedReq = {
+      ...req,
+      status: 'recusada',
+      resolvedBy: decision.decidedBy,
+      decisionNote: decision.decisionNote!.trim(),
+      resolvedSeason: migrated.season,
+      resolvedRound: migrated.currentRound,
+    };
+    const trustDelta = req.urgency === 'critica' ? -8 : traits.professionalism >= 72 ? -2 : -4;
+    const nextRel = { ...player.behavior.coachRelation };
+    nextRel.trust = clamp(nextRel.trust + trustDelta, 5, 100);
+    const derived = deriveCoachRelationStatus(nextRel);
+    nextRel.status = derived.status;
+    nextRel.statusLabel = derived.statusLabel;
+
+    let updatedPlayer: Player = {
+      ...player,
+      behavior: {
+        ...player.behavior,
+        coachRelation: nextRel,
+      },
+    };
+    updatedPlayer = recordPlayerMemory(updatedPlayer, {
+      id: `mem_leave_ref_${req.id}`,
+      season: migrated.season,
+      round: migrated.currentRound,
+      kind: 'vida_pessoal',
+      summary: `Pedido de licença pessoal recusado com justificativa (${updatedReq.decisionNote}).`,
+      sentiment: req.urgency === 'critica' ? 'negativo' : 'neutro',
+      impactWeight: req.urgency === 'critica' ? 7 : 4,
+    });
+    nextPlayers[player.id] = updatedPlayer;
+  } else {
+    const approvedMatches = Math.max(
+      1,
+      Math.min(
+        8,
+        Math.round(
+          decision.action === 'negociar'
+            ? decision.approvedMatches ?? req.requestedMatches
+            : req.requestedMatches,
+        ),
+      ),
+    );
+    const approvedTrainingDays = Math.max(
+      1,
+      Math.min(
+        24,
+        Math.round(
+          decision.approvedTrainingDays ?? approvedMatches * 3,
+        ),
+      ),
+    );
+
+    // Avoid overlapping double-counted absences with existing medical injury
+    const existingInjuryRounds = player.activeInjury?.roundsRemaining ?? 0;
+    const effectiveAdditionalMatches = Math.max(0, approvedMatches - existingInjuryRounds);
+    const activeLeave: ActivePersonalLeave = {
+      requestId: req.id,
+      reason: req.reason,
+      label: PERSONAL_LEAVE_LABELS[req.reason],
+      privacy: req.privacy,
+      startedSeason: migrated.season,
+      startedRound: req.startRound,
+      matchesRemaining: effectiveAdditionalMatches,
+      trainingDaysRemaining: approvedTrainingDays,
+      totalMatchesApproved: approvedMatches,
+    };
+
+    updatedReq = {
+      ...req,
+      status: decision.action === 'negociar' ? 'negociada' : 'aprovada',
+      approvedMatches,
+      approvedTrainingDays,
+      endRound: req.startRound + approvedMatches - 1,
+      resolvedBy: decision.decidedBy,
+      decisionNote: decision.decisionNote?.trim(),
+      resolvedSeason: migrated.season,
+      resolvedRound: migrated.currentRound,
+    };
+
+    const nextRel = { ...player.behavior.coachRelation };
+    nextRel.trust = clamp(nextRel.trust + (decision.action === 'aprovar' ? 3 : 1), 5, 100);
+    const derived = deriveCoachRelationStatus(nextRel);
+    nextRel.status = derived.status;
+    nextRel.statusLabel = derived.statusLabel;
+
+    let updatedPlayer: Player = {
+      ...player,
+      morale: clamp(player.morale + 2, 18, 99),
+      behavior: {
+        ...player.behavior,
+        coachRelation: nextRel,
+        personalLife: {
+          ...player.behavior.personalLife,
+          activeLeave,
+        },
+        currentSituationTag: activeLeave.label,
+      },
+    };
+    updatedPlayer = recordPlayerMemory(updatedPlayer, {
+      id: `mem_leave_app_${req.id}`,
+      season: migrated.season,
+      round: migrated.currentRound,
+      kind: 'vida_pessoal',
+      summary:
+        decision.action === 'negociar'
+          ? `Clube negociou licença pessoal (${approvedMatches} partida(s)).`
+          : `Clube aprovou licença pessoal (${approvedMatches} partida(s)).`,
+      sentiment: 'positivo',
+      impactWeight: 6,
+    });
+    nextPlayers[player.id] = updatedPlayer;
+
+    // Publish news ONLY when justified, disclosed, and privacy permits (never for private/undisclosed reasons)
+    const canPublish =
+      Boolean(decision.publishNews || req.privacy === 'publico') &&
+      req.disclosedReason &&
+      req.privacy !== 'privado' &&
+      req.reason !== 'motivo_pessoal_sigiloso' &&
+      req.reason !== 'saude_familiar';
+
+    if (canPublish) {
+      newsArticle = createBehavioralNewsArticle({
+        id: `news_leave_${req.id}`,
+        season: migrated.season,
+        round: migrated.currentRound,
+        category: 'diretoria',
+        headline: `${userClub.shortName} libera ${player.name} em licença pessoal (${approvedMatches} ${approvedMatches === 1 ? 'partida' : 'partidas'})`,
+        summary: `A diretoria autorizou a liberação temporária de ${player.name} por ${PERSONAL_LEAVE_LABELS[req.reason].toLowerCase()}, respeitando o período acordado.`,
+        relatedClubId: userClub.id,
+        relatedPlayerId: player.id,
+        privacy: req.privacy === 'publico' ? 'publico' : 'imprensa',
+        verificationStatus: 'fato_confirmado',
+      });
+    }
+  }
+
+  const nextNewsFeed = newsArticle
+    ? prependNewsArticles(migrated.newsFeed, [newsArticle])
+    : migrated.newsFeed;
+  const nextBehaviorSystem: ClubBehavioralSystemState = {
+    ...system,
+    leaveRequests: remainingRequests,
+    leaveHistory: [updatedReq, ...(system.leaveHistory || [])].slice(0, MAX_LEAVE_HISTORY),
+    processedEventIds: newsArticle
+      ? Array.from(new Set([...system.processedEventIds, newsArticle.id])).slice(-80)
+      : system.processedEventIds,
+  };
+
+  return {
+    state: {
+      ...migrated,
+      players: nextPlayers,
+      newsFeed: nextNewsFeed,
+      behaviorSystem: nextBehaviorSystem,
+    },
+    resolved: true,
+    request: updatedReq,
+    newsArticle,
+  };
 }
 
 /**
@@ -1849,31 +2295,60 @@ export function applyPersonalLifeEvent(
     evKind === 'infracao_transito';
 
   const unavailableRounds =
-    evKind === 'ocorrencia_criminal' || evKind === 'agressao_violencia'
-      ? legalStatus === 'condenacao'
-        ? 8
-        : legalStatus === 'acusacao'
-          ? 1
-          : 0
-      : evKind === 'infracao_transito'
+    legalStatus === 'arquivado'
+      ? 0
+      : evKind === 'ocorrencia_criminal' || evKind === 'agressao_violencia'
         ? legalStatus === 'condenacao'
-          ? 2
+          ? 8
           : legalStatus === 'acusacao'
             ? 1
             : 0
-        : spec.unavailableRounds ?? 0;
+        : evKind === 'infracao_transito'
+          ? legalStatus === 'condenacao'
+            ? 2
+            : legalStatus === 'acusacao'
+              ? 1
+              : 0
+          : spec.unavailableRounds ?? 0;
 
-  // Protect against premature reputational, behavioral, or sporting penalties before confirmation
-  const legalScale = !isLegalEvent || legalStatus === 'nenhum' || legalStatus === 'condenacao'
-    ? 1
-    : legalStatus === 'acusacao'
-      ? 0.35
-      : legalStatus === 'investigacao'
-        ? 0.15
-        : 0; // 'suspeita': no reputational/trust penalty before facts are confirmed
+  // Protect against premature reputational, behavioral, family, focus, or sporting penalties before confirmation
+  const legalScale =
+    !isLegalEvent || legalStatus === 'nenhum' || legalStatus === 'condenacao'
+      ? 1
+      : legalStatus === 'acusacao'
+        ? 0.35
+        : legalStatus === 'investigacao'
+          ? 0.15
+          : 0; // 'suspeita' and 'arquivado': no reputational/trust penalty
+
+  const focusScale =
+    !isLegalEvent || legalStatus === 'nenhum' || legalStatus === 'condenacao'
+      ? 1
+      : legalStatus === 'acusacao'
+        ? 0.5
+        : legalStatus === 'investigacao'
+          ? 0.25
+          : legalStatus === 'suspeita'
+            ? 0.1
+            : 0;
+
+  const familyScale =
+    !isLegalEvent || legalStatus === 'nenhum' || legalStatus === 'condenacao'
+      ? 1
+      : legalStatus === 'acusacao'
+        ? 0.5
+        : legalStatus === 'investigacao'
+          ? 0.25
+          : 0;
 
   const effectivePublicImageDelta = Math.round(spec.publicImageDelta * legalScale);
-  const effectiveBehaviorImpact = Math.round(spec.behaviorImpact * legalScale);
+  // No trust loss during unconfirmed suspicion/investigation/dismissal
+  const effectiveBehaviorImpact =
+    isLegalEvent && (legalStatus === 'suspeita' || legalStatus === 'investigacao' || legalStatus === 'arquivado')
+      ? 0
+      : Math.round(spec.behaviorImpact * legalScale);
+  const effectiveFocusModifier = Number((spec.focusModifier * focusScale).toFixed(4));
+  const effectiveFamilyStabilityDelta = Math.round(spec.familyStabilityDelta * familyScale);
   const effectiveMoraleModifier =
     !isLegalEvent || legalStatus === 'nenhum' || legalStatus === 'condenacao'
       ? spec.moraleModifier
@@ -1881,22 +2356,24 @@ export function applyPersonalLifeEvent(
         ? Math.max(spec.moraleModifier, -3)
         : legalStatus === 'investigacao'
           ? Math.max(spec.moraleModifier, -2)
-          : -1;
+          : legalStatus === 'suspeita'
+            ? -1
+            : 0;
 
   const activeEffect: ActivePersonalLifeEffect = {
     kind: evKind,
     label: spec.label,
     summary,
-    sentiment: spec.sentiment,
-    focusModifier: spec.focusModifier,
+    sentiment: legalStatus === 'arquivado' ? 'neutro' : spec.sentiment,
+    focusModifier: effectiveFocusModifier,
     moraleModifier: effectiveMoraleModifier,
-    roundsRemaining: Math.max(spec.durationRounds, unavailableRounds),
+    roundsRemaining: legalStatus === 'arquivado' ? 0 : Math.max(spec.durationRounds, unavailableRounds),
     startedSeason: season,
     startedRound: round,
     category: spec.category,
     privacy,
     legalStatus,
-    familyStabilityImpact: spec.familyStabilityDelta,
+    familyStabilityImpact: effectiveFamilyStabilityDelta,
     behaviorImpact: effectiveBehaviorImpact,
     publicImageImpact: effectivePublicImageDelta,
     unavailableRoundsRemaining: unavailableRounds > 0 ? unavailableRounds : undefined,
@@ -1943,8 +2420,8 @@ export function applyPersonalLifeEvent(
         : evKind === 'mudanca_residencia'
           ? clamp(prevLife.cityAdaptation + 5, 0, 100)
           : prevLife.cityAdaptation,
-    familyStability: clamp(prevLife.familyStability + spec.familyStabilityDelta, 10, 100),
-    activeEffect,
+    familyStability: clamp(prevLife.familyStability + effectiveFamilyStabilityDelta, 10, 100),
+    activeEffect: legalStatus === 'arquivado' ? null : activeEffect,
     lastEventSeason: season,
     lastEventRound: round,
     recentEventSummary: summary,
@@ -1985,7 +2462,7 @@ export function applyPersonalLifeEvent(
       ...player.behavior,
       coachRelation: nextCoachRel,
       personalLife: nextLife,
-      currentSituationTag: spec.label,
+      currentSituationTag: legalStatus === 'arquivado' ? 'Integrado ao grupo' : spec.label,
     },
   };
 
@@ -2140,13 +2617,15 @@ export function advanceBehavioralRound(state: GameState, completedRound: number)
     }
   };
 
-  // Inspect user's match from completedRound (if any)
-  const userFixture = migrated.fixtures.find(
+  // Inspect user's match(es) from completedRound (supports irregular calendars & doubleheaders)
+  const userFixtures = migrated.fixtures.filter(
     (f) =>
       f.round === completedRound &&
       f.played &&
       (f.homeClubId === userClub.id || f.awayClubId === userClub.id),
   );
+  const userMatchesPlayed = userFixtures.length;
+  const userFixture = userFixtures[userFixtures.length - 1];
   const userIsHome = userFixture ? userFixture.homeClubId === userClub.id : false;
   const userGoals = userFixture ? (userIsHome ? userFixture.homeGoals ?? 0 : userFixture.awayGoals ?? 0) : 0;
   const oppGoals = userFixture ? (userIsHome ? userFixture.awayGoals ?? 0 : userFixture.homeGoals ?? 0) : 0;
@@ -2199,6 +2678,7 @@ export function advanceBehavioralRound(state: GameState, completedRound: number)
   const userMedSupport = resolveClubMedicalSupport(migrated, userClub.id);
 
   // 1. Update each player's coach relationship, promises, personal life cooldown, and personality-driven morale
+  const completedLeaveIds = new Set<string>();
   for (const rawPlayer of userActivePlayers) {
     let p = nextPlayers[rawPlayer.id];
     if (!p?.behavior) continue;
@@ -2227,11 +2707,9 @@ export function advanceBehavioralRound(state: GameState, completedRound: number)
       const remaining = life.activeEffect.roundsRemaining - 1;
       const prevUnavailable = life.activeEffect.unavailableRoundsRemaining ?? 0;
       const nextUnavailable =
-        prevUnavailable > 0
-          ? userOutcome !== 'none'
-            ? prevUnavailable - 1
-            : prevUnavailable
-          : 0;
+        prevUnavailable > 0 && userMatchesPlayed > 0
+          ? Math.max(0, prevUnavailable - userMatchesPlayed)
+          : prevUnavailable;
       if (remaining > 0 || nextUnavailable > 0) {
         life.activeEffect = {
           ...life.activeEffect,
@@ -2239,10 +2717,42 @@ export function advanceBehavioralRound(state: GameState, completedRound: number)
           unavailableRoundsRemaining: nextUnavailable > 0 ? nextUnavailable : undefined,
         };
       } else {
-        if (life.activeEffect.category === 'disciplinar' && life.activeLegalStatus !== 'condenacao') {
+        // Expired unconfirmed suspicion/investigation resolves neutrally (never auto-escalates to conviction)
+        if (
+          life.activeEffect.legalStatus === 'suspeita' ||
+          life.activeEffect.legalStatus === 'investigacao'
+        ) {
+          life.activeLegalStatus = 'arquivado';
+        } else if (
+          life.activeEffect.category === 'disciplinar' &&
+          life.activeLegalStatus !== 'condenacao'
+        ) {
           life.activeLegalStatus = 'nenhum';
         }
         life.activeEffect = null;
+      }
+    }
+
+    // Active approved personal leave tick (distinct from injury/suspension/indiscipline)
+    if (life.activeLeave) {
+      const prevLeaveMatches = life.activeLeave.matchesRemaining;
+      const nextLeaveMatches =
+        prevLeaveMatches > 0 && userMatchesPlayed > 0
+          ? Math.max(0, prevLeaveMatches - userMatchesPlayed)
+          : prevLeaveMatches;
+      const prevTrainingDays = life.activeLeave.trainingDaysRemaining;
+      const trainingStep = userMatchesPlayed > 0 ? userMatchesPlayed * 3 : 1;
+      const nextTrainingDays = Math.max(0, prevTrainingDays - trainingStep);
+
+      if (nextLeaveMatches > 0 || nextTrainingDays > 0) {
+        life.activeLeave = {
+          ...life.activeLeave,
+          matchesRemaining: nextLeaveMatches,
+          trainingDaysRemaining: nextTrainingDays,
+        };
+      } else {
+        completedLeaveIds.add(life.activeLeave.requestId);
+        life.activeLeave = null;
       }
     }
 
@@ -2640,8 +3150,9 @@ export function advanceBehavioralRound(state: GameState, completedRound: number)
   // 2. Controlled Personal Life Event Generator (natural frequency; absence of events is normal)
   let lastPersonalEventRound = system.lastPersonalEventRound;
   const roundsSincePersonal = completedRound - lastPersonalEventRound;
+  const isPersonalWindowRound = completedRound >= 3 && (completedRound - 3) % 5 === 0;
   const shouldRollPersonal =
-    completedRound >= 2 && (roundsSincePersonal >= 4 || roundsSincePersonal < 0) && rng() < 0.36;
+    isPersonalWindowRound && (roundsSincePersonal >= 6 || roundsSincePersonal < 0) && rng() < 0.25;
 
   if (shouldRollPersonal && userActivePlayers.length > 0) {
     const eligiblePlayers = userActivePlayers
@@ -2652,7 +3163,7 @@ export function advanceBehavioralRound(state: GameState, completedRound: number)
         const cooledDown =
           !life.lastEventSeason ||
           life.lastEventSeason < migrated.season ||
-          completedRound - (life.lastEventRound || 0) >= 16;
+          completedRound - (life.lastEventRound || 0) >= 18;
         return cooledDown;
       });
 
@@ -2703,8 +3214,8 @@ export function advanceBehavioralRound(state: GameState, completedRound: number)
     }
   }
 
-  // 2b. Ultra-rare Disciplinary / Behavioral Occurrence check (strictly gated by personality & history)
-  if (completedRound >= 5 && rng() < 0.025 && userSeniorPlayers.length > 0) {
+  // 2b. Rare Sporting Disciplinary Occurrence check (separated from legal/criminal cases)
+  if (completedRound >= 5 && rng() < 0.0022 && userSeniorPlayers.length > 0) {
     const discCandidates = userSeniorPlayers
       .map((p) => nextPlayers[p.id])
       .filter((p) => p && !p.behavior?.personalLife.activeEffect);
@@ -2744,8 +3255,22 @@ export function advanceBehavioralRound(state: GameState, completedRound: number)
     }
   }
 
-  // 2c. Extremely rare Legal Occurrence check (completely independent from personality traits)
-  if (completedRound >= 6 && rng() < 0.0015 && userSeniorPlayers.length > 0) {
+  // 2c. Extremely rare Legal Occurrence check:
+  // Global per-club probability (~0.02%/round => < 0.8% per club per season, NEVER multiplied by squad size),
+  // completely independent from personality traits, with club-wide consecutive-season cooldown.
+  const clubHadRecentLegalEvent = userSeniorPlayers.some((p) =>
+    (nextPlayers[p.id]?.behavior?.personalLife.eventHistory || []).some(
+      (h) =>
+        (h.kind === 'ocorrencia_criminal' || h.kind === 'agressao_violencia') &&
+        migrated.season - h.season <= 1,
+    ),
+  );
+  if (
+    completedRound >= 6 &&
+    !clubHadRecentLegalEvent &&
+    rng() < 0.0002 &&
+    userSeniorPlayers.length > 0
+  ) {
     const legalPicked = pickUltraRareLegalEvent(
       userSeniorPlayers.map((p) => nextPlayers[p.id]).filter(Boolean),
       migrated.season,
@@ -3114,6 +3639,12 @@ export function advanceBehavioralRound(state: GameState, completedRound: number)
       lastPersonalEventRound,
       lastAgentOutreachRound,
       processedEventIds: Array.from(processedIds).slice(-90),
+      leaveRequests: system.leaveRequests || [],
+      leaveHistory: (system.leaveHistory || []).map((entry) =>
+        completedLeaveIds.has(entry.id)
+          ? { ...entry, status: 'concluida' as const }
+          : entry,
+      ),
     },
   };
 }

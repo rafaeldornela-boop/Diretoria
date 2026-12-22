@@ -8,6 +8,7 @@ import {
 import {
   advanceBehavioralRound,
   advanceChainedDialogueTurn,
+  applyPersonalLifeEvent,
   computeMatchBehavioralModifiers,
   getBehavioralRenewalModifiers,
   getPlayerBehavioralOverview,
@@ -227,23 +228,56 @@ test('3. Dressing room dynamics (mentorship, friendships, conflicts & mediation)
 
 test('4, 6 & 7. Multi-round simulation generates controlled personal life events, agent outreaches, and deduplicated news', () => {
   let state = createNewGameState('corinthians');
-  let personalEventsSeen = 0;
+  const seenPersonalEventIds = new Set<string>();
   let agentOutreachesSeen = 0;
 
   for (let r = 0; r < 10; r++) {
     state = advanceRoundAndSimulateOthers(state);
-    const activeLifeNow = Object.values(state.players).filter(
-      (p) => p.clubId === state.userClubId && p.behavior?.personalLife.activeEffect,
-    ).length;
-    if (activeLifeNow > 0) personalEventsSeen++;
+    for (const p of Object.values(state.players)) {
+      if (p.clubId !== state.userClubId) continue;
+      for (const rec of p.behavior?.personalLife.eventHistory || []) {
+        seenPersonalEventIds.add(rec.id);
+      }
+    }
     if ((state.behaviorSystem?.agentOutreaches.length || 0) > 0) agentOutreachesSeen++;
   }
 
-  assert.ok(personalEventsSeen >= 1, 'Expected at least 1 controlled personal life event over 10 rounds');
+  // Under calibrated realistic frequency (~1.44 common events per 38-round season, 13.48% empty seasons),
+  // 0 events in a 10-round slice is normal; ensure sparsity (no spam) instead of forcing an event.
+  assert.ok(
+    seenPersonalEventIds.size <= 2,
+    `Expected sparse personal life events over 10 rounds (0..2), got ${seenPersonalEventIds.size}`,
+  );
   assert.ok(agentOutreachesSeen >= 1, 'Expected at least 1 proactive agent outreach over 10 rounds');
 
-  // Verify news feed has zero duplicate IDs
-  const ids = state.newsFeed.map((n) => n.id);
+  // Deterministically verify personal life event generation, effects, memory, and history
+  const targetPlayer = Object.values(state.players).find(
+    (p) => p.clubId === state.userClubId && isSeniorSquadPlayer(p),
+  )!;
+  const prevMorale = targetPlayer.morale;
+  const prevStability = targetPlayer.behavior!.personalLife.familyStability;
+  const eventRes = applyPersonalLifeEvent(state, targetPlayer.id, 'conquista_pessoal', {
+    round: state.currentRound,
+  });
+  assert.equal(eventRes.applied, true, 'Deterministic personal life event must apply cleanly');
+  const updatedTarget = eventRes.state.players[targetPlayer.id];
+  assert.equal(updatedTarget.behavior!.personalLife.activeEffect?.kind, 'conquista_pessoal');
+  assert.ok(updatedTarget.morale >= prevMorale, 'Positive personal milestone should preserve or boost morale');
+  assert.ok(
+    updatedTarget.behavior!.personalLife.familyStability >= prevStability,
+    'Positive personal milestone should preserve or boost family stability',
+  );
+  assert.ok(
+    updatedTarget.behavior!.memories.some((m) => m.kind === 'vida_pessoal'),
+    'Personal life event must record a memory entry',
+  );
+  assert.ok(
+    (updatedTarget.behavior!.personalLife.eventHistory || []).some((h) => h.kind === 'conquista_pessoal'),
+    'Personal life event must be persisted in eventHistory',
+  );
+
+  // Verify news feed has zero duplicate IDs (including after deterministic personal event)
+  const ids = eventRes.state.newsFeed.map((n) => n.id);
   assert.equal(new Set(ids).size, ids.length, 'News feed must never contain duplicate article IDs');
 
   // Test responding to an agent outreach updates agentRelations

@@ -6,6 +6,7 @@ import {
   startNextSeason,
 } from './seasonEngine';
 import {
+  advanceBehavioralRound,
   applyPersonalLifeEvent,
   evaluatePersonalDisclosureReadiness,
   getPlayerBehavioralOverview,
@@ -432,4 +433,121 @@ test('13. unavailableRoundsRemaining decrements strictly after played match roun
   // Round 2: player misses 2nd match, counter clears to undefined (0)
   state = advanceRoundAndSimulateOthers(state);
   assert.equal(isPlayerUnavailableBehaviorally(state.players[starterId]), false);
+});
+
+test('14. Short-handed squad (< 11 eligible) NEVER falls back to behaviorally unavailable players on pitch or bench', () => {
+  const base = createNewGameState('flamengo');
+  const club = base.clubs[base.userClubId];
+  const seniors = Object.values(base.players).filter(
+    (p) => p.clubId === club.id && isSeniorSquadPlayer(p),
+  );
+  assert.ok(seniors.length > 10);
+
+  // Leave only 9 eligible seniors by making the rest behaviorally unavailable
+  let s = structuredClone(base);
+  const eligibleIds = new Set(seniors.slice(0, 9).map((p) => p.id));
+  const unavailableIds = new Set<string>();
+  for (const p of seniors.slice(9)) {
+    const res = applyPersonalLifeEvent(s, p.id, 'problema_alcool_indisciplina', { round: s.currentRound });
+    s = res.state;
+    s.players[p.id].behavior!.personalLife.activeEffect!.unavailableRoundsRemaining = 2;
+    unavailableIds.add(p.id);
+  }
+
+  const clubSquad = Object.values(s.players).filter((p) => p.clubId === club.id);
+  const auto = autoPickBestLineup(clubSquad, club.tactics.formation);
+  assert.equal(auto.starterIds.length, 9, 'Must play short-handed with only 9 eligible players');
+  assert.equal(auto.benchIds.length, 0, 'Bench must not include unavailable players');
+  for (const id of [...auto.starterIds, ...auto.benchIds]) {
+    assert.ok(!unavailableIds.has(id), `Unavailable player ${id} must never be selected in autoPickBestLineup`);
+    assert.ok(eligibleIds.has(id));
+  }
+
+  const delegated = selectDelegatedCoachLineup({
+    clubId: club.id,
+    squadPlayers: clubSquad,
+    formation: club.tactics.formation,
+    coach: s.owner.coach,
+    season: s.season,
+    round: s.currentRound,
+    worldSeed: s.worldSeed,
+  });
+  for (const id of [...delegated.starterIds, ...delegated.benchIds]) {
+    assert.ok(!unavailableIds.has(id), `Unavailable player ${id} must never be selected in selectDelegatedCoachLineup`);
+  }
+
+  const fx = s.fixtures.find(
+    (f) => f.round === s.currentRound && (f.homeClubId === club.id || f.awayClubId === club.id),
+  );
+  if (fx) {
+    const sim = simulateMatch(fx, s.clubs, s.players, {
+      season: s.season,
+      worldSeed: s.worldSeed,
+      includeFullReport: true,
+    });
+    for (const badId of unavailableIds) {
+      const rp = sim.report?.players[badId];
+      assert.ok(!rp || rp.minutes === 0, `Unavailable player ${badId} must not play in simulateMatch`);
+    }
+  }
+});
+
+test('15. Irregular calendar: 0 matches played does not decrement, 2 matches in same round decrements by 2', () => {
+  const base = createNewGameState('corinthians');
+  const club = base.clubs[base.userClubId];
+  const starterId = club.tactics.starterIds[0];
+
+  const withEvent = applyPersonalLifeEvent(base, starterId, 'problema_alcool_indisciplina', { round: 1 });
+  let s = withEvent.state;
+  s.players[starterId].behavior!.personalLife.activeEffect!.unavailableRoundsRemaining = 3;
+
+  // Bye round (no played fixtures for user club on round 99) -> counter stays 3
+  s = advanceBehavioralRound(s, 99);
+  assert.equal(
+    s.players[starterId].behavior!.personalLife.activeEffect!.unavailableRoundsRemaining,
+    3,
+    'Round with 0 matches played must not decrement unavailability',
+  );
+
+  // Doubleheader: 2 played fixtures for user club on round 1 -> decrements 3 -> 1
+  const existingFx = s.fixtures.find(
+    (f) => f.homeClubId === club.id || f.awayClubId === club.id,
+  )!;
+  const fx1 = { ...existingFx, id: 'fx_dh_1', round: 1, played: true, homeGoals: 1, awayGoals: 0 };
+  const fx2 = { ...existingFx, id: 'fx_dh_2', round: 1, played: true, homeGoals: 2, awayGoals: 1 };
+  s = { ...s, fixtures: [fx1, fx2] };
+  s = advanceBehavioralRound(s, 1);
+  assert.equal(
+    s.players[starterId].behavior!.personalLife.activeEffect!.unavailableRoundsRemaining,
+    1,
+    'Round with 2 played matches must decrement unavailability by 2',
+  );
+});
+
+test('16. Expired suspeita/investigacao archives cleanly without auto-escalating to condenacao', () => {
+  const base = createNewGameState('sao-paulo');
+  const p = getFirstSenior(base);
+
+  const baseFamily = base.players[p.id].behavior!.personalLife.familyStability;
+  const baseTrust = base.players[p.id].behavior!.coachRelation.trust;
+  const baseImg = base.players[p.id].behavior!.personalLife.publicImage ?? 75;
+
+  const sus = applyPersonalLifeEvent(base, p.id, 'ocorrencia_criminal', {
+    round: 2,
+    legalStatus: 'suspeita',
+    privacy: 'imprensa',
+  });
+  let s = sus.state;
+  const susLife = s.players[p.id].behavior!.personalLife;
+  assert.equal(susLife.familyStability, baseFamily, 'Suspeita must not reduce familyStability');
+  assert.equal(susLife.publicImage ?? 75, baseImg, 'Suspeita must not reduce publicImage');
+  assert.equal(s.players[p.id].behavior!.coachRelation.trust, baseTrust, 'Suspeita must not reduce trust');
+  assert.equal(susLife.activeEffect!.focusModifier, -0.0045, 'Suspeita focus impact must be minimal (10%)');
+
+  // Force remaining to 1 and advance round -> should resolve to 'arquivado', NEVER 'condenacao'
+  s.players[p.id].behavior!.personalLife.activeEffect!.roundsRemaining = 1;
+  s = advanceBehavioralRound(s, 99);
+  assert.equal(s.players[p.id].behavior!.personalLife.activeEffect, null);
+  assert.equal(s.players[p.id].behavior!.personalLife.activeLegalStatus, 'arquivado');
+  assert.notEqual(s.players[p.id].behavior!.personalLife.activeLegalStatus, 'condenacao');
 });
