@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createNewGameState, advanceRoundAndSimulateOthers } from './seasonEngine';
 import {
   advanceBehavioralRound,
+  countUrgentBehavioralAlerts,
   createPersonalLeaveRequest,
   getPlayerUnavailabilityReason,
   isPlayerOnApprovedLeave,
@@ -387,4 +388,149 @@ test('9. Save/load serialization and legacy save migration preserve leave state 
   // Simulate full round progression without error
   const afterRound = advanceRoundAndSimulateOthers(reloaded);
   assert.equal(afterRound.players[p.id].behavior!.personalLife.activeLeave!.matchesRemaining, 1);
+});
+
+test('10. Rejects leave request for athletes not belonging to the user club', () => {
+  const base = createNewGameState('flamengo');
+  const otherClubPlayer = Object.values(base.players).find(
+    (p) => p.clubId && p.clubId !== base.userClubId,
+  )!;
+  assert.ok(otherClubPlayer, 'Expected a player from another club');
+
+  const res = createPersonalLeaveRequest(base, otherClubPlayer.id, {
+    reason: 'casamento',
+    urgency: 'media',
+    requestedMatches: 1,
+  });
+  assert.equal(res.created, false);
+  assert.ok(res.error && res.error.length > 5);
+});
+
+test('11. Future startRound is respected coherently in availability checks and round ticks', () => {
+  const base = createNewGameState('palmeiras');
+  const club = base.clubs[base.userClubId];
+  const starterId = club.tactics.starterIds[0];
+
+  const req = createPersonalLeaveRequest(base, starterId, {
+    reason: 'casamento',
+    urgency: 'media',
+    requestedMatches: 2,
+    startRound: base.currentRound + 2,
+  });
+  assert.equal(req.created, true);
+  let s = resolvePersonalLeaveRequest(req.state, req.request!.id, {
+    action: 'aprovar',
+    decidedBy: 'diretor_futebol',
+  }).state;
+
+  const targetStart = s.players[starterId].behavior!.personalLife.activeLeave!.startedRound;
+  // Before startRound: NOT unavailable and NOT on active leave yet
+  assert.equal(isPlayerOnApprovedLeave(s.players[starterId], targetStart - 1), false);
+  assert.equal(isPlayerUnavailableBehaviorally(s.players[starterId], targetStart - 1), false);
+  assert.equal(getPlayerUnavailabilityReason(s.players[starterId], targetStart - 1), null);
+
+  // Tick before startRound does NOT decrement matchesRemaining
+  s = advanceBehavioralRound(s, targetStart - 1);
+  assert.equal(s.players[starterId].behavior!.personalLife.activeLeave!.matchesRemaining, 2);
+
+  // On startRound: player IS unavailable
+  assert.equal(isPlayerOnApprovedLeave(s.players[starterId], targetStart), true);
+  assert.equal(isPlayerUnavailableBehaviorally(s.players[starterId], targetStart), true);
+  assert.equal(getPlayerUnavailabilityReason(s.players[starterId], targetStart), 'licenca_pessoal');
+});
+
+test('12. Leave matchesRemaining does NOT decrement while medical injury already blocks availability', () => {
+  const base = createNewGameState('corinthians');
+  const club = base.clubs[base.userClubId];
+  const starterId = club.tactics.starterIds[0];
+
+  const req = createPersonalLeaveRequest(base, starterId, {
+    reason: 'mudanca_emergencia',
+    urgency: 'media',
+    requestedMatches: 2,
+  });
+  let s = resolvePersonalLeaveRequest(req.state, req.request!.id, {
+    action: 'aprovar',
+    decidedBy: 'diretor_futebol',
+  }).state;
+
+  // Player gets injured AFTER leave approval while leave still has 2 matches remaining
+  s.players[starterId].activeInjury = {
+    id: `inj_overlap_${starterId}`,
+    family: 'muscular',
+    severity: 'incapacitating',
+    bodyArea: 'coxa',
+    label: 'Estiramento leve',
+    origin: 'training',
+    startedSeason: s.season,
+    startedRound: s.currentRound,
+    initialRounds: 2,
+    roundsRemaining: 2,
+    unavailableForMatch: true,
+    aggravationRisk: 0.2,
+  };
+
+  const fx = s.fixtures.find((f) => f.homeClubId === club.id || f.awayClubId === club.id)!;
+  s = {
+    ...s,
+    fixtures: [{ ...fx, id: 'fx_inj_ov_1', round: s.currentRound, played: true, homeGoals: 1, awayGoals: 0 }],
+  };
+  s = advanceBehavioralRound(s, s.currentRound);
+  assert.equal(
+    s.players[starterId].behavior!.personalLife.activeLeave!.matchesRemaining,
+    2,
+    'Leave must NOT decrement while player is already out injured',
+  );
+  assert.equal(getPlayerUnavailabilityReason(s.players[starterId], s.currentRound), 'lesao');
+
+  // Once injury clears, leave resumes decrementing normally
+  s.players[starterId].activeInjury = null;
+  s = advanceBehavioralRound(s, s.currentRound);
+  assert.equal(
+    s.players[starterId].behavior!.personalLife.activeLeave!.matchesRemaining,
+    1,
+    'Leave must decrement once injury clears',
+  );
+});
+
+test('13. Spontaneous leave generation works deterministically with alert counter integration and respects cooldown', () => {
+  const base = createNewGameState('flamengo');
+  let generated = 0;
+
+  for (let seedOffset = 0; seedOffset < 80 && generated === 0; seedOffset++) {
+    let s = structuredClone(base);
+    s.worldSeed = 50_000 + seedOffset * 97;
+    s.totalRounds = 38;
+    const oppId = Object.keys(s.clubs).find((id) => id !== s.userClubId)!;
+    for (let r = 1; r <= 38; r++) {
+      s.currentRound = r;
+      s.fixtures = [
+        {
+          id: `spont_fx_${r}`,
+          leagueId: s.clubs[s.userClubId].leagueId,
+          round: r,
+          homeClubId: s.userClubId,
+          awayClubId: oppId,
+          homeGoals: 1,
+          awayGoals: 0,
+          homeXg: 1.2,
+          awayXg: 0.8,
+          played: true,
+          events: [],
+        },
+      ];
+      s = advanceBehavioralRound(s, r);
+      const pending = (s.behaviorSystem?.leaveRequests || []).filter((lr) => lr.status === 'pendente');
+      if (pending.length > 0) {
+        generated += pending.length;
+        assert.ok(
+          countUrgentBehavioralAlerts(s) >= pending.length,
+          'Pending leave requests must be reflected in countUrgentBehavioralAlerts',
+        );
+        break;
+      }
+    }
+  }
+
+  assert.ok(generated >= 1, 'Expected at least 1 spontaneous leave request across 80 deterministic seasons');
 });

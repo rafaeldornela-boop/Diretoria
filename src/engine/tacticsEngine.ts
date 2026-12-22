@@ -270,12 +270,15 @@ export function getAdjustedSlotCoordinates(
 export function autoPickBestLineup(
   squadPlayers: Player[],
   formation: FormationKey,
+  currentRound?: number,
 ): { starterIds: string[]; benchIds: string[] } {
   const slots = FORMATION_SLOTS[formation];
   const senior = squadPlayers
     .filter((p) => isSeniorSquadPlayer(p))
     .sort((a, b) => b.overall - a.overall);
-  const behaviorEligible = senior.filter((p) => !isPlayerUnavailableBehaviorally(p));
+  const behaviorEligible = senior.filter(
+    (p) => !isPlayerUnavailableBehaviorally(p, currentRound),
+  );
   const healthy = behaviorEligible.filter((p) => !isPlayerUnavailableDueToInjury(p));
   // Never fall back to behaviorally unavailable players; play short-handed if < 11 eligible
   const available = healthy.length >= 11 ? healthy : behaviorEligible;

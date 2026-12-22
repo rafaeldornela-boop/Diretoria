@@ -156,6 +156,7 @@ import {
   countUrgentBehavioralAlerts,
   migrateBehavioralSystemState,
   onPlayerJoinedUserClub,
+  resolvePersonalLeaveRequest,
   startChainedDialogue,
 } from './engine/playerBehaviorEngine';
 import {
@@ -2189,6 +2190,13 @@ export default function App() {
                 getCareerSessionId={getCareerSessionId}
                 onInspectPlayer={setInspectedPlayer}
                 onOpenStaffMarket={handleOpenStaffManagement}
+                onResolveLeaveRequest={(requestId, decision) => {
+                  setGameState((prev) => {
+                    if (!prev) return prev;
+                    const res = resolvePersonalLeaveRequest(prev, requestId, decision);
+                    return res.resolved ? res.state : prev;
+                  });
+                }}
               />
             )}
 

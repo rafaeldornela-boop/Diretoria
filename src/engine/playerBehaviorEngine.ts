@@ -1704,9 +1704,11 @@ export const PERSONAL_LEAVE_LABELS: Record<PersonalLeaveReason, string> = {
  * Pure read-only check for an active approved personal leave.
  * Strictly distinct from medical injury, suspension, or disciplinary action.
  */
-export function isPlayerOnApprovedLeave(player: Player): boolean {
+export function isPlayerOnApprovedLeave(player: Player, currentRound?: number): boolean {
   const leave = player.behavior?.personalLife.activeLeave;
-  return Boolean(leave && (leave.matchesRemaining > 0 || leave.trainingDaysRemaining > 0));
+  if (!leave) return false;
+  if (currentRound !== undefined && currentRound < leave.startedRound) return false;
+  return leave.matchesRemaining > 0 || leave.trainingDaysRemaining > 0;
 }
 
 /**
@@ -1715,9 +1717,15 @@ export function isPlayerOnApprovedLeave(player: Player): boolean {
  */
 export function getPlayerUnavailabilityReason(
   player: Player,
+  currentRound?: number,
 ): 'lesao' | 'licenca_pessoal' | 'afastamento_disciplinar' | null {
   if (isPlayerUnavailableDueToInjury(player)) return 'lesao';
-  if ((player.behavior?.personalLife.activeLeave?.matchesRemaining ?? 0) > 0) {
+  const leave = player.behavior?.personalLife.activeLeave;
+  if (
+    leave &&
+    leave.matchesRemaining > 0 &&
+    (currentRound === undefined || currentRound >= leave.startedRound)
+  ) {
     return 'licenca_pessoal';
   }
   if ((player.behavior?.personalLife.activeEffect?.unavailableRoundsRemaining ?? 0) > 0) {
@@ -1730,10 +1738,16 @@ export function getPlayerUnavailabilityReason(
  * Pure read-only check for temporary non-medical unavailability (approved leave OR disciplinary/legal).
  * Kept strictly separate from medical injury checks (isPlayerUnavailableDueToInjury).
  */
-export function isPlayerUnavailableBehaviorally(player: Player): boolean {
+export function isPlayerUnavailableBehaviorally(player: Player, currentRound?: number): boolean {
+  const leave = player.behavior?.personalLife.activeLeave;
+  const leaveActive = Boolean(
+    leave &&
+      leave.matchesRemaining > 0 &&
+      (currentRound === undefined || currentRound >= leave.startedRound),
+  );
   return (
     (player.behavior?.personalLife.activeEffect?.unavailableRoundsRemaining ?? 0) > 0 ||
-    (player.behavior?.personalLife.activeLeave?.matchesRemaining ?? 0) > 0
+    leaveActive
   );
 }
 
@@ -1835,6 +1849,13 @@ export function createPersonalLeaveRequest(
   if (!system || !player || !player.behavior || !userClub) {
     return { state: migrated, created: false, error: 'Atleta indisponível.' };
   }
+  if (player.clubId !== userClub.id) {
+    return {
+      state: migrated,
+      created: false,
+      error: 'Apenas atletas pertencentes ao clube podem solicitar licença aqui.',
+    };
+  }
 
   if (isPlayerOnApprovedLeave(player)) {
     return { state: migrated, created: false, error: 'Atleta já possui uma licença pessoal ativa.' };
@@ -1852,7 +1873,10 @@ export function createPersonalLeaveRequest(
     1,
     Math.min(24, Math.round(params.requestedTrainingDays ?? requestedMatches * 3)),
   );
-  const startRound = params.startRound ?? migrated.currentRound;
+  const startRound = Math.max(
+    migrated.currentRound,
+    params.startRound ?? migrated.currentRound,
+  );
   const routing = resolvePersonalLeaveRouting(player, params.reason, params.urgency, requestedMatches);
   const disclosedReason =
     params.discloseReasonOverride !== undefined
@@ -2679,6 +2703,7 @@ export function advanceBehavioralRound(state: GameState, completedRound: number)
 
   // 1. Update each player's coach relationship, promises, personal life cooldown, and personality-driven morale
   const completedLeaveIds = new Set<string>();
+  let nextLeaveRequests = [...(system.leaveRequests || [])];
   for (const rawPlayer of userActivePlayers) {
     let p = nextPlayers[rawPlayer.id];
     if (!p?.behavior) continue;
@@ -2734,14 +2759,16 @@ export function advanceBehavioralRound(state: GameState, completedRound: number)
     }
 
     // Active approved personal leave tick (distinct from injury/suspension/indiscipline)
-    if (life.activeLeave) {
+    if (life.activeLeave && completedRound >= life.activeLeave.startedRound) {
+      const medicallyOut = isPlayerUnavailableDueToInjury(p);
       const prevLeaveMatches = life.activeLeave.matchesRemaining;
+      // Do NOT decrement leave matches while a medical injury already prevents the player from playing
       const nextLeaveMatches =
-        prevLeaveMatches > 0 && userMatchesPlayed > 0
+        prevLeaveMatches > 0 && userMatchesPlayed > 0 && !medicallyOut
           ? Math.max(0, prevLeaveMatches - userMatchesPlayed)
           : prevLeaveMatches;
       const prevTrainingDays = life.activeLeave.trainingDaysRemaining;
-      const trainingStep = userMatchesPlayed > 0 ? userMatchesPlayed * 3 : 1;
+      const trainingStep = medicallyOut ? 0 : userMatchesPlayed > 0 ? userMatchesPlayed * 3 : 1;
       const nextTrainingDays = Math.max(0, prevTrainingDays - trainingStep);
 
       if (nextLeaveMatches > 0 || nextTrainingDays > 0) {
@@ -3209,6 +3236,53 @@ export function advanceBehavioralRound(state: GameState, completedRound: number)
           if (result.situation) {
             addSituation(result.situation);
           }
+
+          // Spontaneous personal leave request tied to compatible personal life events
+          const leaveMap: Partial<
+            Record<
+              PersonalLifeEventKind,
+              {
+                reason: PersonalLeaveReason;
+                urgency: PersonalLeaveUrgency;
+                matches: number;
+                prob: number;
+              }
+            >
+          > = {
+            casamento: { reason: 'casamento', urgency: 'media', matches: 1, prob: 0.55 },
+            nascimento_filho: { reason: 'nascimento_adocao', urgency: 'alta', matches: 2, prob: 0.7 },
+            falecimento_familiar: { reason: 'falecimento_familiar', urgency: 'critica', matches: 2, prob: 0.85 },
+            problema_familiar: { reason: 'saude_familiar', urgency: 'alta', matches: 1, prob: 0.45 },
+            mudanca_residencia: { reason: 'mudanca_emergencia', urgency: 'baixa', matches: 1, prob: 0.2 },
+          };
+          const mappedLeave = leaveMap[evKind];
+          const recentLeaveForPlayer = [...nextLeaveRequests, ...(system.leaveHistory || [])].some(
+            (lr) =>
+              lr.playerId === chosen.id &&
+              lr.requestedSeason === migrated.season &&
+              completedRound - lr.requestedRound < 12,
+          );
+          if (mappedLeave && !recentLeaveForPlayer && rng() < mappedLeave.prob) {
+            const leaveState: GameState = {
+              ...migrated,
+              currentRound: completedRound,
+              players: nextPlayers,
+              behaviorSystem: {
+                ...system,
+                leaveRequests: nextLeaveRequests,
+                processedEventIds: Array.from(processedIds),
+              },
+            };
+            const createdLeave = createPersonalLeaveRequest(leaveState, chosen.id, {
+              reason: mappedLeave.reason,
+              urgency: mappedLeave.urgency,
+              requestedMatches: mappedLeave.matches,
+              startRound: completedRound + 1,
+            });
+            if (createdLeave.created && createdLeave.request) {
+              nextLeaveRequests = [createdLeave.request, ...nextLeaveRequests];
+            }
+          }
         }
       }
     }
@@ -3639,7 +3713,7 @@ export function advanceBehavioralRound(state: GameState, completedRound: number)
       lastPersonalEventRound,
       lastAgentOutreachRound,
       processedEventIds: Array.from(processedIds).slice(-90),
-      leaveRequests: system.leaveRequests || [],
+      leaveRequests: nextLeaveRequests,
       leaveHistory: (system.leaveHistory || []).map((entry) =>
         completedLeaveIds.has(entry.id)
           ? { ...entry, status: 'concluida' as const }
@@ -5120,7 +5194,8 @@ export function countUrgentBehavioralAlerts(state: GameState): number {
   if (!sys) return 0;
   const sits = sys.pendingSituations.filter((s) => !s.resolved).length;
   const outs = sys.agentOutreaches.filter((o) => o.status === 'pendente').length;
-  return sits + outs;
+  const leaves = (sys.leaveRequests || []).filter((r) => r.status === 'pendente').length;
+  return sits + outs + leaves;
 }
 
 export interface PlayerAIProposalExecutionResult {

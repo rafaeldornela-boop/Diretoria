@@ -902,6 +902,14 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                         {behOverview.activeLifeEffect.summary}
                       </div>
                     )}
+                    {player.behavior?.personalLife.activeLeave && (
+                      <div className="text-[11px] px-2 py-1 rounded border mt-1 bg-sky-50 border-sky-200 text-sky-800">
+                        <span className="font-semibold">Licença pessoal</span> ·{' '}
+                        {player.behavior.personalLife.activeLeave.label} (
+                        {player.behavior.personalLife.activeLeave.matchesRemaining} jogo(s) /{' '}
+                        {player.behavior.personalLife.activeLeave.trainingDaysRemaining} dia(s) de treino)
+                      </div>
+                    )}
                   </div>
                 </div>
 

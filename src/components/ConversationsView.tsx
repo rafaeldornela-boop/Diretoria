@@ -25,7 +25,11 @@ import {
   getTopicsForContact,
   hasTalkedThisRound,
 } from '../engine/presidentConversationEngine';
-import { getPlayerBehavioralOverview } from '../engine/playerBehaviorEngine';
+import {
+  getPlayerBehavioralOverview,
+  PERSONAL_LEAVE_LABELS,
+} from '../engine/playerBehaviorEngine';
+import type { PersonalLeaveRecipient } from '../types/game';
 import { CLUB_PRESIDENT_CONTACT_ID } from '../ai/presidentAI';
 import { TECHNICAL_MEETING_CONTACT_ID } from '../ai/staffAI';
 import { formatMoney } from '../utils/format';
@@ -66,6 +70,15 @@ interface ConversationsViewProps {
   getCareerSessionId?: () => number;
   onInspectPlayer: (player: Player) => void;
   onOpenStaffMarket: () => void;
+  onResolveLeaveRequest?: (
+    requestId: string,
+    decision: {
+      action: 'aprovar' | 'negociar' | 'recusar';
+      decidedBy: PersonalLeaveRecipient;
+      approvedMatches?: number;
+      decisionNote?: string;
+    },
+  ) => void;
 }
 
 const TONE_LABELS: Record<ConversationTone, { text: string; colorClass: string }> = {
@@ -73,6 +86,13 @@ const TONE_LABELS: Record<ConversationTone, { text: string; colorClass: string }
   estrategia: { text: 'Estratégia', colorClass: 'text-sky-700' },
   cobranca: { text: 'Cobrança', colorClass: 'text-amber-700' },
   beneficio: { text: 'Investimento', colorClass: 'text-emerald-700' },
+};
+
+const LEAVE_RECIPIENT_LABELS: Record<PersonalLeaveRecipient, string> = {
+  ceo: 'CEO',
+  treinador: 'Treinador',
+  diretor_futebol: 'Diretor de Futebol',
+  diretor_base: 'Diretor de Base',
 };
 
 export const ConversationsView: React.FC<ConversationsViewProps> = ({
@@ -87,6 +107,7 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
   getCareerSessionId,
   onInspectPlayer,
   onOpenStaffMarket,
+  onResolveLeaveRequest,
 }) => {
   const [category, setCategory] = useState<ConversationsViewTab>(
     initialTarget?.contactId === TECHNICAL_MEETING_CONTACT_ID
@@ -101,6 +122,8 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
   );
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [forceTraditionalAgentId, setForceTraditionalAgentId] = useState<string | null>(null);
+  const [leaveNegotiateMatches, setLeaveNegotiateMatches] = useState<Record<string, number>>({});
+  const [leaveRefusalNotes, setLeaveRefusalNotes] = useState<Record<string, string>>({});
   const feedRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -118,6 +141,10 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
   const pendingOutreaches = useMemo(
     () => (behaviorSys?.agentOutreaches || []).filter((o) => o.status === 'pendente'),
     [behaviorSys?.agentOutreaches],
+  );
+  const pendingLeaveRequests = useMemo(
+    () => (behaviorSys?.leaveRequests || []).filter((r) => r.status === 'pendente'),
+    [behaviorSys?.leaveRequests],
   );
 
   const sortedSeniorSquad = useMemo(() => {
@@ -339,7 +366,8 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
     });
   };
 
-  const totalPendingCount = pendingSituations.length + pendingOutreaches.length;
+  const totalPendingCount =
+    pendingSituations.length + pendingOutreaches.length + pendingLeaveRequests.length;
 
   return (
     <div className="space-y-5">
@@ -478,6 +506,114 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
                 <p className="text-[11px] text-slate-600 mt-0.5 line-clamp-2">{out.summary}</p>
               </button>
             ))}
+            {pendingLeaveRequests.map((req) => {
+              const negMatches = leaveNegotiateMatches[req.id] ?? req.requestedMatches;
+              const refusalNote = leaveRefusalNotes[req.id] ?? '';
+              const canDecideAs: PersonalLeaveRecipient = req.requiresCEODecision
+                ? 'ceo'
+                : req.recipient;
+              return (
+                <div
+                  key={req.id}
+                  className="md:col-span-2 bg-white border border-sky-200 rounded-lg px-3.5 py-3 space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-slate-900">
+                    <span className="truncate">
+                      Licença pessoal · {req.playerName} (
+                      {req.disclosedReason ? PERSONAL_LEAVE_LABELS[req.reason] : 'Motivo sigiloso'})
+                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 text-[10px] font-bold">
+                        {LEAVE_RECIPIENT_LABELS[req.recipient]}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-semibold">
+                        {req.requiresCEODecision ? 'Exige CEO' : 'Rotineira'}
+                      </span>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-slate-600">{req.playerMessage}</p>
+                  <div className="text-[10px] text-slate-500">
+                    Solicitado: {req.requestedMatches} partida(s) · Urgência: {req.urgency} · Início: R
+                    {req.startRound} · Privacidade: {req.privacy}
+                  </div>
+                  {onResolveLeaveRequest && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onResolveLeaveRequest(req.id, {
+                            action: 'aprovar',
+                            decidedBy: canDecideAs,
+                          })
+                        }
+                        className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold cursor-pointer"
+                      >
+                        Aprovar ({req.requestedMatches}j)
+                      </button>
+                      <div className="flex items-center gap-1">
+                        <input
+                          type="number"
+                          min={1}
+                          max={8}
+                          value={negMatches}
+                          aria-label={`Jogos negociados para ${req.playerName}`}
+                          onChange={(e) =>
+                            setLeaveNegotiateMatches((prev) => ({
+                              ...prev,
+                              [req.id]: Math.max(1, Math.min(8, Number(e.target.value) || 1)),
+                            }))
+                          }
+                          className="w-12 px-1.5 py-1 border border-slate-200 rounded text-[11px] text-center"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onResolveLeaveRequest(req.id, {
+                              action: 'negociar',
+                              decidedBy: canDecideAs,
+                              approvedMatches: negMatches,
+                              decisionNote: `Duração negociada para ${negMatches} partida(s).`,
+                            })
+                          }
+                          className="px-2.5 py-1 rounded bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-semibold cursor-pointer"
+                        >
+                          Negociar
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-1 flex-1 min-w-[200px]">
+                        <input
+                          type="text"
+                          placeholder="Justificativa para recusa..."
+                          value={refusalNote}
+                          aria-label={`Justificativa para recusa de ${req.playerName}`}
+                          onChange={(e) =>
+                            setLeaveRefusalNotes((prev) => ({
+                              ...prev,
+                              [req.id]: e.target.value,
+                            }))
+                          }
+                          className="flex-1 px-2 py-1 border border-slate-200 rounded text-[11px]"
+                        />
+                        <button
+                          type="button"
+                          disabled={refusalNote.trim().length < 5}
+                          onClick={() =>
+                            onResolveLeaveRequest(req.id, {
+                              action: 'recusar',
+                              decidedBy: canDecideAs,
+                              decisionNote: refusalNote.trim(),
+                            })
+                          }
+                          className="px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white text-[11px] font-semibold cursor-pointer"
+                        >
+                          Recusar
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </div>
       )}

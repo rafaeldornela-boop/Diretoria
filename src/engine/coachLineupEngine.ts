@@ -378,7 +378,7 @@ export function selectDelegatedCoachLineup(
   const senior = input.squadPlayers
     .filter((p) => isSeniorSquadPlayer(p))
     .sort((a, b) => b.overall - a.overall);
-  const behaviorOnly = senior.filter((p) => !isPlayerUnavailableBehaviorally(p));
+  const behaviorOnly = senior.filter((p) => !isPlayerUnavailableBehaviorally(p, input.round));
   const eligible = behaviorOnly.filter((p) => !isPlayerUnavailableDueToInjury(p));
   // Never fall back to behaviorally unavailable players; play short-handed if < 11 eligible
   const available = eligible.length >= 11 ? eligible : behaviorOnly;
