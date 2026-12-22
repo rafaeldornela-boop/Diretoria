@@ -27,37 +27,82 @@ import {
   trackLeaveTransitions,
 } from './runPersonalLifeValidation';
 
-test('1 & 2. Cohort A simulates real matches with valid MatchReports and does not contaminate starter participation behavior', () => {
+test('1 & 2. Cohort A runs WITHOUT matches or fictitious participations and causes zero match-dependent contamination', () => {
   const bundle = buildClubBaseBundle('flamengo');
+  const beforePlayers = structuredClone(bundle.baseState.players);
   const acc = createEmptyAccumulator();
   const finalState = runCohortACareer(bundle, 12345, 1, acc);
 
   assert.equal(finalState.totalRounds, TOTAL_SEASON_ROUNDS);
-  const playedFixtures = finalState.fixtures.filter((fx) => fx.played);
-  assert.ok(playedFixtures.length > 0, 'Expected real played fixtures in Cohort A');
+  assert.equal(finalState.fixtures.length, 0, 'Cohort A must never create or simulate fixtures');
+  assert.equal(finalState.lastMatchResult, null, 'Cohort A must never fabricate lastMatchResult');
+  assert.equal(acc.totalMatchesPlayedByClub, 0, 'Cohort A must record zero matches played');
+  assert.equal(
+    finalizeAccumulator(acc).avgMatchesPlayedPerSeason,
+    0,
+    'avgMatchesPlayedPerSeason must be 0 in isolated Cohort A',
+  );
 
-  let totalGoalsAcrossSeason = 0;
-  for (const fx of playedFixtures) {
-    assert.equal(typeof fx.homeGoals, 'number', 'Real match must have numeric homeGoals');
-    assert.equal(typeof fx.awayGoals, 'number', 'Real match must have numeric awayGoals');
-    assert.ok(fx.report, 'Real match must include MatchReport');
-    const reportPlayers = Object.values(fx.report!.players);
-    assert.ok(reportPlayers.length >= 22, 'MatchReport must contain individual player entries');
-    const withMinutes = reportPlayers.filter((rp) => rp.minutes > 0);
-    assert.ok(withMinutes.length >= 22, 'MatchReport must record real minutes played');
-    totalGoalsAcrossSeason += (fx.homeGoals ?? 0) + (fx.awayGoals ?? 0);
+  // Verify NO player accumulated bench streaks, opportunity/fairness changes, or early-sub friction
+  for (const [id, pAfter] of Object.entries(finalState.players)) {
+    const pBefore = beforePlayers[id];
+    if (!pBefore || !isSeniorSquadPlayer(pBefore)) continue;
+    const relBefore = pBefore.behavior?.coachRelation;
+    const relAfter = pAfter.behavior?.coachRelation;
+    if (!relBefore || !relAfter) continue;
+    assert.equal(
+      relAfter.consecutiveBenchRounds,
+      relBefore.consecutiveBenchRounds,
+      `Senior player ${pBefore.name} must not accumulate consecutiveBenchRounds without matches`,
+    );
+    assert.equal(
+      relAfter.opportunitySatisfaction,
+      relBefore.opportunitySatisfaction,
+      `Senior player ${pBefore.name} must not change opportunitySatisfaction without matches`,
+    );
+    assert.equal(
+      relAfter.fairnessPerception,
+      relBefore.fairnessPerception,
+      `Senior player ${pBefore.name} must not change fairnessPerception without matches`,
+    );
+    assert.equal(
+      relAfter.subbedEarlyFriction,
+      relBefore.subbedEarlyFriction,
+      `Senior player ${pBefore.name} must not change subbedEarlyFriction without matches`,
+    );
   }
-  assert.ok(totalGoalsAcrossSeason > 0, 'Real simulated season must not fabricate 0-0 draws');
+});
 
-  // Starters must NOT falsely accumulate consecutiveBenchRounds across a full season
-  const starters = finalState.clubs[finalState.userClubId].tactics.starterIds;
-  const startersWithZeroBenchStreak = starters.filter(
-    (id) => (finalState.players[id]?.behavior?.coachRelation.consecutiveBenchRounds ?? 99) === 0,
+test('2b. Active minutes promise receives zero progress when Cohort A runs advanceBehavioralRound without matches', () => {
+  const bundle = buildClubBaseBundle('flamengo');
+  const starterId = bundle.baseState.clubs[bundle.baseState.userClubId].tactics.starterIds[0];
+  const modded = structuredClone(bundle);
+  const p = modded.baseState.players[starterId];
+  p.behavior = {
+    ...p.behavior!,
+    activePromises: [
+      {
+        id: 'prom_minutes_test',
+        kind: 'mais_minutos',
+        description: 'Dar minutos ao atleta nas próximas rodadas',
+        madeSeason: 1,
+        madeRound: 1,
+        deadlineSeason: 2,
+        deadlineRound: 10,
+        targetMatches: 3,
+        progressMatches: 0,
+        status: 'ativa',
+      },
+    ],
+  };
+  const acc = createEmptyAccumulator();
+  const after = runCohortACareer(modded, 777, 1, acc);
+  const prom = after.players[starterId].behavior?.activePromises.find(
+    (pr) => pr.id === 'prom_minutes_test',
   );
-  assert.ok(
-    startersWithZeroBenchStreak.length >= 8,
-    `Starters must not be falsely treated as benched (zero-streak count: ${startersWithZeroBenchStreak.length})`,
-  );
+  assert.ok(prom);
+  assert.equal(prom.progressMatches, 0, 'Minutes promise must not advance without played matches');
+  assert.equal(prom.status, 'ativa', 'Minutes promise must remain active when deadline not reached');
 });
 
 test('3. Cohort A temporal sequence (currentRound = completedRound + 1) matches advanceRoundAndSimulateOthers()', () => {

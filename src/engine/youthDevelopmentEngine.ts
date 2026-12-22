@@ -50,6 +50,10 @@ import {
   hasActiveInjury,
 } from './injuryEngine';
 import { isYouthAcademyPlayer } from './worldPopulationEngine';
+import {
+  isPlayerAbsentFromTrainingByLeave,
+  isPlayerUnavailableForMatchByLeave,
+} from './playerBehaviorEngine';
 
 // ============================================================================
 // CONSTANTS & SPECIFICATIONS
@@ -1198,8 +1202,15 @@ function computeYouthMatchdayMinutes(
   categoryId: YouthCategoryId,
   dev: YouthIndividualDevelopment,
   rng: () => number,
+  season: number,
+  round: number,
 ): { minutes: number; rating: number; opponentLevel: number; naturalRole: boolean; pressure: boolean } {
-  if (hasActiveInjury(player) || player.fitness < 58 || dev.overloadState === 'esgotado') {
+  if (
+    hasActiveInjury(player) ||
+    isPlayerUnavailableForMatchByLeave(player, round, season) ||
+    player.fitness < 58 ||
+    dev.overloadState === 'esgotado'
+  ) {
     return { minutes: 0, rating: 0, opponentLevel: CATEGORY_COMPETITION_BASE[categoryId], naturalRole: true, pressure: false };
   }
 
@@ -1214,7 +1225,12 @@ function computeYouthMatchdayMinutes(
           : 'ATA';
   const mySector = sectorOf(player.position);
   const sectorMates = categoryRoster
-    .filter((p) => sectorOf(p.position) === mySector && !hasActiveInjury(p))
+    .filter(
+      (p) =>
+        sectorOf(p.position) === mySector &&
+        !hasActiveInjury(p) &&
+        !isPlayerUnavailableForMatchByLeave(p, round, season),
+    )
     .sort((a, b) => b.overall - a.overall || b.age - a.age);
 
   const rankIdx = Math.max(0, sectorMates.findIndex((p) => p.id === player.id));
@@ -1524,12 +1540,15 @@ export function advanceYouthDevelopmentRound(state: GameState): GameState {
         continue;
       }
 
-      // 2. Matchday competitive experience simulation
+      const onMatchLeave = isPlayerUnavailableForMatchByLeave(player, round, season);
+      const onTrainingLeave = isPlayerAbsentFromTrainingByLeave(player, round, season);
+
+      // 2. Matchday competitive experience simulation (skipped while on match leave; no penalty)
       let matchMinutesThisRound = 0;
       let nextCompLog = dev.competitiveLog;
       let nextConfidence = dev.confidence;
-      if (isMatchday) {
-        const m = computeYouthMatchdayMinutes(player, roster, catId, dev, rng);
+      if (isMatchday && !onMatchLeave) {
+        const m = computeYouthMatchdayMinutes(player, roster, catId, dev, rng, season, round);
         matchMinutesThisRound = m.minutes;
         if (m.minutes > 0) {
           const prevMatches = nextCompLog.matches;
@@ -1555,6 +1574,22 @@ export function advanceYouthDevelopmentRound(state: GameState): GameState {
           const drop = player.personality.ambition >= 70 ? 2 : 1;
           nextConfidence = clamp(nextConfidence - drop, 28, 95);
         }
+      }
+
+      // If absent from training due to approved personal leave, do NOT apply normal training load,
+      // training injury checks, stagnation penalties, or growth checkpoints.
+      // Existing injury recovery was already handled in step 1 above; leave is NOT injury/punishment.
+      if (onTrainingLeave) {
+        const leaveDev: YouthIndividualDevelopment = {
+          ...dev,
+          confidence: nextConfidence,
+          competitiveLog: nextCompLog,
+        };
+        nextPlayers[player.id] = {
+          ...player,
+          youthDevelopment: leaveDev,
+        };
+        continue;
       }
 
       // 3. Load & Fatigue accumulation (condition-driven, NOT random)

@@ -382,8 +382,8 @@ export function selectDelegatedCoachLineup(
     (p) => !isPlayerUnavailableBehaviorally(p, input.round, input.season),
   );
   const eligible = behaviorOnly.filter((p) => !isPlayerUnavailableDueToInjury(p));
-  // Never fall back to behaviorally unavailable players; play short-handed if < 11 eligible
-  const available = eligible.length >= 11 ? eligible : behaviorOnly;
+  // Never fall back to medically or behaviorally unavailable players; play short-handed if < 11 eligible
+  const available = eligible;
 
   if (available.length === 0 || !slots || slots.length === 0) {
     const base = autoPickBestLineup(input.squadPlayers, input.formation, input.round, input.season);
@@ -613,7 +613,8 @@ export function selectDelegatedCoachLineup(
     .slice(0, 7)
     .map((p) => p.id);
 
-  const selectedStarterSet = new Set(starterIds);
+  const compactStarterIds = starterIds.filter(Boolean);
+  const selectedStarterSet = new Set(compactStarterIds);
   const decisions: PreventiveLineupDecisionNote[] = available
     .filter((p) => (penaltyById.get(p.id) ?? 0) > 0 || (baselineStarterSet.has(p.id) && !selectedStarterSet.has(p.id)))
     .map((p) => {
@@ -664,7 +665,7 @@ export function selectDelegatedCoachLineup(
   }
 
   return {
-    starterIds,
+    starterIds: compactStarterIds,
     benchIds,
     decisions,
     reportsEvaluatedCount,

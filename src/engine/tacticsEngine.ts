@@ -267,6 +267,70 @@ export function getAdjustedSlotCoordinates(
   return { x, y };
 }
 
+export const MIN_ELIGIBLE_SENIORS_FOR_MATCH = 11;
+
+/**
+ * Pure read-only check: returns true if the player is an active senior squad player
+ * who is currently eligible (medically and behaviorally) to play a match.
+ */
+export function isSeniorPlayerEligibleForMatch(
+  player: Player,
+  currentRound?: number,
+  currentSeason?: number,
+): boolean {
+  return (
+    isSeniorSquadPlayer(player) &&
+    !isPlayerUnavailableDueToInjury(player) &&
+    !isPlayerUnavailableBehaviorally(player, currentRound, currentSeason)
+  );
+}
+
+/**
+ * Counts active senior squad players currently eligible for a match.
+ */
+export function countEligibleSeniorPlayers(
+  squadPlayers: readonly Player[],
+  currentRound?: number,
+  currentSeason?: number,
+): number {
+  let count = 0;
+  for (const p of squadPlayers) {
+    if (isSeniorPlayerEligibleForMatch(p, currentRound, currentSeason)) count++;
+  }
+  return count;
+}
+
+/**
+ * Checks whether releasing a player (by permanent sale, swap, or loan) keeps the origin
+ * club with at least `minEligible` (default 11) match-eligible senior players.
+ * Correctly accounts for whether the departing player is already unavailable.
+ */
+export function canClubReleaseSeniorPlayer(
+  originSquad: readonly Player[],
+  departingPlayer: Player,
+  currentRound?: number,
+  currentSeason?: number,
+  minEligible: number = MIN_ELIGIBLE_SENIORS_FOR_MATCH,
+): {
+  allowed: boolean;
+  eligibleBefore: number;
+  eligibleAfter: number;
+  departingWasEligible: boolean;
+} {
+  const eligibleBefore = countEligibleSeniorPlayers(originSquad, currentRound, currentSeason);
+  const departingInSquad = originSquad.some((p) => p.id === departingPlayer.id);
+  const departingWasEligible =
+    departingInSquad &&
+    isSeniorPlayerEligibleForMatch(departingPlayer, currentRound, currentSeason);
+  const eligibleAfter = departingWasEligible ? eligibleBefore - 1 : eligibleBefore;
+  return {
+    allowed: eligibleAfter >= minEligible,
+    eligibleBefore,
+    eligibleAfter,
+    departingWasEligible,
+  };
+}
+
 export function autoPickBestLineup(
   squadPlayers: Player[],
   formation: FormationKey,
@@ -281,8 +345,8 @@ export function autoPickBestLineup(
     (p) => !isPlayerUnavailableBehaviorally(p, currentRound, currentSeason),
   );
   const healthy = behaviorEligible.filter((p) => !isPlayerUnavailableDueToInjury(p));
-  // Never fall back to behaviorally unavailable players; play short-handed if < 11 eligible
-  const available = healthy.length >= 11 ? healthy : behaviorEligible;
+  // Never fall back to medically or behaviorally unavailable players; play short-handed if < 11 eligible
+  const available = healthy;
   const used = new Set<string>();
   const starterIds: string[] = new Array(11);
 

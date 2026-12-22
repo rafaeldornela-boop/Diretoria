@@ -844,9 +844,8 @@ function buildTeamRuntime(
   const eligibleSenior = behaviorAvailableSenior.filter(
     (p) => !isPlayerUnavailableDueToInjury(p),
   );
-  // Never fall back to behaviorally unavailable players; play short-handed if < 11 eligible
-  const clubSeniorSquad =
-    eligibleSenior.length >= 11 ? eligibleSenior : behaviorAvailableSenior;
+  // Never fall back to medically or behaviorally unavailable players; play short-handed if < 11 eligible
+  const clubSeniorSquad = eligibleSenior;
 
   // Resolve valid starters (up to 11), never selecting retired/injured/behaviorally unavailable IDs
   const resolvedStarters: Player[] = [];
@@ -877,16 +876,11 @@ function buildTeamRuntime(
           (fallbackId &&
           !usedIds.has(fallbackId) &&
           players[fallbackId] &&
+          players[fallbackId].careerStatus !== 'retired' &&
+          !isPlayerUnavailableDueToInjury(players[fallbackId]) &&
           !isPlayerUnavailableBehaviorally(players[fallbackId], fixtureRound, fixtureSeason)
             ? players[fallbackId]
-            : undefined) ||
-          clubSeniorSquad.find((p) => !usedIds.has(p.id)) ||
-          allSeniorSquad.find(
-            (p) =>
-              !usedIds.has(p.id) &&
-              p.careerStatus !== 'retired' &&
-              !isPlayerUnavailableBehaviorally(p, fixtureRound, fixtureSeason),
-          );
+            : undefined) || clubSeniorSquad.find((p) => !usedIds.has(p.id));
         if (candidate) {
           resolvedStarters[i] = candidate;
           usedIds.add(candidate.id);

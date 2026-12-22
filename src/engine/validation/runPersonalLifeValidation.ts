@@ -6,7 +6,6 @@ import {
   createNewGameState,
   startNextSeason,
 } from '../seasonEngine';
-import { simulateMatch } from '../matchSimulationEngine';
 import {
   advanceBehavioralRound,
   applyPersonalLifeEvent,
@@ -19,7 +18,6 @@ import {
   isYouthAcademyPlayer,
 } from '../worldPopulationEngine';
 import type {
-  Fixture,
   GameState,
   LegalStatus,
   PersonalLeaveRequest,
@@ -36,22 +34,55 @@ import type {
  * - Usa exclusivamente `TOTAL_SEASON_ROUNDS` (32 rodadas) e identificadores oficiais
  *   de `BRAZILIAN_CLUB_SEEDS` (`sao_paulo`, `atletico_mg`, etc.).
  * - Valida explicitamente que cada clube solicitado foi carregado sem fallback silencioso.
- * - Coorte A simula as partidas reais do clube via `simulateMatch(..., { includeFullReport: true })`,
- *   gerando placares, minutos e `MatchReport` reais sem fabricar resultados nem contaminar
- *   satisfação, sequência de banco ou moral.
- * - Sincronização temporal fiel a `advanceRoundAndSimulateOthers()`: `currentRound = completedRound + 1`
+ * - Coorte A executa exclusivamente `advanceBehavioralRound()` SEM partidas concluídas
+ *   (`fixtures: []`), medindo geração de eventos pessoais, indisciplina, ocorrências jurídicas
+ *   e solicitações de licença sem fabricar placares, relatórios, minutos ou efeitos de participação.
+ * - Coorte B executa `advanceRoundAndSimulateOthers()` e `startNextSeason()` completos como
+ *   verificação de integração real (lesões, MatchReports, base, envelhecimento, aposentadorias).
+ * - Sincronização temporal fiel ao motor real: `currentRound = completedRound + 1`
  *   durante `advanceBehavioralRound(state, completedRound)`.
  * - Separa rigorosamente elenco profissional (`isPlayerActive && isSeniorSquadPlayer`),
  *   categorias de base (`isPlayerActive && isYouthAcademyPlayer`) e exclui aposentados.
- * - Contabiliza exposição à indisponibilidade (`unavailablePlayerMatchExposure`), sem afirmar
- *   que o atleta necessariamente jogaria aquela partida.
+ * - Diferencia explicitamente frequência em temporada única (S1, sem cooldown anual prévio)
+ *   de frequência ao longo de temporadas consecutivas com cooldown (S2+).
  * - NÃO altera regras, probabilidades ou motores do jogo.
  */
 
-export const COHORT_A_CAREERS_PER_CLUB = 15;
-export const COHORT_A_SEASONS_PER_CAREER = 5; // 6 clubs * 15 * 5 = 450 real-match club-seasons
+export const COHORT_A_CAREERS_PER_CLUB = 400;
+export const COHORT_A_SEASONS_PER_CAREER = 5; // 6 clubs * 400 * 5 = 12,000 isolated event-only club-seasons
+export const MIN_INFORMATIVE_LEGAL_EVENTS = 50;
 export const COHORT_B_CLUBS = ['flamengo', 'palmeiras', 'sao_paulo'];
 export const COHORT_B_SEASONS_PER_CLUB = 3; // 3 clubs * 3 consecutive seasons = 9 full-world seasons
+
+export interface WilsonConfidenceInterval {
+  observed: number;
+  trials: number;
+  ratePct: number;
+  lower95Pct: number;
+  upper95Pct: number;
+}
+
+/**
+ * Wilson score 95% confidence interval for binomial proportions (reliable for rare events).
+ */
+export function computeWilsonCI95(observed: number, trials: number): WilsonConfidenceInterval {
+  if (trials <= 0) {
+    return { observed, trials, ratePct: 0, lower95Pct: 0, upper95Pct: 0 };
+  }
+  const z = 1.959963984540054;
+  const p = observed / trials;
+  const z2 = z * z;
+  const denom = 1 + z2 / trials;
+  const center = (p + z2 / (2 * trials)) / denom;
+  const margin = (z / denom) * Math.sqrt((p * (1 - p)) / trials + z2 / (4 * trials * trials));
+  return {
+    observed,
+    trials,
+    ratePct: Number((p * 100).toFixed(4)),
+    lower95Pct: Number((Math.max(0, center - margin) * 100).toFixed(4)),
+    upper95Pct: Number((Math.min(1, center + margin) * 100).toFixed(4)),
+  };
+}
 
 export const CLUB_IDS = [
   'flamengo',
@@ -141,13 +172,9 @@ export interface ClubBaseBundle {
   youthCount: number;
   retiredCount: number;
   baseState: GameState;
-  fixtureTemplate: Fixture[];
   scheduleSummary: {
     totalRounds: number;
-    roundsWithZeroMatches: number;
-    roundsWithOneMatch: number;
-    roundsWithTwoPlusMatches: number;
-    totalScheduledMatches: number;
+    simulatedMatchesInCohortA: number;
   };
 }
 
@@ -284,9 +311,9 @@ export function assertRequestedClubLoaded(state: GameState, requestedClubId: str
 }
 
 /**
- * Builds the starting bundle for Cohort A, keeping the user club's full squad AND
- * opponent clubs' senior squads so `simulateMatch` runs with real teams and produces
- * real `MatchReport`s without simulating unrelated AI-vs-AI fixtures.
+ * Builds the starting bundle for Cohort A (pure isolated event-frequency run).
+ * Keeps strictly the user club and its players; NO opponent squads and NO fixtures
+ * are attached so `advanceBehavioralRound()` never executes match-dependent behavior.
  */
 export function buildClubBaseBundle(clubId: string): ClubBaseBundle {
   const full = createNewGameState(clubId);
@@ -294,19 +321,6 @@ export function buildClubBaseBundle(clubId: string): ClubBaseBundle {
 
   const userClubId = full.userClubId;
   const userClub = full.clubs[userClubId];
-
-  const realUserFixtures = full.fixtures.filter(
-    (f) => f.homeClubId === userClubId || f.awayClubId === userClubId,
-  );
-  const oppIds = new Set(
-    realUserFixtures.map((f) => (f.homeClubId === userClubId ? f.awayClubId : f.homeClubId)),
-  );
-  const keptClubs: GameState['clubs'] = {
-    [userClubId]: userClub,
-  };
-  for (const oid of oppIds) {
-    if (full.clubs[oid]) keptClubs[oid] = full.clubs[oid];
-  }
 
   const keptPlayers: GameState['players'] = {};
   let professionalCount = 0;
@@ -319,23 +333,7 @@ export function buildClubBaseBundle(clubId: string): ClubBaseBundle {
       if (pool === 'professional') professionalCount++;
       else if (pool === 'youth') youthCount++;
       else retiredCount++;
-    } else if (p.clubId && oppIds.has(p.clubId) && isSeniorSquadPlayer(p)) {
-      keptPlayers[id] = p;
     }
-  }
-
-  const countsByRound = new Map<number, number>();
-  for (const fx of realUserFixtures) {
-    countsByRound.set(fx.round, (countsByRound.get(fx.round) || 0) + 1);
-  }
-  let r0 = 0;
-  let r1 = 0;
-  let r2 = 0;
-  for (let r = 1; r <= TOTAL_SEASON_ROUNDS; r++) {
-    const c = countsByRound.get(r) || 0;
-    if (c === 0) r0++;
-    else if (c === 1) r1++;
-    else r2++;
   }
 
   const trimmed: GameState = {
@@ -343,9 +341,10 @@ export function buildClubBaseBundle(clubId: string): ClubBaseBundle {
     season: 1,
     currentRound: 1,
     totalRounds: TOTAL_SEASON_ROUNDS,
-    clubs: keptClubs,
+    clubs: { [userClubId]: userClub },
     players: keptPlayers,
     fixtures: [],
+    lastMatchResult: null,
     newsFeed: [],
   };
   assertRequestedClubLoaded(trimmed, clubId);
@@ -358,60 +357,11 @@ export function buildClubBaseBundle(clubId: string): ClubBaseBundle {
     youthCount,
     retiredCount,
     baseState: trimmed,
-    fixtureTemplate: realUserFixtures,
     scheduleSummary: {
       totalRounds: TOTAL_SEASON_ROUNDS,
-      roundsWithZeroMatches: r0,
-      roundsWithOneMatch: r1,
-      roundsWithTwoPlusMatches: r2,
-      totalScheduledMatches: realUserFixtures.length,
+      simulatedMatchesInCohortA: 0,
     },
   };
-}
-
-function cloneSeasonFixtures(template: Fixture[], season: number): Fixture[] {
-  return template.map((fx) => ({
-    ...fx,
-    id: `val_s${season}_${fx.id}`,
-    played: false,
-    homeGoals: null,
-    awayGoals: null,
-    homeXg: 0,
-    awayXg: 0,
-    events: [],
-    report: undefined,
-  }));
-}
-
-/**
- * Simulates all scheduled user-club fixtures for `round` using the official
- * `simulateMatch(..., { includeFullReport: true })` engine so every match has real
- * scorelines, real individual minutes, ratings, substitutions, and MVP.
- */
-export function simulateRealUserRoundFixtures(state: GameState, round: number): number {
-  let playedCount = 0;
-  const userClubId = state.userClubId;
-  state.fixtures = state.fixtures.map((fx) => {
-    if (fx.round !== round || fx.played) return fx;
-    if (fx.homeClubId !== userClubId && fx.awayClubId !== userClubId) return fx;
-    playedCount++;
-    const sim = simulateMatch(fx, state.clubs, state.players, {
-      season: state.season,
-      worldSeed: state.worldSeed,
-      includeFullReport: true,
-    });
-    return {
-      ...fx,
-      played: true,
-      homeGoals: sim.homeGoals,
-      awayGoals: sim.awayGoals,
-      homeXg: sim.homeXg,
-      awayXg: sim.awayXg,
-      events: sim.events,
-      report: sim.report,
-    };
-  });
-  return playedCount;
 }
 
 function collectSeasonEvents(
@@ -592,6 +542,7 @@ export function finalizeAccumulator(acc: Accumulator) {
       avgPerClubSeasonPro: Number((acc.totalSportingDiscPro / n).toFixed(4)),
       seasonsWithAtLeastOnePro: acc.seasonsWithSportingDiscPro,
       pctSeasonsWithAtLeastOnePro: Number(((acc.seasonsWithSportingDiscPro / n) * 100).toFixed(2)),
+      seasonRateCI95: computeWilsonCI95(acc.seasonsWithSportingDiscPro, acc.seasonsSimulated),
       professionalPlayerSeasonDistribution: acc.sportingPlayerDistPro,
       byKindPro: acc.sportingByKindPro,
     },
@@ -601,6 +552,7 @@ export function finalizeAccumulator(acc: Accumulator) {
       avgPerClubSeasonPro: Number((acc.totalTrafficInfractionsPro / n).toFixed(4)),
       seasonsWithAtLeastOnePro: acc.seasonsWithTrafficInfractionPro,
       pctSeasonsWithAtLeastOnePro: Number(((acc.seasonsWithTrafficInfractionPro / n) * 100).toFixed(2)),
+      seasonRateCI95: computeWilsonCI95(acc.seasonsWithTrafficInfractionPro, acc.seasonsSimulated),
       professionalPlayerSeasonDistribution: acc.trafficPlayerDistPro,
       byStatusPro: acc.trafficByStatusPro,
     },
@@ -610,6 +562,8 @@ export function finalizeAccumulator(acc: Accumulator) {
       avgPerClubSeasonPro: Number((acc.totalLegalProceedingsPro / n).toFixed(6)),
       seasonsWithAtLeastOnePro: acc.seasonsWithLegalProceedingPro,
       pctSeasonsWithAtLeastOnePro: Number(((acc.seasonsWithLegalProceedingPro / n) * 100).toFixed(4)),
+      seasonRateCI95: computeWilsonCI95(acc.seasonsWithLegalProceedingPro, acc.seasonsSimulated),
+      minInformativeTargetMet: acc.totalLegalProceedingsPro >= MIN_INFORMATIVE_LEGAL_EVENTS,
       professionalPlayerSeasonDistribution: acc.legalPlayerDistPro,
       byKindPro: acc.legalByKindPro,
       byStatusPro: acc.legalByStatusPro,
@@ -728,8 +682,10 @@ export function trackLeaveTransitions(
   seenResolvedIds: Set<string>,
   unlinkedReqIds: Set<string>,
 ) {
-  const allEvents = collectAllEventsInState(state);
-  for (const req of getAllLeaveRequests(state)) {
+  const allReqs = getAllLeaveRequests(state);
+  if (allReqs.length === 0) return;
+  let allEvents: Array<{ playerId: string; record: PersonalLifeEventRecord }> | null = null;
+  for (const req of allReqs) {
     if (!seenReqIds.has(req.id)) {
       seenReqIds.add(req.id);
       acc.leavesSpontaneousGenerated++;
@@ -738,6 +694,9 @@ export function trackLeaveTransitions(
       if (pool === 'professional') acc.leavesGeneratedPro++;
       else if (pool === 'youth') acc.leavesGeneratedYouth++;
 
+      if (allEvents === null) {
+        allEvents = collectAllEventsInState(state);
+      }
       const linked = isLeaveLinkedToPersonalEvent(req, allEvents);
       if (linked) {
         acc.leavesLinkedToPersonalEvent++;
@@ -1107,12 +1066,105 @@ function finalizeCompletedLeavesAfterRound(
   }
 }
 
+export interface CohortASeasonSplit {
+  singleSeasonNoPriorCooldown: {
+    seasons: number;
+    commonPro: number;
+    sportingDiscPro: number;
+    trafficPro: number;
+    legalPro: number;
+    seasonsWithLegalPro: number;
+    legalSeasonRateCI95: WilsonConfidenceInterval;
+    sportingDiscSeasonRateCI95: WilsonConfidenceInterval;
+    trafficSeasonRateCI95: WilsonConfidenceInterval;
+  };
+  consecutiveSeasonsWithCooldown: {
+    seasons: number;
+    commonPro: number;
+    sportingDiscPro: number;
+    trafficPro: number;
+    legalPro: number;
+    seasonsWithLegalPro: number;
+    legalSeasonRateCI95: WilsonConfidenceInterval;
+    sportingDiscSeasonRateCI95: WilsonConfidenceInterval;
+    trafficSeasonRateCI95: WilsonConfidenceInterval;
+  };
+}
+
+interface RawSeasonSplit {
+  s1Seasons: number;
+  s1CommonPro: number;
+  s1DiscPro: number;
+  s1DiscSeasons: number;
+  s1TrafficPro: number;
+  s1TrafficSeasons: number;
+  s1LegalPro: number;
+  s1LegalSeasons: number;
+  consecSeasons: number;
+  consecCommonPro: number;
+  consecDiscPro: number;
+  consecDiscSeasons: number;
+  consecTrafficPro: number;
+  consecTrafficSeasons: number;
+  consecLegalPro: number;
+  consecLegalSeasons: number;
+}
+
+function createEmptySeasonSplit(): RawSeasonSplit {
+  return {
+    s1Seasons: 0,
+    s1CommonPro: 0,
+    s1DiscPro: 0,
+    s1DiscSeasons: 0,
+    s1TrafficPro: 0,
+    s1TrafficSeasons: 0,
+    s1LegalPro: 0,
+    s1LegalSeasons: 0,
+    consecSeasons: 0,
+    consecCommonPro: 0,
+    consecDiscPro: 0,
+    consecDiscSeasons: 0,
+    consecTrafficPro: 0,
+    consecTrafficSeasons: 0,
+    consecLegalPro: 0,
+    consecLegalSeasons: 0,
+  };
+}
+
+function finalizeSeasonSplit(raw: RawSeasonSplit): CohortASeasonSplit {
+  return {
+    singleSeasonNoPriorCooldown: {
+      seasons: raw.s1Seasons,
+      commonPro: raw.s1CommonPro,
+      sportingDiscPro: raw.s1DiscPro,
+      trafficPro: raw.s1TrafficPro,
+      legalPro: raw.s1LegalPro,
+      seasonsWithLegalPro: raw.s1LegalSeasons,
+      legalSeasonRateCI95: computeWilsonCI95(raw.s1LegalSeasons, raw.s1Seasons),
+      sportingDiscSeasonRateCI95: computeWilsonCI95(raw.s1DiscSeasons, raw.s1Seasons),
+      trafficSeasonRateCI95: computeWilsonCI95(raw.s1TrafficSeasons, raw.s1Seasons),
+    },
+    consecutiveSeasonsWithCooldown: {
+      seasons: raw.consecSeasons,
+      commonPro: raw.consecCommonPro,
+      sportingDiscPro: raw.consecDiscPro,
+      trafficPro: raw.consecTrafficPro,
+      legalPro: raw.consecLegalPro,
+      seasonsWithLegalPro: raw.consecLegalSeasons,
+      legalSeasonRateCI95: computeWilsonCI95(raw.consecLegalSeasons, raw.consecSeasons),
+      sportingDiscSeasonRateCI95: computeWilsonCI95(raw.consecDiscSeasons, raw.consecSeasons),
+      trafficSeasonRateCI95: computeWilsonCI95(raw.consecTrafficSeasons, raw.consecSeasons),
+    },
+  };
+}
+
 export function runCohortACareer(
   bundle: ClubBaseBundle,
   worldSeed: number,
   seasonsCount: number,
   acc: Accumulator,
   onBeforeBehaviorRound?: (info: { season: number; completedRound: number; stateCurrentRound: number }) => void,
+  seasonSplit?: RawSeasonSplit,
 ): GameState {
   let s: GameState = structuredClone(bundle.baseState);
   s.worldSeed = worldSeed;
@@ -1126,26 +1178,17 @@ export function runCohortACareer(
     s.season = season;
     s.totalRounds = TOTAL_SEASON_ROUNDS;
     s.currentRound = 1;
-    s.fixtures = cloneSeasonFixtures(bundle.fixtureTemplate, season);
+    // Cohort A NEVER simulates matches or fabricates fixtures/reports/minutes
+    s.fixtures = [];
+    s.lastMatchResult = null;
 
-    let proExcessNonMed = false;
-    let proExcessTotal = false;
     let proCrossOverlap = false;
-    let youthExcessNonMed = false;
-    let youthExcessTotal = false;
     let youthCrossOverlap = false;
 
     for (let r = 1; r <= TOTAL_SEASON_ROUNDS; r++) {
-      s.currentRound = r;
-      const matchesPlayed = simulateRealUserRoundFixtures(s, r);
-      acc.totalMatchesPlayedByClub += matchesPlayed;
-
-      const roundStats = measureRoundBeforeAdvance(s, r, matchesPlayed, acc, activeTracks);
-      if (roundStats.pro.excessNonMed) proExcessNonMed = true;
-      if (roundStats.pro.excessTotal) proExcessTotal = true;
+      // Measure active-effect player-rounds with matchesScheduled = 0 (no matches simulated)
+      const roundStats = measureRoundBeforeAdvance(s, r, 0, acc, activeTracks);
       if (roundStats.pro.crossOverlap) proCrossOverlap = true;
-      if (roundStats.youth.excessNonMed) youthExcessNonMed = true;
-      if (roundStats.youth.excessTotal) youthExcessTotal = true;
       if (roundStats.youth.crossOverlap) youthCrossOverlap = true;
 
       // Exact temporal sequence of seasonEngine.advanceRoundAndSimulateOthers():
@@ -1157,12 +1200,42 @@ export function runCohortACareer(
       finalizeCompletedLeavesAfterRound(s, roundStats.activeLeaveIdsBefore, activeTracks, acc);
     }
 
-    if (proExcessNonMed) acc.professionalAvailability.seasonsWithExcessiveNonMedical++;
-    if (proExcessTotal) acc.professionalAvailability.seasonsWithExcessiveTotal++;
     if (proCrossOverlap) acc.professionalAvailability.seasonsWithCrossCategoryOverlap++;
-    if (youthExcessNonMed) acc.youthAvailability.seasonsWithExcessiveNonMedical++;
-    if (youthExcessTotal) acc.youthAvailability.seasonsWithExcessiveTotal++;
     if (youthCrossOverlap) acc.youthAvailability.seasonsWithCrossCategoryOverlap++;
+
+    if (seasonSplit) {
+      const seasonEvs = collectSeasonEvents(s, season).filter((e) => e.pool === 'professional');
+      let cPro = 0;
+      let dPro = 0;
+      let tPro = 0;
+      let lPro = 0;
+      for (const { record } of seasonEvs) {
+        const cls = classifyPersonalLifeEvent(record.kind);
+        if (cls === 'legal_proceeding') lPro++;
+        else if (cls === 'traffic_infraction') tPro++;
+        else if (cls === 'sporting_disciplinary') dPro++;
+        else cPro++;
+      }
+      if (season === 1) {
+        seasonSplit.s1Seasons++;
+        seasonSplit.s1CommonPro += cPro;
+        seasonSplit.s1DiscPro += dPro;
+        if (dPro > 0) seasonSplit.s1DiscSeasons++;
+        seasonSplit.s1TrafficPro += tPro;
+        if (tPro > 0) seasonSplit.s1TrafficSeasons++;
+        seasonSplit.s1LegalPro += lPro;
+        if (lPro > 0) seasonSplit.s1LegalSeasons++;
+      } else {
+        seasonSplit.consecSeasons++;
+        seasonSplit.consecCommonPro += cPro;
+        seasonSplit.consecDiscPro += dPro;
+        if (dPro > 0) seasonSplit.consecDiscSeasons++;
+        seasonSplit.consecTrafficPro += tPro;
+        if (tPro > 0) seasonSplit.consecTrafficSeasons++;
+        seasonSplit.consecLegalPro += lPro;
+        if (lPro > 0) seasonSplit.consecLegalSeasons++;
+      }
+    }
 
     recordSeasonEventsAndLeaves(s, season, acc, seenReqIds, seenResolvedIds, unlinkedReqIds);
   }
@@ -1246,24 +1319,25 @@ export function main() {
   const t0 = Date.now();
   const totalCohortASeasons = CLUB_IDS.length * COHORT_A_CAREERS_PER_CLUB * COHORT_A_SEASONS_PER_CAREER;
   console.log(
-    `[ETAPA 3.3] Validating all ${CLUB_IDS.length} official club IDs and building ${TOTAL_SEASON_ROUNDS}-round schedules...`,
+    `[ETAPA 3.3] Validating all ${CLUB_IDS.length} official club IDs (isolated event-only Cohort A + full-engine Cohort B)...`,
   );
   const bundles = CLUB_IDS.map((cid) => buildClubBaseBundle(cid));
 
   console.log(
-    `[ETAPA 3.3] Cohort A: ${CLUB_IDS.length * COHORT_A_CAREERS_PER_CLUB} careers x ${COHORT_A_SEASONS_PER_CAREER} seasons = ${totalCohortASeasons} club-seasons (REAL simulateMatch + MatchReport, exact temporal sync, no artificial CEO approvals)...`,
+    `[ETAPA 3.3] Cohort A: ${CLUB_IDS.length * COHORT_A_CAREERS_PER_CLUB} careers x ${COHORT_A_SEASONS_PER_CAREER} seasons = ${totalCohortASeasons} isolated event-only club-seasons (advanceBehavioralRound only, NO matches simulated, exact temporal sync, NO artificial CEO approvals)...`,
   );
   const cohortAAcc = createEmptyAccumulator();
+  const seasonSplit = createEmptySeasonSplit();
   for (let ci = 0; ci < bundles.length; ci++) {
     const bundle = bundles[ci];
     for (let k = 0; k < COHORT_A_CAREERS_PER_CLUB; k++) {
       const seed = 10_000 + (ci * COHORT_A_CAREERS_PER_CLUB + k) * 7919;
-      runCohortACareer(bundle, seed, COHORT_A_SEASONS_PER_CAREER, cohortAAcc);
+      runCohortACareer(bundle, seed, COHORT_A_SEASONS_PER_CAREER, cohortAAcc, undefined, seasonSplit);
     }
   }
 
-  // Consecutive-season legal cooldown verification (50 trials with real simulateMatch + 32-round schedule)
-  let cooldownViolations = 0;
+  // Consecutive-season legal cooldown verification (isolated, no matches)
+  let cooldownViolationsIsolated = 0;
   const cooldownTrials = 50;
   for (let i = 0; i < cooldownTrials; i++) {
     const bundle = bundles[i % bundles.length];
@@ -1271,6 +1345,7 @@ export function main() {
     base.worldSeed = 900_000 + i * 101;
     base.season = 1;
     base.totalRounds = TOTAL_SEASON_ROUNDS;
+    base.fixtures = [];
     const pId = Object.keys(base.players).find(
       (id) => base.players[id].clubId === base.userClubId && isSeniorSquadPlayer(base.players[id]),
     )!;
@@ -1282,20 +1357,45 @@ export function main() {
     let s2 = injected.state;
     s2.season = 2;
     s2.totalRounds = TOTAL_SEASON_ROUNDS;
-    s2.fixtures = cloneSeasonFixtures(bundle.fixtureTemplate, 2);
+    s2.fixtures = [];
     for (let r = 1; r <= TOTAL_SEASON_ROUNDS; r++) {
-      s2.currentRound = r;
-      simulateRealUserRoundFixtures(s2, r);
       s2.currentRound = r + 1;
       s2 = advanceBehavioralRound(s2, r);
     }
     const s2Legal = collectSeasonEvents(s2, 2).filter((e) =>
       LEGAL_PROCEEDING_KINDS.has(e.record.kind),
     );
-    if (s2Legal.length > 0) cooldownViolations++;
+    if (s2Legal.length > 0) cooldownViolationsIsolated++;
   }
 
-  // Exact seed determinism check across 3 consecutive seasons
+  // Real startNextSeason() transition cooldown verification (preserves continuity via official rollover)
+  let cooldownViolationsRealRollover = 0;
+  const realRolloverTrials = 3;
+  for (let i = 0; i < realRolloverTrials; i++) {
+    const clubId = CLUB_IDS[i % CLUB_IDS.length];
+    let s1 = createNewGameState(clubId);
+    assertRequestedClubLoaded(s1, clubId);
+    s1.worldSeed = 950_000 + i * 313;
+    const pId = Object.keys(s1.players).find(
+      (id) => s1.players[id].clubId === s1.userClubId && isSeniorSquadPlayer(s1.players[id]),
+    )!;
+    const injected = applyPersonalLifeEvent(s1, pId, 'ocorrencia_criminal', {
+      round: 10,
+      legalStatus: 'investigacao',
+      privacy: 'publico',
+    });
+    let s2 = startNextSeason(injected.state);
+    assertRequestedClubLoaded(s2, clubId);
+    for (let r = 1; r <= TOTAL_SEASON_ROUNDS; r++) {
+      s2 = advanceRoundAndSimulateOthers(s2);
+    }
+    const s2Legal = collectSeasonEvents(s2, s2.season).filter((e) =>
+      LEGAL_PROCEEDING_KINDS.has(e.record.kind),
+    );
+    if (s2Legal.length > 0) cooldownViolationsRealRollover++;
+  }
+
+  // Exact seed determinism check across 3 consecutive seasons (isolated Cohort A)
   const detAccA = createEmptyAccumulator();
   const detAccB = createEmptyAccumulator();
   const detA = runCohortACareer(bundles[0], 424242, 3, detAccA);
@@ -1319,6 +1419,8 @@ export function main() {
   );
   const cohortB = runCohortBIntegrated();
 
+  const cohortAMetrics = finalizeAccumulator(cohortAAcc);
+  const legalObserved = cohortAMetrics.legalProceedings.professionalTotal;
   const elapsedSec = ((Date.now() - t0) / 1000).toFixed(2);
   console.log('\n=== RESULTADO DA VALIDACAO ESTATISTICA INTEGRADA (ETAPA 3.3) ===');
   console.log(
@@ -1337,32 +1439,50 @@ export function main() {
           })),
         },
         elapsedSeconds: Number(elapsedSec),
-        cohortA_RealMatchBehavioral: {
+        cohortA_IsolatedEventFrequency: {
           description:
-            'Coorte comportamental com partidas reais do clube simuladas por simulateMatch(..., { includeFullReport: true }) e sincronização temporal fiel a advanceRoundAndSimulateOthers(). NÃO equivalente à Coorte B.',
-          matchParticipationSimulated: true,
+            'Coorte A isolada para geração de eventos pessoais, indisciplina, ocorrências jurídicas e licenças via advanceBehavioralRound() SEM partidas concluídas. NÃO mede efeitos de participação em partida nem substitui a Coorte B.',
+          matchParticipationSimulated: false,
           omittedSystems: [
+            'Simulação de partidas (fixtures = [], sem placares, relatórios ou minutos)',
+            'Efeitos dependentes de participação (banco consecutivo, satisfação com oportunidades, justiça, promessas de minutos, moral pós-jogo)',
             'Transição anual startNextSeason() (envelhecimento, base, aposentadorias, reposição populacional)',
-            'Lesões médicas em partida/treino e progressão dinâmica de mata-mata de copas',
-            'Mercado autônomo de transferências e empréstimos',
+            'Lesões médicas em partida/treino e mercado de transferências',
             'Decisões manuais do CEO',
           ],
           clubs: CLUB_IDS,
           careersPerClub: COHORT_A_CAREERS_PER_CLUB,
           seasonsPerCareer: COHORT_A_SEASONS_PER_CAREER,
           totalClubSeasons: totalCohortASeasons,
-          metrics: finalizeAccumulator(cohortAAcc),
+          legalSampleTarget: {
+            minimumInformative: MIN_INFORMATIVE_LEGAL_EVENTS,
+            observed: legalObserved,
+            targetMet: legalObserved >= MIN_INFORMATIVE_LEGAL_EVENTS,
+            note:
+              legalObserved >= MIN_INFORMATIVE_LEGAL_EVENTS
+                ? 'Amostra atingiu o mínimo informativo (>= 50 ocorrências jurídicas) sem alterar probabilidades.'
+                : 'Amostra abaixo de 50 ocorrências jurídicas; interpretar com cautela usando os intervalos de Wilson 95%.',
+          },
+          singleSeasonVsConsecutiveCooldownBreakdown: finalizeSeasonSplit(seasonSplit),
+          metrics: cohortAMetrics,
         },
         cohortB_FullEngineIntegrated: {
           description:
-            'Coorte integrada executando advanceRoundAndSimulateOthers() e startNextSeason() completos com MatchReports reais, lesões reais, mata-mata, base, envelhecimento e aposentadorias. NÃO equivalente em escala à Coorte A.',
+            'Coorte B integrada executando advanceRoundAndSimulateOthers() e startNextSeason() completos com MatchReports reais, lesões reais, mata-mata, base, envelhecimento e aposentadorias. NÃO equivalente em escala à Coorte A.',
           matchParticipationSimulated: true,
           ...cohortB,
         },
         consecutiveSeasonLegalCooldown: {
-          trials: cooldownTrials,
-          violationsInSeason2: cooldownViolations,
-          confirmed: cooldownViolations === 0,
+          isolatedNoMatches: {
+            trials: cooldownTrials,
+            violationsInSeason2: cooldownViolationsIsolated,
+            confirmed: cooldownViolationsIsolated === 0,
+          },
+          realStartNextSeasonRollover: {
+            trials: realRolloverTrials,
+            violationsInSeason2: cooldownViolationsRealRollover,
+            confirmed: cooldownViolationsRealRollover === 0,
+          },
         },
         seedReproducibility: {
           seed: 424242,
@@ -1374,7 +1494,8 @@ export function main() {
         engineLimitationsDocumented: [
           'Suspensões automáticas por cartões amarelos/vermelhos não existem como estado persistido no motor atual (suspensionPlayerMatchExposure = 0).',
           'Não existe motor autônomo de decisão do CEO para licenças encaminhadas ao CEO (obrigatórias ou por preferência do jogador).',
-          'A métrica unavailablePlayerMatchExposure mede exposição à indisponibilidade em rodadas com jogo do clube, não partidas em que o atleta comprovadamente teria jogado.',
+          'A métrica unavailablePlayerMatchExposure (reportada apenas na Coorte B) mede exposição à indisponibilidade em rodadas com jogo do clube, não partidas em que o atleta comprovadamente teria jogado.',
+          'A Coorte A não utiliza startNextSeason() nem lesões médicas, portanto mede exclusivamente a frequência de geração do motor comportamental com elenco fixo.',
         ],
       },
       null,

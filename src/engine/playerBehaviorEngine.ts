@@ -1729,6 +1729,36 @@ export function isPlayerOnApprovedLeave(
 }
 
 /**
+ * Pure read-only check: player is currently absent from training due to approved personal leave.
+ * Strictly keyed on `trainingDaysRemaining` (never conflated with `matchesRemaining`).
+ */
+export function isPlayerAbsentFromTrainingByLeave(
+  player: Player,
+  currentRound?: number,
+  currentSeason?: number,
+): boolean {
+  const leave = player.behavior?.personalLife.activeLeave;
+  if (!leave) return false;
+  if (!hasLeaveStarted(leave, currentRound, currentSeason)) return false;
+  return leave.trainingDaysRemaining > 0;
+}
+
+/**
+ * Pure read-only check: player is currently unavailable for matches due to approved personal leave.
+ * Strictly keyed on `matchesRemaining` (never conflated with `trainingDaysRemaining`).
+ */
+export function isPlayerUnavailableForMatchByLeave(
+  player: Player,
+  currentRound?: number,
+  currentSeason?: number,
+): boolean {
+  const leave = player.behavior?.personalLife.activeLeave;
+  if (!leave) return false;
+  if (!hasLeaveStarted(leave, currentRound, currentSeason)) return false;
+  return leave.matchesRemaining > 0;
+}
+
+/**
  * Returns the canonical non-overlapping unavailability reason for a player,
  * never conflating personal leave with medical injury or disciplinary action.
  */

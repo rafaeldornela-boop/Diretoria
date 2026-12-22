@@ -32,6 +32,7 @@ import {
 import { applyPermanentTransferWithEcosystem, computeClubEffectiveWeeklyWages } from './footballEcosystemEngine';
 import { createConversationNewsArticle, createTransferNewsArticle, prependNewsArticles } from './newsEngine';
 import { canExecuteMarketOperation } from './transferWindowRules';
+import { canClubReleaseSeniorPlayer } from './tacticsEngine';
 
 export const NEGOTIATION_SYSTEM_VERSION = 1;
 
@@ -478,6 +479,24 @@ export function validateNegotiationEligibility(
         reason: winCheck.reason,
       };
     }
+    if (isSeniorSquadPlayer(player)) {
+      const sellingClub = state.clubs[player.clubId];
+      const sellerSquad = Object.values(state.players).filter(
+        (p) => p.clubId === player.clubId && isSeniorSquadPlayer(p),
+      );
+      const releaseCheck = canClubReleaseSeniorPlayer(
+        sellerSquad,
+        player,
+        state.currentRound,
+        state.season,
+      );
+      if (!releaseCheck.allowed) {
+        return {
+          ok: false,
+          reason: `${sellingClub?.shortName || 'O clube vendedor'} não pode negociar ${player.name}: ficaria com apenas ${releaseCheck.eligibleAfter} profissionais aptos a jogar (mínimo: 11).`,
+        };
+      }
+    }
   }
 
   const existing = state.negotiations?.sessions?.[playerId];
@@ -513,6 +532,9 @@ export function getEligibleSwapPlayers(state: GameState, sellingClub: Club | nul
     .filter((p) => {
       if (p.activeLoan) return false;
       if (p.position === 'GOL' && gkCount <= 2) return false;
+      if (!canClubReleaseSeniorPlayer(userSquad, p, state.currentRound, state.season).allowed) {
+        return false;
+      }
       return true;
     })
     .sort((a, b) => b.marketValue - a.marketValue);
@@ -1116,6 +1138,25 @@ export function submitClubOffer(
   if (!player || !sellingClub) {
     return { state: working, session, accepted: false, error: 'Clube vendedor indisponível.' };
   }
+  if (isSeniorSquadPlayer(player)) {
+    const sellerSquad = Object.values(working.players).filter(
+      (p) => p.clubId === sellingClub.id && isSeniorSquadPlayer(p),
+    );
+    const releaseCheck = canClubReleaseSeniorPlayer(
+      sellerSquad,
+      player,
+      working.currentRound,
+      working.season,
+    );
+    if (!releaseCheck.allowed) {
+      return {
+        state: working,
+        session,
+        accepted: false,
+        error: `${sellingClub.shortName} não pode liberar ${player.name}: restariam apenas ${releaseCheck.eligibleAfter} profissionais aptos a jogar (mínimo: 11).`,
+      };
+    }
+  }
 
   const offer: ClubTransferOffer = {
     upfrontFee: Math.max(0, Math.round(rawOffer.upfrontFee)),
@@ -1515,6 +1556,19 @@ function finalizeAgreedNegotiation(
   const sellingClub = session.sellingClubId ? state.clubs[session.sellingClubId] || null : null;
   if (!player || !buyingClub) return state;
 
+  if (sellingClub && isSeniorSquadPlayer(player)) {
+    const sellerSquad = Object.values(state.players).filter(
+      (p) => p.clubId === sellingClub.id && isSeniorSquadPlayer(p),
+    );
+    const sellerReleaseCheck = canClubReleaseSeniorPlayer(
+      sellerSquad,
+      player,
+      state.currentRound,
+      state.season,
+    );
+    if (!sellerReleaseCheck.allowed) return state;
+  }
+
   // 1. Execute core permanent transfer via existing ecosystem engine (preserves solidarity, milestones, lineups, history!)
   const ecoRes = applyPermanentTransferWithEcosystem({
     state,
@@ -1535,16 +1589,32 @@ function finalizeAgreedNegotiation(
   if (sellingClub && clubOffer.includedPlayerId) {
     const swapPlayer = nextState.players[clubOffer.includedPlayerId];
     if (swapPlayer && swapPlayer.clubId === buyingClub.id && !swapPlayer.activeLoan) {
-      const swapRes = applyPermanentTransferWithEcosystem({
-        state: nextState,
-        playerId: swapPlayer.id,
-        buyingClubId: sellingClub.id,
-        fee: 0,
-        rebuildSellerLineup: true,
-        addToBuyerBenchIfRoom: true,
-        financesDescriptionPrefix: 'Troca envolvendo',
-      });
-      nextState = migrateNegotiationState(swapRes.state);
+      const buyerSquad = Object.values(nextState.players).filter(
+        (p) => p.clubId === buyingClub.id && isSeniorSquadPlayer(p),
+      );
+      const swapAllowed =
+        canClubReleaseSeniorPlayer(
+          buyerSquad,
+          swapPlayer,
+          nextState.currentRound,
+          nextState.season,
+        ).allowed &&
+        !(
+          swapPlayer.position === 'GOL' &&
+          buyerSquad.filter((p) => p.position === 'GOL').length <= 2
+        );
+      if (swapAllowed) {
+        const swapRes = applyPermanentTransferWithEcosystem({
+          state: nextState,
+          playerId: swapPlayer.id,
+          buyingClubId: sellingClub.id,
+          fee: 0,
+          rebuildSellerLineup: true,
+          addToBuyerBenchIfRoom: true,
+          financesDescriptionPrefix: 'Troca envolvendo',
+        });
+        nextState = migrateNegotiationState(swapRes.state);
+      }
     }
   }
 

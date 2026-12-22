@@ -35,6 +35,7 @@ import {
   computeEcosystemMarketValue,
 } from './footballEcosystemEngine';
 import { executeLoanAgreement } from './loanEngine';
+import { canClubReleaseSeniorPlayer } from './tacticsEngine';
 import {
   adjustNegotiationRelationship,
   getAgentForPlayer,
@@ -1052,7 +1053,14 @@ function generateIncomingOffersForUser(
 
   // Prioritize listed, transfer-requested, expiring, young standout, or high-performing user players
   const candidateTargets = userSquad
-    .filter((p) => !p.activeLoan && !activeOfferPlayerIds.has(p.id) && p.age <= 32)
+    .filter(
+      (p) =>
+        !p.activeLoan &&
+        !activeOfferPlayerIds.has(p.id) &&
+        p.age <= 32 &&
+        !(p.position === 'GOL' && userSquad.filter((g) => g.position === 'GOL').length <= 2) &&
+        canClubReleaseSeniorPlayer(userSquad, p, state.currentRound, state.season).allowed,
+    )
     .sort((a, b) => {
       const aScore =
         (a.transferRequested ? 40 : 0) +
@@ -1798,6 +1806,7 @@ export function advanceAutonomousMarketRound(
       const sSquad = seniorByClub.get(p.clubId) || [];
       if (sSquad.length <= 18) return false;
       if (p.position === 'GOL' && sSquad.filter((g) => g.position === 'GOL').length <= 2) return false;
+      if (!canClubReleaseSeniorPlayer(sSquad, p, working.currentRound, working.season).allowed) return false;
       return true;
     });
 
@@ -1832,6 +1841,7 @@ export function advanceAutonomousMarketRound(
             const sSquad = seniorByClub.get(sClub.id) || [];
             if (sSquad.length <= 18) return false;
             if (cand.position === 'GOL' && sSquad.filter((g) => g.position === 'GOL').length <= 2) return false;
+            if (!canClubReleaseSeniorPlayer(sSquad, cand, working.currentRound, working.season).allowed) return false;
             return true;
           })
           .sort((a, b) => {
@@ -2323,6 +2333,19 @@ export function respondToIncomingOffer(
       state: working,
       ok: false,
       message: 'Elenco no limite mínimo operacional (16 atletas). Contrate antes de liberar mais jogadores.',
+    };
+  }
+  const userReleaseCheck = canClubReleaseSeniorPlayer(
+    userSeniors,
+    player,
+    working.currentRound,
+    working.season,
+  );
+  if (!userReleaseCheck.allowed) {
+    return {
+      state: working,
+      ok: false,
+      message: `Não é possível liberar ${player.name}: o elenco ficaria com apenas ${userReleaseCheck.eligibleAfter} profissionais aptos a jogar (mínimo: 11).`,
     };
   }
 

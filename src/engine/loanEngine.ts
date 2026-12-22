@@ -31,7 +31,7 @@ import {
   settleSellOnClauseOnSale,
 } from './negotiationEngine';
 import { createEcosystemNewsArticle, prependNewsArticles } from './newsEngine';
-import { autoPickBestLineup } from './tacticsEngine';
+import { autoPickBestLineup, canClubReleaseSeniorPlayer } from './tacticsEngine';
 import { canExecuteMarketOperation } from './transferWindowRules';
 import { isPlayerActive, isSeniorSquadPlayer } from './worldPopulationEngine';
 
@@ -455,6 +455,19 @@ export function evaluateLoanProposal(params: {
       relationshipLabel,
     };
   }
+  const releaseCheck = canClubReleaseSeniorPlayer(
+    originSquad,
+    player,
+    state.currentRound,
+    state.season,
+  );
+  if (!releaseCheck.allowed) {
+    return {
+      accepted: false,
+      reason: `${originClub.shortName} não pode emprestar ${player.name}: o elenco ficaria com apenas ${releaseCheck.eligibleAfter} profissionais aptos a jogar (mínimo: 11).`,
+      relationshipLabel,
+    };
+  }
   if (
     player.position === 'GOL' &&
     originSquad.filter((p) => p.position === 'GOL').length <= 2
@@ -857,6 +870,19 @@ export function executeLoanAgreement(params: {
       state: migrated,
       ok: false,
       message: `${originClub.shortName} não possui elenco suficiente para emprestar.`,
+    };
+  }
+  const execReleaseCheck = canClubReleaseSeniorPlayer(
+    originSquadBefore,
+    player,
+    migrated.currentRound,
+    migrated.season,
+  );
+  if (!execReleaseCheck.allowed) {
+    return {
+      state: migrated,
+      ok: false,
+      message: `${originClub.shortName} não pode emprestar ${player.name}: o elenco ficaria com apenas ${execReleaseCheck.eligibleAfter} profissionais aptos a jogar (mínimo: 11).`,
     };
   }
   if (

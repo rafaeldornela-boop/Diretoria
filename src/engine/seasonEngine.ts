@@ -125,6 +125,7 @@ import {
   refreshStaffMarket,
 } from './staffMarketEngine';
 import { formatMoney } from '../utils/format';
+import { canClubReleaseSeniorPlayer } from './tacticsEngine';
 import {
   buildCoachMatchProfile,
   buildDeterministicOpponentCoach,
@@ -2138,6 +2139,7 @@ export function evaluateTransferOffer(
   buyingClub: Club,
   offerFee: number,
   offeredWage: number,
+  context?: { players?: Record<string, Player>; currentRound?: number; currentSeason?: number },
 ): { accepted: boolean; reason: string; counterFee?: number } {
   if (!isPlayerActive(player)) {
     return {
@@ -2150,6 +2152,23 @@ export function evaluateTransferOffer(
       accepted: false,
       reason: `${player.name} está atualmente emprestado (${player.activeLoan.originClubName} → ${player.activeLoan.loanClubName}) até o fim da Temporada ${player.activeLoan.endSeason}.`,
     };
+  }
+  if (sellingClub && context?.players && isSeniorSquadPlayer(player)) {
+    const sellerSquad = Object.values(context.players).filter(
+      (p) => p.clubId === sellingClub.id && isSeniorSquadPlayer(p),
+    );
+    const releaseCheck = canClubReleaseSeniorPlayer(
+      sellerSquad,
+      player,
+      context.currentRound,
+      context.currentSeason,
+    );
+    if (!releaseCheck.allowed) {
+      return {
+        accepted: false,
+        reason: `${sellingClub.shortName} não pode vender ${player.name}: o elenco ficaria com apenas ${releaseCheck.eligibleAfter} profissionais aptos a jogar (mínimo: 11).`,
+      };
+    }
   }
   if (offerFee > buyingClub.transferBudget) {
     return {
@@ -2201,6 +2220,16 @@ export function executeTransfer(
   const buyingClub = state.clubs[state.userClubId];
   if (player.clubId === buyingClub.id) return state;
   const sellingClub = player.clubId ? state.clubs[player.clubId] || null : null;
+  if (sellingClub && isSeniorSquadPlayer(player)) {
+    const sellerSquad = Object.values(state.players).filter(
+      (p) => p.clubId === sellingClub.id && isSeniorSquadPlayer(p),
+    );
+    if (
+      !canClubReleaseSeniorPlayer(sellerSquad, player, state.currentRound, state.season).allowed
+    ) {
+      return state;
+    }
+  }
 
   const ecoRes = applyPermanentTransferWithEcosystem({
     state,
@@ -2248,6 +2277,12 @@ export function sellUserPlayer(state: GameState, playerId: string): GameState {
     (p) => p.clubId === userClub.id && isSeniorSquadPlayer(p),
   );
   if (userSquad.length <= 13) return state;
+  if (
+    isSeniorSquadPlayer(player) &&
+    !canClubReleaseSeniorPlayer(userSquad, player, state.currentRound, state.season).allowed
+  ) {
+    return state;
+  }
 
   const saleFee = Math.round(player.marketValue * 0.95);
   const otherClubs = Object.values(state.clubs).filter((c) => c.id !== userClub.id);

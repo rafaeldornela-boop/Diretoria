@@ -35,7 +35,7 @@ import {
   createSeededRng,
   mapProfileToTacticalRole,
 } from './playerIdentityEngine';
-import { autoPickBestLineup } from './tacticsEngine';
+import { autoPickBestLineup, canClubReleaseSeniorPlayer } from './tacticsEngine';
 import {
   DEFAULT_WORLD_SEED,
   inferClubRegion,
@@ -1544,6 +1544,11 @@ export function getEligibleLoanDestinations(
   );
   if (originSquad.length <= 14) return [];
   if (
+    !canClubReleaseSeniorPlayer(originSquad, player, state.currentRound, state.season).allowed
+  ) {
+    return [];
+  }
+  if (
     player.position === 'GOL' &&
     originSquad.filter((p) => p.position === 'GOL').length <= 2
   ) {
@@ -1682,6 +1687,18 @@ export function evaluateManualLoanOffer(params: {
       reason: `${originClub.shortName} não pode emprestar com elenco reduzido (${originSquad.length}/${minOriginFloor + 1}+ necessários).`,
     };
   }
+  const releaseCheck = canClubReleaseSeniorPlayer(
+    originSquad,
+    player,
+    state.currentRound,
+    state.season,
+  );
+  if (!releaseCheck.allowed) {
+    return {
+      accepted: false,
+      reason: `${originClub.shortName} não pode emprestar ${player.name}: restariam apenas ${releaseCheck.eligibleAfter} profissionais aptos a jogar (mínimo: 11).`,
+    };
+  }
   if (
     player.position === 'GOL' &&
     originSquad.filter((p) => p.position === 'GOL').length <= 2
@@ -1800,6 +1817,19 @@ export function loanPlayerToClub(params: {
   );
   if (originSquadBefore.length <= 14) {
     return { state: migrated, ok: false, message: `${originClub.shortName} não possui elenco suficiente para emprestar.` };
+  }
+  const execReleaseCheck = canClubReleaseSeniorPlayer(
+    originSquadBefore,
+    player,
+    migrated.currentRound,
+    migrated.season,
+  );
+  if (!execReleaseCheck.allowed) {
+    return {
+      state: migrated,
+      ok: false,
+      message: `${originClub.shortName} não pode emprestar ${player.name}: restariam apenas ${execReleaseCheck.eligibleAfter} profissionais aptos a jogar (mínimo: 11).`,
+    };
   }
   if (
     player.position === 'GOL' &&
@@ -2661,6 +2691,12 @@ export function runAnnualFootballEcosystemCycle(
     if (!currentSeller) continue;
     const sellerSquad = seniorByClub.get(currentSeller.id) || [];
     if (sellerSquad.length <= 18) continue;
+    if (
+      !canClubReleaseSeniorPlayer(sellerSquad, target, workingState.currentRound, nextSeason)
+        .allowed
+    ) {
+      continue;
+    }
     if (target.position === 'GOL') {
       const gkCount = sellerSquad.filter((p) => p.position === 'GOL').length;
       if (gkCount <= 2) continue;
@@ -2815,7 +2851,8 @@ export function runAnnualFootballEcosystemCycle(
             p.position !== 'GOL' &&
             p.age >= 18 &&
             p.age <= 21 &&
-            p.overall < club.reputation - 3,
+            p.overall < club.reputation - 3 &&
+            canClubReleaseSeniorPlayer(squad, p, workingState.currentRound, nextSeason).allowed,
         )
         .sort((a, b) => b.overall - a.overall);
 

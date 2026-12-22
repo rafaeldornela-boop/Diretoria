@@ -1607,7 +1607,8 @@ export interface EvaluateProTrainingInjuryInput {
 
 /**
  * Returns true if the player is an active professional attached to an existing club,
- * with no active injury and no injury already sustained in the same (season, round).
+ * with no active injury, no active personal leave removing them from training,
+ * and no injury already sustained in the same (season, round).
  */
 export function isEligibleForProTrainingInjury(
   player: Player | undefined | null,
@@ -1627,6 +1628,15 @@ export function isEligibleForProTrainingInjury(
     player.activeInjury.startedRound === round
   ) {
     return false;
+  }
+  const leave = player.behavior?.personalLife.activeLeave;
+  if (leave && leave.trainingDaysRemaining > 0) {
+    const leaveHasStarted =
+      season > leave.startedSeason ||
+      (season === leave.startedSeason && round >= leave.startedRound);
+    if (leaveHasStarted) {
+      return false;
+    }
   }
   return true;
 }
