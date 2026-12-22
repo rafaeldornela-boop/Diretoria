@@ -509,9 +509,7 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
             {pendingLeaveRequests.map((req) => {
               const negMatches = leaveNegotiateMatches[req.id] ?? req.requestedMatches;
               const refusalNote = leaveRefusalNotes[req.id] ?? '';
-              const canDecideAs: PersonalLeaveRecipient = req.requiresCEODecision
-                ? 'ceo'
-                : req.recipient;
+              const ceoCanDecide = req.requiresCEODecision || req.recipient === 'ceo';
               return (
                 <div
                   key={req.id}
@@ -536,14 +534,14 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
                     Solicitado: {req.requestedMatches} partida(s) · Urgência: {req.urgency} · Início: R
                     {req.startRound} · Privacidade: {req.privacy}
                   </div>
-                  {onResolveLeaveRequest && (
+                  {onResolveLeaveRequest && ceoCanDecide ? (
                     <div className="flex flex-wrap items-center gap-2 pt-1">
                       <button
                         type="button"
                         onClick={() =>
                           onResolveLeaveRequest(req.id, {
                             action: 'aprovar',
-                            decidedBy: canDecideAs,
+                            decidedBy: 'ceo',
                           })
                         }
                         className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold cursor-pointer"
@@ -570,7 +568,7 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
                           onClick={() =>
                             onResolveLeaveRequest(req.id, {
                               action: 'negociar',
-                              decidedBy: canDecideAs,
+                              decidedBy: 'ceo',
                               approvedMatches: negMatches,
                               decisionNote: `Duração negociada para ${negMatches} partida(s).`,
                             })
@@ -600,7 +598,7 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
                           onClick={() =>
                             onResolveLeaveRequest(req.id, {
                               action: 'recusar',
-                              decidedBy: canDecideAs,
+                              decidedBy: 'ceo',
                               decisionNote: refusalNote.trim(),
                             })
                           }
@@ -609,6 +607,10 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
                           Recusar
                         </button>
                       </div>
+                    </div>
+                  ) : (
+                    <div className="text-[11px] text-slate-500 pt-1 italic">
+                      Aguardando decisão do departamento responsável: {LEAVE_RECIPIENT_LABELS[req.recipient]}.
                     </div>
                   )}
                 </div>

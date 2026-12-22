@@ -1956,12 +1956,19 @@ export function resolvePersonalLeaveRequest(
     return { state: migrated, resolved: false, error: 'Solicitação de licença não encontrada ou já resolvida.' };
   }
 
-  // Hierarchy enforcement: critical/extended leaves require CEO approval
+  // Strict hierarchy enforcement: do not allow any role (including CEO) to decide on behalf of another department
   if (req.requiresCEODecision && decision.decidedBy !== 'ceo') {
     return {
       state: migrated,
       resolved: false,
       error: 'Esta licença exige decisão direta do CEO.',
+    };
+  }
+  if (!req.requiresCEODecision && decision.decidedBy !== req.recipient) {
+    return {
+      state: migrated,
+      resolved: false,
+      error: `Esta solicitação rotineira compete exclusivamente ao responsável designado (${req.recipient}).`,
     };
   }
 
@@ -2040,9 +2047,9 @@ export function resolvePersonalLeaveRequest(
       ),
     );
 
-    // Avoid overlapping double-counted absences with existing medical injury
-    const existingInjuryRounds = player.activeInjury?.roundsRemaining ?? 0;
-    const effectiveAdditionalMatches = Math.max(0, approvedMatches - existingInjuryRounds);
+    // Do NOT subtract activeInjury.roundsRemaining upfront.
+    // advanceBehavioralRound applies a single unified rule: leave is paused while medically injured
+    // (whether the injury started before or after approval) and resumes once cleared.
     const activeLeave: ActivePersonalLeave = {
       requestId: req.id,
       reason: req.reason,
@@ -2050,7 +2057,7 @@ export function resolvePersonalLeaveRequest(
       privacy: req.privacy,
       startedSeason: migrated.season,
       startedRound: req.startRound,
-      matchesRemaining: effectiveAdditionalMatches,
+      matchesRemaining: approvedMatches,
       trainingDaysRemaining: approvedTrainingDays,
       totalMatchesApproved: approvedMatches,
     };

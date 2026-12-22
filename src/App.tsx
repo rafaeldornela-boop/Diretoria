@@ -2193,7 +2193,10 @@ export default function App() {
                 onResolveLeaveRequest={(requestId, decision) => {
                   setGameState((prev) => {
                     if (!prev) return prev;
-                    const res = resolvePersonalLeaveRequest(prev, requestId, decision);
+                    const res = resolvePersonalLeaveRequest(prev, requestId, {
+                      ...decision,
+                      decidedBy: 'ceo',
+                    });
                     return res.resolved ? res.state : prev;
                   });
                 }}

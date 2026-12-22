@@ -363,7 +363,7 @@ export function selectDelegatedCoachLineup(
 
   // Explicit absence of medical evaluation -> safe identical fallback
   if (input.medicalReportsByPlayerId === null) {
-    const base = autoPickBestLineup(input.squadPlayers, input.formation);
+    const base = autoPickBestLineup(input.squadPlayers, input.formation, input.round);
     return {
       ...base,
       decisions: [],
@@ -384,7 +384,7 @@ export function selectDelegatedCoachLineup(
   const available = eligible.length >= 11 ? eligible : behaviorOnly;
 
   if (available.length === 0 || !slots || slots.length === 0) {
-    const base = autoPickBestLineup(input.squadPlayers, input.formation);
+    const base = autoPickBestLineup(input.squadPlayers, input.formation, input.round);
     return {
       ...base,
       decisions: [],
@@ -448,7 +448,7 @@ export function selectDelegatedCoachLineup(
 
   // If zero reports were obtained, preserve exact legacy behavior
   if (reportsById.size === 0) {
-    const base = autoPickBestLineup(input.squadPlayers, input.formation);
+    const base = autoPickBestLineup(input.squadPlayers, input.formation, input.round);
     return {
       ...base,
       decisions: [],
@@ -550,7 +550,7 @@ export function selectDelegatedCoachLineup(
   }
 
   // Keep original overall-sorted baseline to identify when medical advice caused a rotation
-  const baseline = autoPickBestLineup(input.squadPlayers, input.formation);
+  const baseline = autoPickBestLineup(input.squadPlayers, input.formation, input.round);
   const baselineStarterSet = new Set(baseline.starterIds);
 
   const rankByEffectiveOverall = (p: Player): number =>
@@ -682,6 +682,7 @@ export interface RtpMatchdayRotationInput {
   coach: ClubStaffCoach;
   isKnockout?: boolean;
   isHighStakes?: boolean;
+  currentRound?: number;
 }
 
 export interface RtpMatchdayRotationResult {
@@ -754,7 +755,7 @@ export function rotateClubMatchdayLineupForRtp(
       const candidateId = nextBench[j];
       const candidate = players[candidateId];
       if (!candidate || candidate.careerStatus === 'retired') continue;
-      if (isPlayerUnavailableDueToInjury(candidate) || isPlayerUnavailableBehaviorally(candidate)) continue;
+      if (isPlayerUnavailableDueToInjury(candidate) || isPlayerUnavailableBehaviorally(candidate, input.currentRound)) continue;
       // Do not rotate one returning RTP athlete in for another returning RTP athlete
       const candRtp = preMatchMedicalAdvisoriesByPlayerId[candidateId]?.returnToPlay;
       if (candRtp && candRtp.recommendedMaxMinutes < 90) continue;

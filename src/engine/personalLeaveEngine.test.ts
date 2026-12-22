@@ -106,19 +106,32 @@ test('3. Authority hierarchy: department resolves routine leaves; critical/exten
   const base = createNewGameState('corinthians');
   const p = getFirstSenior(base);
 
-  // Routine 1-match leave can be approved by coach without CEO
+  // Routine 1-match leave routed to coach: CEO and other departments MUST NOT decide on coach's behalf
   const routine = createPersonalLeaveRequest(base, p.id, {
     reason: 'casamento',
     urgency: 'baixa',
     requestedMatches: 1,
+    recipientOverride: 'treinador',
   });
   assert.equal(routine.request!.requiresCEODecision, false);
+  const ceoBlocked = resolvePersonalLeaveRequest(routine.state, routine.request!.id, {
+    action: 'aprovar',
+    decidedBy: 'ceo',
+  });
+  assert.equal(ceoBlocked.resolved, false, 'CEO must not decide on behalf of coach for routine leave');
+  const wrongDeptBlocked = resolvePersonalLeaveRequest(routine.state, routine.request!.id, {
+    action: 'aprovar',
+    decidedBy: 'diretor_base',
+  });
+  assert.equal(wrongDeptBlocked.resolved, false, 'Unauthorized department must not resolve another department request');
+
   const approvedByCoach = resolvePersonalLeaveRequest(routine.state, routine.request!.id, {
     action: 'aprovar',
     decidedBy: 'treinador',
   });
   assert.equal(approvedByCoach.resolved, true);
   assert.equal(approvedByCoach.request!.status, 'aprovada');
+  assert.equal(approvedByCoach.request!.resolvedBy, 'treinador');
 
   // Extended 3-match critical leave MUST be decided by CEO
   const critical = createPersonalLeaveRequest(base, p.id, {
@@ -246,7 +259,7 @@ test('6. Overlapping absence prevention: leave does not double-count with active
     aggravationRisk: 0.15,
   };
 
-  // Request 3 matches while already injured for 2 -> only 1 additional match counted
+  // Request 3 matches while already injured for 2 -> NO premature subtraction; stays 3 and pauses while injured
   const req = createPersonalLeaveRequest(s, p.id, {
     reason: 'casamento',
     urgency: 'media',
@@ -256,7 +269,35 @@ test('6. Overlapping absence prevention: leave does not double-count with active
     action: 'aprovar',
     decidedBy: 'ceo',
   });
-  assert.equal(approved.state.players[p.id].behavior!.personalLife.activeLeave!.matchesRemaining, 1);
+  assert.equal(
+    approved.state.players[p.id].behavior!.personalLife.activeLeave!.matchesRemaining,
+    3,
+    'Pre-existing injury must NOT prematurely consume leave matches on approval',
+  );
+
+  // Advance round while still injured -> leave remains paused at 3
+  const fx = approved.state.fixtures.find(
+    (f) => f.homeClubId === approved.state.userClubId || f.awayClubId === approved.state.userClubId,
+  )!;
+  let pausedState: ReturnType<typeof createNewGameState> = {
+    ...approved.state,
+    fixtures: [{ ...fx, id: 'fx_pre_inj_1', round: approved.state.currentRound, played: true, homeGoals: 1, awayGoals: 0 }],
+  };
+  pausedState = advanceBehavioralRound(pausedState, pausedState.currentRound);
+  assert.equal(
+    pausedState.players[p.id].behavior!.personalLife.activeLeave!.matchesRemaining,
+    3,
+    'Leave must stay paused while pre-existing injury is active',
+  );
+
+  // Once recovered, leave resumes decrementing normally (3 -> 2)
+  pausedState.players[p.id].activeInjury = null;
+  pausedState = advanceBehavioralRound(pausedState, pausedState.currentRound);
+  assert.equal(
+    pausedState.players[p.id].behavior!.personalLife.activeLeave!.matchesRemaining,
+    2,
+    'Leave must resume decrementing once pre-existing injury clears',
+  );
 
   // Cannot create overlapping second leave while one is already active
   const overlap = createPersonalLeaveRequest(approved.state, p.id, {
@@ -317,7 +358,7 @@ test('8. Privacy rules: undisclosed/health reasons NEVER generate news; public j
   });
   const privApp = resolvePersonalLeaveRequest(privReq.state, privReq.request!.id, {
     action: 'aprovar',
-    decidedBy: 'diretor_futebol',
+    decidedBy: privReq.request!.recipient,
     publishNews: true,
   });
   assert.equal(privApp.newsArticle, undefined);
@@ -331,7 +372,7 @@ test('8. Privacy rules: undisclosed/health reasons NEVER generate news; public j
   });
   const healthApp = resolvePersonalLeaveRequest(healthReq.state, healthReq.request!.id, {
     action: 'aprovar',
-    decidedBy: 'diretor_futebol',
+    decidedBy: healthReq.request!.recipient,
     publishNews: true,
   });
   assert.equal(healthApp.newsArticle, undefined);
@@ -346,7 +387,7 @@ test('8. Privacy rules: undisclosed/health reasons NEVER generate news; public j
   });
   const pubApp = resolvePersonalLeaveRequest(pubReq.state, pubReq.request!.id, {
     action: 'aprovar',
-    decidedBy: 'treinador',
+    decidedBy: pubReq.request!.recipient,
     publishNews: true,
   });
   assert.ok(pubApp.newsArticle);
@@ -437,6 +478,43 @@ test('11. Future startRound is respected coherently in availability checks and r
   assert.equal(isPlayerOnApprovedLeave(s.players[starterId], targetStart), true);
   assert.equal(isPlayerUnavailableBehaviorally(s.players[starterId], targetStart), true);
   assert.equal(getPlayerUnavailabilityReason(s.players[starterId], targetStart), 'licenca_pessoal');
+
+  // Before startRound: fallback lineup paths MUST still include the eligible player
+  const squad = Object.values(s.players).filter((pl) => pl.clubId === club.id);
+  const autoBefore = autoPickBestLineup(squad, club.tactics.formation, targetStart - 1);
+  const coachFallbackBefore = selectDelegatedCoachLineup({
+    clubId: club.id,
+    squadPlayers: squad,
+    formation: club.tactics.formation,
+    coach: s.owner.coach,
+    medicalReportsByPlayerId: null,
+    season: s.season,
+    round: targetStart - 1,
+    worldSeed: s.worldSeed,
+  });
+  assert.ok(
+    autoBefore.starterIds.includes(starterId) || autoBefore.benchIds.includes(starterId),
+    'Future leave must not exclude player from autoPickBestLineup before startRound',
+  );
+  assert.ok(
+    coachFallbackBefore.starterIds.includes(starterId) || coachFallbackBefore.benchIds.includes(starterId),
+    'Future leave must not exclude player from delegated coach fallback before startRound',
+  );
+
+  // On startRound: fallback lineup paths MUST exclude the player
+  const autoOn = autoPickBestLineup(squad, club.tactics.formation, targetStart);
+  const coachFallbackOn = selectDelegatedCoachLineup({
+    clubId: club.id,
+    squadPlayers: squad,
+    formation: club.tactics.formation,
+    coach: s.owner.coach,
+    medicalReportsByPlayerId: null,
+    season: s.season,
+    round: targetStart,
+    worldSeed: s.worldSeed,
+  });
+  assert.ok(!autoOn.starterIds.includes(starterId) && !autoOn.benchIds.includes(starterId));
+  assert.ok(!coachFallbackOn.starterIds.includes(starterId) && !coachFallbackOn.benchIds.includes(starterId));
 });
 
 test('12. Leave matchesRemaining does NOT decrement while medical injury already blocks availability', () => {

@@ -1219,6 +1219,7 @@ export function advanceRoundAndSimulateOthers(
         preMatchMedicalAdvisoriesByPlayerId: homePreMatchMedicalAdvisories,
         coach: rawHomeCoach,
         isKnockout: isFxKnockout,
+        currentRound: fx.round,
       });
       if (homeRot.rotatedOutIds.length > 0) {
         simClubs = {
@@ -1243,6 +1244,7 @@ export function advanceRoundAndSimulateOthers(
         preMatchMedicalAdvisoriesByPlayerId: awayPreMatchMedicalAdvisories,
         coach: rawAwayCoach,
         isKnockout: isFxKnockout,
+        currentRound: fx.round,
       });
       if (awayRot.rotatedOutIds.length > 0) {
         simClubs = {
