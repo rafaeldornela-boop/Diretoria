@@ -582,9 +582,9 @@ test('13. Spontaneous leave generation works deterministically with alert counte
   for (let seedOffset = 0; seedOffset < 80 && generated === 0; seedOffset++) {
     let s = structuredClone(base);
     s.worldSeed = 50_000 + seedOffset * 97;
-    s.totalRounds = 38;
+    s.totalRounds = TOTAL_SEASON_ROUNDS;
     const oppId = Object.keys(s.clubs).find((id) => id !== s.userClubId)!;
-    for (let r = 1; r <= 38; r++) {
+    for (let r = 1; r <= TOTAL_SEASON_ROUNDS; r++) {
       s.currentRound = r;
       s.fixtures = [
         {
