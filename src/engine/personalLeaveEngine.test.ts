@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createNewGameState, advanceRoundAndSimulateOthers } from './seasonEngine';
+import { createNewGameState, advanceRoundAndSimulateOthers, TOTAL_SEASON_ROUNDS } from './seasonEngine';
 import {
   advanceBehavioralRound,
   countUrgentBehavioralAlerts,
@@ -795,3 +795,233 @@ test('16. Leave started in S1 R38 stays active in S2 R1 across lineup, coach fal
   const simPlayer = sim.report?.players[starterId];
   assert.ok(!simPlayer || simPlayer.minutes === 0, 'S1 R38 leave must prevent playing in S2 R1');
 });
+
+test('17. Late CEO approval of pending S1 R38 (startRound 39) request in S2 R1 starts immediately at S2 R1', () => {
+  const base = createNewGameState('flamengo');
+  const starterId = base.clubs[base.userClubId].tactics.starterIds[0];
+
+  const s1 = structuredClone(base);
+  s1.season = 1;
+  s1.totalRounds = 38;
+  s1.currentRound = 38;
+
+  const created = createPersonalLeaveRequest(s1, starterId, {
+    reason: 'falecimento_familiar',
+    urgency: 'critica',
+    requestedMatches: 2,
+    startRound: 39,
+  });
+  assert.equal(created.created, true);
+  assert.equal(created.request!.requiresCEODecision, true);
+  assert.equal(created.request!.startRound, 39);
+
+  // If approved in S1 R38 (before planned startRound 39), future schedule is preserved
+  const earlyApproved = resolvePersonalLeaveRequest(created.state, created.request!.id, {
+    action: 'aprovar',
+    decidedBy: 'ceo',
+  });
+  assert.equal(earlyApproved.resolved, true);
+  const earlyLeave = earlyApproved.state.players[starterId].behavior?.personalLife.activeLeave;
+  assert.equal(earlyLeave?.startedSeason, 1);
+  assert.equal(earlyLeave?.startedRound, 39);
+  assert.equal(isPlayerOnApprovedLeave(earlyApproved.state.players[starterId], 38, 1), false);
+  assert.equal(isPlayerOnApprovedLeave(earlyApproved.state.players[starterId], 1, 2), true);
+
+  // If left pending and approved late by CEO in S2 R1, it must start immediately at (S2, R1)
+  const s2 = { ...created.state, season: 2, currentRound: 1, totalRounds: 38 };
+  const lateApproved = resolvePersonalLeaveRequest(s2, created.request!.id, {
+    action: 'aprovar',
+    decidedBy: 'ceo',
+  });
+  assert.equal(lateApproved.resolved, true);
+  const lateLeave = lateApproved.state.players[starterId].behavior?.personalLife.activeLeave;
+  assert.ok(lateLeave, 'Active leave must be created on late CEO approval');
+  assert.equal(lateLeave.startedSeason, 2);
+  assert.equal(lateLeave.startedRound, 1, 'Must not remain stuck waiting for S2 R39');
+  assert.equal(lateLeave.matchesRemaining, 2, 'Full approved duration must be preserved');
+  assert.equal(isPlayerOnApprovedLeave(lateApproved.state.players[starterId], 1, 2), true);
+  assert.equal(getPlayerUnavailabilityReason(lateApproved.state.players[starterId], 1, 2), 'licenca_pessoal');
+});
+
+test('18. Late routine departmental approval starts immediately and preserves duration', () => {
+  const base = createNewGameState('flamengo');
+  const starterId = base.clubs[base.userClubId].tactics.starterIds[0];
+
+  const s1 = structuredClone(base);
+  s1.season = 1;
+  s1.totalRounds = 32;
+  s1.currentRound = 10;
+
+  const created = createPersonalLeaveRequest(s1, starterId, {
+    reason: 'mudanca_emergencia',
+    urgency: 'media',
+    requestedMatches: 2,
+    startRound: 12,
+    recipientOverride: 'treinador',
+  });
+  assert.equal(created.created, true);
+  assert.equal(created.request!.requiresCEODecision, false);
+
+  // Same-season late approval at round 15
+  const sSameLate = { ...created.state, currentRound: 15 };
+  const resSame = resolvePersonalLeaveRequest(sSameLate, created.request!.id, {
+    action: 'aprovar',
+    decidedBy: 'treinador',
+  });
+  assert.equal(resSame.resolved, true);
+  assert.equal(resSame.state.players[starterId].behavior?.personalLife.activeLeave?.startedSeason, 1);
+  assert.equal(resSame.state.players[starterId].behavior?.personalLife.activeLeave?.startedRound, 15);
+  assert.equal(resSame.state.players[starterId].behavior?.personalLife.activeLeave?.matchesRemaining, 2);
+
+  // Cross-season late autonomous approval at S2 R1
+  const sCrossLate = { ...created.state, season: 2, currentRound: 1 };
+  const afterAuto = processAutonomousDepartmentLeaveRequests(sCrossLate, 1);
+  const autoLeave = afterAuto.players[starterId].behavior?.personalLife.activeLeave;
+  assert.ok(autoLeave, 'Autonomous department approval after rollover must activate leave');
+  assert.equal(autoLeave.startedSeason, 2);
+  assert.equal(autoLeave.startedRound, 1);
+  assert.equal(autoLeave.matchesRemaining, 2);
+});
+
+test('19. Legacy save pending request without requestedSeason and startRound > totalRounds activates immediately', () => {
+  const base = createNewGameState('flamengo');
+  const starterId = base.clubs[base.userClubId].tactics.starterIds[0];
+
+  const s = structuredClone(base);
+  s.season = 2;
+  s.currentRound = 1;
+  s.totalRounds = 32;
+
+  const created = createPersonalLeaveRequest(s, starterId, {
+    reason: 'falecimento_familiar',
+    urgency: 'critica',
+    requestedMatches: 2,
+  });
+  const legacyReq = {
+    ...created.request!,
+    requestedSeason: undefined as unknown as number,
+    startRound: 39,
+  };
+  s.behaviorSystem = {
+    ...created.state.behaviorSystem!,
+    leaveRequests: [legacyReq],
+  };
+
+  const approved = resolvePersonalLeaveRequest(s, legacyReq.id, {
+    action: 'aprovar',
+    decidedBy: 'ceo',
+  });
+  assert.equal(approved.resolved, true);
+  const leave = approved.state.players[starterId].behavior?.personalLife.activeLeave;
+  assert.ok(leave);
+  assert.equal(leave.startedSeason, 2);
+  assert.equal(leave.startedRound, 1);
+  assert.equal(isPlayerOnApprovedLeave(approved.state.players[starterId], 1, 2), true);
+});
+
+test('20. Autonomous department leave eligibility checks youth pool for diretor_base and senior pool for treinador', () => {
+  const base = createNewGameState('flamengo');
+  const migrated = migrateBehavioralSystemState(base);
+  const clubId = migrated.userClubId;
+
+  const youthPlayers = Object.values(migrated.players).filter(
+    (p) => p.clubId === clubId && isYouthAcademyPlayer(p),
+  );
+  const seniorPlayers = Object.values(migrated.players).filter(
+    (p) => p.clubId === clubId && isSeniorSquadPlayer(p),
+  );
+  assert.ok(youthPlayers.length >= 1, 'Expected at least one youth player');
+  assert.ok(seniorPlayers.length >= 13, 'Expected at least 13 senior players');
+
+  // Make youth pool small (< 13 eligible) while senior pool stays full (>= 13 eligible)
+  const s = structuredClone(migrated);
+  s.season = 2;
+  s.currentRound = 3;
+  // Ensure youth director is available
+  s.owner = {
+    ...s.owner,
+    staff: [
+      ...(s.owner.staff || []).filter((st) => st.id !== 'staff_youth_director'),
+      {
+        id: 'staff_youth_director',
+        name: 'Dir. Base Teste',
+        role: 'Diretor de Base',
+        rating: 75,
+        weeklyWage: 5000,
+        trust: 80,
+        specialty: 'Desenvolvimento de base',
+      },
+    ],
+  };
+  for (const yp of youthPlayers) {
+    s.players[yp.id] = {
+      ...s.players[yp.id],
+      activeInjury: undefined,
+    };
+  }
+  // Keep only 5 youth eligible by putting any extras on leave from S1 R32
+  youthPlayers.slice(5).forEach((yp) => {
+    s.players[yp.id] = {
+      ...s.players[yp.id],
+      behavior: {
+        ...s.players[yp.id].behavior!,
+        personalLife: {
+          ...s.players[yp.id].behavior!.personalLife,
+          activeLeave: {
+            requestId: `prev_${yp.id}`,
+            reason: 'motivo_pessoal_sigiloso',
+            label: 'Licença por motivo pessoal',
+            privacy: 'privado',
+            startedSeason: 1,
+            startedRound: 32,
+            matchesRemaining: 3,
+            trainingDaysRemaining: 6,
+            totalMatchesApproved: 3,
+          },
+        },
+      },
+    };
+  });
+
+  const targetYouth = youthPlayers[0];
+  const reqYouth = createPersonalLeaveRequest(s, targetYouth.id, {
+    reason: 'mudanca_emergencia',
+    urgency: 'baixa',
+    requestedMatches: 1,
+    recipientOverride: 'diretor_base',
+  });
+  assert.equal(reqYouth.created, true);
+
+  const afterYouth = processAutonomousDepartmentLeaveRequests(reqYouth.state, 3);
+  const youthHist = (afterYouth.behaviorSystem?.leaveHistory || []).find(
+    (r) => r.id === reqYouth.request!.id,
+  );
+  assert.ok(youthHist, 'Youth leave request must be processed by diretor_base');
+  assert.equal(
+    youthHist.status,
+    'recusada',
+    'diretor_base must evaluate youth pool (< 13), not senior pool (>= 13)',
+  );
+  assert.equal(youthHist.resolvedBy, 'diretor_base');
+});
+
+test('21. Season calendar invariant (TOTAL_SEASON_ROUNDS = 32) and deterministic cooldown math', () => {
+  const s = createNewGameState('flamengo');
+  assert.equal(s.totalRounds, TOTAL_SEASON_ROUNDS);
+  assert.equal(TOTAL_SEASON_ROUNDS, 32);
+
+  // Determinism of cross-season elapsed calculation for both fixed and transition cases
+  assert.equal(roundsElapsedAcrossSeasons(1, 28, 2, 7, 32), 11);
+  assert.equal(roundsElapsedAcrossSeasons(1, 28, 2, 8, 32), 12);
+  assert.equal(roundsElapsedAcrossSeasons(1, 28, 2, 9, 32), 13);
+  assert.equal(roundsElapsedAcrossSeasons(1, 34, 2, 7, 38), 11);
+  assert.equal(roundsElapsedAcrossSeasons(1, 34, 2, 8, 38), 12);
+  assert.equal(roundsElapsedAcrossSeasons(1, 34, 2, 9, 38), 13);
+  assert.equal(roundsElapsedAcrossSeasons(1, 38, 2, 1, 32), 1);
+  assert.equal(roundsElapsedAcrossSeasons(1, 38, 2, 12, 32), 12);
+  assert.equal(
+    roundsElapsedAcrossSeasons(1, 38, 2, 1, 32),
+    roundsElapsedAcrossSeasons(1, 38, 2, 1, 32),
+  );
+});
+

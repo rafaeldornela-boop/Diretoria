@@ -2069,7 +2069,7 @@ export function advanceAutonomousMarketRound(
       const sq = Object.values(working.players).filter(
         (p) => p.clubId === cid && isSeniorSquadPlayer(p),
       );
-      const { starterIds, benchIds } = autoPickBestLineup(sq, c.tactics.formation, working.currentRound);
+      const { starterIds, benchIds } = autoPickBestLineup(sq, c.tactics.formation, working.currentRound, working.season);
       nextClubs[cid] = {
         ...c,
         tactics: {

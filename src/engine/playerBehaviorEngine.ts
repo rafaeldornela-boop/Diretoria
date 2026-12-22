@@ -2063,6 +2063,19 @@ export function resolvePersonalLeaveRequest(
       ),
     );
 
+    // If approved on/after the originally planned start date (including cross-season late
+    // approval of a pending S1 R38 request approved in S2 R1), start immediately so the
+    // leave never gets stuck waiting for an unreachable round (e.g., S2 R39).
+    // Legacy saves missing requestedSeason with startRound past totalRounds also start now.
+    const reqSeason = req.requestedSeason ?? migrated.season;
+    const seasonLen = Math.max(1, migrated.totalRounds || 32);
+    const approvedAfterPlannedStart =
+      migrated.season > reqSeason ||
+      (migrated.season === reqSeason && migrated.currentRound >= req.startRound) ||
+      (req.requestedSeason === undefined && req.startRound > seasonLen);
+    const startedSeason = approvedAfterPlannedStart ? migrated.season : reqSeason;
+    const startedRound = approvedAfterPlannedStart ? migrated.currentRound : req.startRound;
+
     // Do NOT subtract activeInjury.roundsRemaining upfront.
     // advanceBehavioralRound applies a single unified rule: leave is paused while medically injured
     // (whether the injury started before or after approval) and resumes once cleared.
@@ -2071,8 +2084,8 @@ export function resolvePersonalLeaveRequest(
       reason: req.reason,
       label: PERSONAL_LEAVE_LABELS[req.reason],
       privacy: req.privacy,
-      startedSeason: migrated.season,
-      startedRound: req.startRound,
+      startedSeason,
+      startedRound,
       matchesRemaining: approvedMatches,
       trainingDaysRemaining: approvedTrainingDays,
       totalMatchesApproved: approvedMatches,
@@ -2309,12 +2322,13 @@ export function processAutonomousDepartmentLeaveRequests(
       continue;
     }
 
+    const isYouthPool = currentReq.recipient === 'diretor_base';
     const eligibleCount = Object.values(working.players).filter(
       (p) =>
         p.clubId === userClubId &&
-        isSeniorSquadPlayer(p) &&
+        (isYouthPool ? isYouthAcademyPlayer(p) : isSeniorSquadPlayer(p)) &&
         !isPlayerUnavailableDueToInjury(p) &&
-        !isPlayerUnavailableBehaviorally(p, currentRound),
+        !isPlayerUnavailableBehaviorally(p, currentRound, working.season),
     ).length;
 
     let action: 'aprovar' | 'negociar' | 'recusar' = 'aprovar';

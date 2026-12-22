@@ -1430,6 +1430,7 @@ export function applyPermanentTransferWithEcosystem(params: {
       sellerSquad,
       nextClubs[sellingClub.id].tactics.formation,
       migrated.currentRound,
+      migrated.season,
     );
     nextClubs[sellingClub.id] = {
       ...nextClubs[sellingClub.id],
@@ -1871,8 +1872,8 @@ export function loanPlayerToClub(params: {
   const targetSquad = Object.values(nextPlayers).filter(
     (p) => p.clubId === targetClub.id && isSeniorSquadPlayer(p),
   );
-  const originLineup = autoPickBestLineup(originSquad, originClub.tactics.formation, migrated.currentRound);
-  const targetLineup = autoPickBestLineup(targetSquad, targetClub.tactics.formation, migrated.currentRound);
+  const originLineup = autoPickBestLineup(originSquad, originClub.tactics.formation, migrated.currentRound, migrated.season);
+  const targetLineup = autoPickBestLineup(targetSquad, targetClub.tactics.formation, migrated.currentRound, migrated.season);
 
   return {
     state: {
