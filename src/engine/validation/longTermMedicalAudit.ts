@@ -142,6 +142,15 @@ export interface SubstitutionBreakdown {
   sampleFlag: SampleFlag;
 }
 
+export interface GradualReturnSlice {
+  appearances: number;
+  minutes: DistributionSummary;
+  recommendedMinutes: DistributionSummary;
+  exceededRecommendedMaxMinutes: number;
+  exceededRecommendedRateCI: WilsonCI | null;
+  sampleFlag: SampleFlag;
+}
+
 export interface GradualReturnStats {
   totalClearancesTracked: number;
   totalFullClearancesReached: number;
@@ -152,6 +161,14 @@ export interface GradualReturnStats {
   exceededRecommendedMaxMinutes: number;
   exceededRecommendedRateCI: WilsonCI | null;
   sampleFlag: SampleFlag;
+  byOwnership: {
+    userClub: GradualReturnSlice;
+    aiClubs: GradualReturnSlice;
+  };
+  byRole: {
+    starters: GradualReturnSlice;
+    bench: GradualReturnSlice;
+  };
 }
 
 export interface LoadManagementStats {
@@ -815,6 +832,16 @@ export function runLongTermMedicalAudit(config: AuditConfig): LongTermMedicalAud
   let gradualReturnAppearances = 0;
   const gradualReturnMinutes: number[] = [];
   let exceededRecommendedMaxMinutes = 0;
+  const createRtpSliceAcc = () => ({
+    appearances: 0,
+    minutes: [] as number[],
+    recommendedMinutes: [] as number[],
+    exceeded: 0,
+  });
+  const rtpUserAcc = createRtpSliceAcc();
+  const rtpAiAcc = createRtpSliceAcc();
+  const rtpStarterAcc = createRtpSliceAcc();
+  const rtpBenchAcc = createRtpSliceAcc();
 
   // Squad management
   const userSubs = createSubAcc();
@@ -1240,9 +1267,22 @@ export function runLongTermMedicalAudit(config: AuditConfig): LongTermMedicalAud
               if (rtpPre) {
                 gradualReturnAppearances += 1;
                 gradualReturnMinutes.push(delta);
-                if (delta > rtpPre.maxMin) {
+                const exceeded = delta > rtpPre.maxMin;
+                if (exceeded) {
                   exceededRecommendedMaxMinutes += 1;
                 }
+                const ownerAcc = pAfter.clubId === state.userClubId ? rtpUserAcc : rtpAiAcc;
+                ownerAcc.appearances += 1;
+                ownerAcc.minutes.push(delta);
+                ownerAcc.recommendedMinutes.push(rtpPre.maxMin);
+                if (exceeded) ownerAcc.exceeded += 1;
+
+                const clubStarters = state.clubs[pAfter.clubId]?.tactics?.starterIds;
+                const roleAcc = clubStarters?.includes(pid) ? rtpStarterAcc : rtpBenchAcc;
+                roleAcc.appearances += 1;
+                roleAcc.minutes.push(delta);
+                roleAcc.recommendedMinutes.push(rtpPre.maxMin);
+                if (exceeded) roleAcc.exceeded += 1;
               }
             }
 
@@ -1611,20 +1651,38 @@ export function runLongTermMedicalAudit(config: AuditConfig): LongTermMedicalAud
         incapacitating: computeDistribution(clinicalMissedBySeverity.incapacitating),
         long_term: computeDistribution(clinicalMissedBySeverity.long_term),
       },
-      gradualReturn: {
-        totalClearancesTracked,
-        totalFullClearancesReached,
-        clinicalToFullRounds: computeDistribution(clinicalToFullRounds),
-        reconditioningRounds: computeDistribution(reconditioningRoundsEst),
-        gradualReturnAppearances,
-        gradualReturnMinutes: computeDistribution(gradualReturnMinutes),
-        exceededRecommendedMaxMinutes,
-        exceededRecommendedRateCI: wilsonCI(
-          exceededRecommendedMaxMinutes,
+      gradualReturn: (() => {
+        const finalizeRtpSlice = (acc: ReturnType<typeof createRtpSliceAcc>): GradualReturnSlice => ({
+          appearances: acc.appearances,
+          minutes: computeDistribution(acc.minutes),
+          recommendedMinutes: computeDistribution(acc.recommendedMinutes),
+          exceededRecommendedMaxMinutes: acc.exceeded,
+          exceededRecommendedRateCI: wilsonCI(acc.exceeded, acc.appearances),
+          sampleFlag: classifySampleFlag(acc.appearances, acc.exceeded),
+        });
+        return {
+          totalClearancesTracked,
+          totalFullClearancesReached,
+          clinicalToFullRounds: computeDistribution(clinicalToFullRounds),
+          reconditioningRounds: computeDistribution(reconditioningRoundsEst),
           gradualReturnAppearances,
-        ),
-        sampleFlag: classifySampleFlag(gradualReturnAppearances, exceededRecommendedMaxMinutes),
-      },
+          gradualReturnMinutes: computeDistribution(gradualReturnMinutes),
+          exceededRecommendedMaxMinutes,
+          exceededRecommendedRateCI: wilsonCI(
+            exceededRecommendedMaxMinutes,
+            gradualReturnAppearances,
+          ),
+          sampleFlag: classifySampleFlag(gradualReturnAppearances, exceededRecommendedMaxMinutes),
+          byOwnership: {
+            userClub: finalizeRtpSlice(rtpUserAcc),
+            aiClubs: finalizeRtpSlice(rtpAiAcc),
+          },
+          byRole: {
+            starters: finalizeRtpSlice(rtpStarterAcc),
+            bench: finalizeRtpSlice(rtpBenchAcc),
+          },
+        };
+      })(),
       recurrenceByBodyArea,
     },
     squadManagement: {
@@ -1784,6 +1842,12 @@ export function formatLongTermMedicalAuditMarkdown(report: LongTermMedicalAuditR
   const gr = report.recovery.gradualReturn;
   lines.push(`- **Retorno progressivo:** ${gr.totalClearancesTracked} altas acompanhadas | ${gr.totalFullClearancesReached} atingiram liberação plena | Tempo alta clínica → plena: ${fmtDist(gr.clinicalToFullRounds)} | Estimativa inicial RTP: ${fmtDist(gr.reconditioningRounds)}`);
   lines.push(`- **Minutos durante retorno gradual:** ${gr.gradualReturnAppearances} atuações | ${fmtDist(gr.gradualReturnMinutes)} | Acima do limite recomendado: ${gr.exceededRecommendedMaxMinutes} (${formatCI(gr.exceededRecommendedRateCI, 1)}) | Flag: ${gr.sampleFlag}`);
+  const fmtRtpSlice = (label: string, s: GradualReturnSlice) =>
+    `- **RTP (${label}):** ${s.appearances} atuações | jogados: ${fmtDist(s.minutes)} | rec.: ${fmtDist(s.recommendedMinutes)} | acima do limite: ${s.exceededRecommendedMaxMinutes} (${formatCI(s.exceededRecommendedRateCI, 1)}) | Flag: ${s.sampleFlag}`;
+  lines.push(fmtRtpSlice('Usuário', gr.byOwnership.userClub));
+  lines.push(fmtRtpSlice('Clubes IA', gr.byOwnership.aiClubs));
+  lines.push(fmtRtpSlice('Titulares', gr.byRole.starters));
+  lines.push(fmtRtpSlice('Reservas', gr.byRole.bench));
   lines.push('');
   lines.push('| Família | Região | Total | Recorrências | Taxa (IC95%*) | Flag |');
   lines.push('|---|---|---:|---:|---|---|');

@@ -433,12 +433,14 @@ export function assessPlayerPhysicalLoad(
   const recoveryMult = clamp(1 + recDelta * 0.30, 0.76, 1.32);
 
   // 1) Current fitness wear component (nonlinear, 0..38)
+  // Calibrated in Etapa 7.9 (exponent 1.15) so fit 68–75 under 90m×5 reaches 'elevado'
+  // while a single high-fatigue factor alone never pushes past 'atencao'.
   const fatigue = clamp((96 - fitness) / 51, 0, 1);
-  const fitnessLoadRaw = Math.pow(fatigue, 1.35) * 38;
+  const fitnessLoadRaw = Math.pow(fatigue, 1.15) * 38;
   const fitnessRecoveryScale = clamp(0.85 + (recoveryMult - 1) * 0.5, 0.75, 1.18);
   const fitnessLoadComponent = fitnessLoadRaw * fitnessRecoveryScale;
 
-  // 2) Multi-match exposure component (strictly from real Fixture MatchReports, 0..26)
+  // 2) Multi-match exposure component (strictly from real Fixture MatchReports, 0..30)
   let exposureBase = 0;
   let accumulatedExposureBonus = 0;
   if (hasHistory) {
@@ -461,7 +463,7 @@ export function assessPlayerPhysicalLoad(
           ? 0.72
           : 1.0;
 
-    exposureBase = (minutesFactor * 18 + streakFactor * 5 + participationFactor * 3) * windowCoverage;
+    exposureBase = (minutesFactor * 20 + streakFactor * 7 + participationFactor * 3) * windowCoverage;
 
     // Isolated multi-match bonus ONLY when >= 2 played fixtures AND >= 2 appearances exist,
     // guaranteeing zero overlap with single-round minutes already seen by medicalIntelligenceEngine.

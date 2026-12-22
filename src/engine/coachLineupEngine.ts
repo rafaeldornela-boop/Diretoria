@@ -670,3 +670,116 @@ export function selectDelegatedCoachLineup(
     returnToPlayByPlayerId,
   };
 }
+
+export interface RtpMatchdayRotationInput {
+  starterIds: string[];
+  benchIds: string[];
+  players: Record<string, Player>;
+  preMatchMedicalAdvisoriesByPlayerId: Record<string, PreMatchMedicalAdvisory>;
+  coach: ClubStaffCoach;
+  isKnockout?: boolean;
+  isHighStakes?: boolean;
+}
+
+export interface RtpMatchdayRotationResult {
+  starterIds: string[];
+  benchIds: string[];
+  rotatedOutIds: string[];
+}
+
+/**
+ * Applies advisory pre-match return-to-play rotation to a matchday XI & bench.
+ * Only evaluates starters who have an active RTP guideline (`recommendedMaxMinutes < 90`).
+ * Rotates the returning athlete onto the bench ONLY when a healthy, unrestricted, position-compatible
+ * backup is within the coach's tolerance drop (scaled by RTP phase, fitness, coach personality,
+ * and match stakes). Never acts as a hard veto and never alters players without RTP restrictions.
+ */
+export function rotateClubMatchdayLineupForRtp(
+  input: RtpMatchdayRotationInput,
+): RtpMatchdayRotationResult {
+  const {
+    players,
+    preMatchMedicalAdvisoriesByPlayerId,
+    isKnockout = false,
+    isHighStakes = false,
+  } = input;
+
+  const nextStarters = [...input.starterIds];
+  const nextBench = [...input.benchIds];
+  const rotatedOutIds: string[] = [];
+
+  if (Object.keys(preMatchMedicalAdvisoriesByPlayerId).length === 0) {
+    return { starterIds: nextStarters, benchIds: nextBench, rotatedOutIds };
+  }
+
+  const normalizedCoach = ensureCoachPersonalityTraits(ensureCoachCompetencies(input.coach));
+  const traits = normalizedCoach.personalityTraits!;
+  const riskToleranceFactor = 1.35 - (traits.riskAppetite / 100) * 0.9; // ~0.45 (aggressive) .. 1.35 (cautious)
+  const demandingnessFactor = 1.12 - (traits.demandingness / 100) * 0.22;
+  const stakesFactor = isKnockout ? 0.52 : isHighStakes ? 0.72 : 1.0;
+
+  for (let i = 0; i < nextStarters.length; i++) {
+    const starterId = nextStarters[i];
+    const starter = players[starterId];
+    if (!starter) continue;
+
+    const rtp = preMatchMedicalAdvisoriesByPlayerId[starterId]?.returnToPlay;
+    if (!rtp || rtp.recommendedMaxMinutes >= 90) continue;
+
+    // Base OVR drop the coach accepts to protect a returning athlete on the bench
+    const phaseBaseDrop =
+      rtp.phase === 'recondicionamento_inicial'
+        ? rtp.cautionLevel === 'alta'
+          ? 11.5
+          : 9.0
+        : rtp.phase === 'recondicionamento_progressivo'
+          ? rtp.cautionLevel === 'alta'
+            ? 7.5
+            : 6.0
+          : 3.5;
+    const fitnessDropBonus = starter.fitness < 72 ? 3.0 : starter.fitness < 80 ? 1.5 : 0;
+    const maxAllowedDrop =
+      (phaseBaseDrop + fitnessDropBonus) *
+      riskToleranceFactor *
+      demandingnessFactor *
+      stakesFactor;
+
+    let bestBenchIdx = -1;
+    let bestEffectiveOvr = -Infinity;
+
+    for (let j = 0; j < nextBench.length; j++) {
+      const candidateId = nextBench[j];
+      const candidate = players[candidateId];
+      if (!candidate || candidate.careerStatus === 'retired') continue;
+      if (isPlayerUnavailableDueToInjury(candidate)) continue;
+      // Do not rotate one returning RTP athlete in for another returning RTP athlete
+      const candRtp = preMatchMedicalAdvisoriesByPlayerId[candidateId]?.returnToPlay;
+      if (candRtp && candRtp.recommendedMaxMinutes < 90) continue;
+      // Avoid putting an outfielder in goal or vice versa
+      if ((starter.position === 'GOL') !== (candidate.position === 'GOL')) continue;
+
+      const fit = getPositionFitFactor(candidate, starter.position);
+      if (fit < 0.78) continue;
+
+      const effectiveOvr = candidate.overall * fit;
+      if (effectiveOvr > bestEffectiveOvr) {
+        bestEffectiveOvr = effectiveOvr;
+        bestBenchIdx = j;
+      }
+    }
+
+    if (bestBenchIdx >= 0 && bestEffectiveOvr >= starter.overall - maxAllowedDrop) {
+      const replacementId = nextBench[bestBenchIdx];
+      nextStarters[i] = replacementId;
+      nextBench[bestBenchIdx] = starterId;
+      rotatedOutIds.push(starterId);
+    }
+  }
+
+  return {
+    starterIds: nextStarters,
+    benchIds: nextBench,
+    rotatedOutIds,
+  };
+}
+

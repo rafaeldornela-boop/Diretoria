@@ -1464,20 +1464,20 @@ function computePreMatchMedicalSubCaution(
         ? 8
         : 0;
 
-  // Etapa 7.5: Progressive post-injury return-to-play minutes guideline (advisory, never a veto).
-  // Rises gently as minutesPlayed approaches and exceeds recommendedMaxMinutes.
+  // Etapa 7.5 / 7.9: Progressive post-injury return-to-play minutes guideline (advisory, never a veto).
+  // Rises proportionally as minutesPlayed approaches and exceeds recommendedMaxMinutes.
   let rtpBonus = 0;
   const rtp = advisory.returnToPlay;
   if (rtp) {
     const baseCaution =
-      rtp.cautionLevel === 'alta' ? 30 : rtp.cautionLevel === 'moderada' ? 21 : 12;
+      rtp.cautionLevel === 'alta' ? 38 : rtp.cautionLevel === 'moderada' ? 28 : 18;
     const diffToLimit = playerMinutesPlayed - rtp.recommendedMaxMinutes;
     if (diffToLimit >= 0) {
-      rtpBonus = baseCaution + Math.min(20, diffToLimit * 1.1);
+      rtpBonus = baseCaution + Math.min(28, diffToLimit * 1.4);
     } else if (diffToLimit >= -10) {
-      rtpBonus = baseCaution * (0.45 + ((10 + diffToLimit) / 10) * 0.55);
-    } else if (playerMinutesPlayed >= 35 && rtp.phase === 'recondicionamento_inicial') {
-      rtpBonus = baseCaution * 0.25;
+      rtpBonus = baseCaution * (0.5 + ((10 + diffToLimit) / 10) * 0.5);
+    } else if (playerMinutesPlayed >= 30 && rtp.phase === 'recondicionamento_inicial') {
+      rtpBonus = baseCaution * 0.3;
     }
   }
 
@@ -2253,6 +2253,28 @@ function evaluateAndSelectDecision(
 
   // Legitimate first-class `no_action` option
   const maxSeverity = analysis.diagnostics.reduce((m, d) => Math.max(m, d.severity), 0);
+  // Etapa 7.10: When a returning RTP athlete reaches/exceeds recommendedMaxMinutes,
+  // factor that preventive severity into no_action so it does not default to 68 when
+  // there are no tactical diagnostics. Still respects coach autonomy and match stakes.
+  let maxRtpOverLimitSeverity = 0;
+  for (const p of activeOutfield) {
+    const rtp = p.preMatchMedicalAdvisory?.returnToPlay;
+    if (!rtp) continue;
+    const pMin = p.minutesPlayed ?? minute;
+    if (pMin < rtp.recommendedMaxMinutes) continue;
+    const rtpEval = computePreMatchMedicalSubCaution(
+      p.preMatchMedicalAdvisory,
+      traits,
+      obs.isKnockout,
+      scoreDiff,
+      minute,
+      pMin,
+    );
+    if (rtpEval.hasPreventiveSignal) {
+      maxRtpOverLimitSeverity = Math.max(maxRtpOverLimitSeverity, rtpEval.severity);
+    }
+  }
+  const effectiveMaxSeverity = Math.max(maxSeverity, maxRtpOverLimitSeverity);
   const hasGameStateDiagnostic = diagMap.has('game_state');
   const settlingBonus = obs.tacticalTransitionInProgress ? 14 : 0;
   const churnStabilityBonus = executedCount >= 3 ? Math.min(14, (executedCount - 2) * 4.5) : 0;
@@ -2265,10 +2287,10 @@ function evaluateAndSelectDecision(
     hasGameStateDiagnostic,
   );
   const rawNoActionBenefit =
-    analysis.diagnostics.length === 0
+    analysis.diagnostics.length === 0 && maxRtpOverLimitSeverity === 0
       ? 68
       : clamp(
-          54 - maxSeverity * 0.40 + (minute <= 25 ? 10 : 0) + settlingBonus + churnStabilityBonus,
+          54 - effectiveMaxSeverity * 0.42 + (minute <= 25 ? 10 : 0) + settlingBonus + churnStabilityBonus,
           12,
           68,
         );
@@ -2278,7 +2300,8 @@ function evaluateAndSelectDecision(
     68,
   );
   const noActionOpportunityCost =
-    (maxSeverity >= 72 ? (maxSeverity - 60) * 0.35 : 0) + noActionUrgency.opportunityCost;
+    (effectiveMaxSeverity >= 60 ? (effectiveMaxSeverity - 52) * 0.4 : 0) +
+    noActionUrgency.opportunityCost;
 
   candidates.push({
     decision: {
@@ -2311,7 +2334,20 @@ function evaluateAndSelectDecision(
 
   // Substitution candidates (respects 5 subs AND 3 windows + halftime exemption)
   const canOpenSubWindow = obs.subWindowsRemaining > 0 || minute === 45;
-  if (obs.substitutionsRemaining > 0 && canOpenSubWindow && obs.benchPlayers.length > 0 && minute >= 40) {
+  const hasEarlyRtpCheck =
+    minute >= 30 &&
+    activeOutfield.some((p) => {
+      const rtp = p.preMatchMedicalAdvisory?.returnToPlay;
+      return Boolean(
+        rtp && (p.minutesPlayed ?? minute) >= rtp.recommendedMaxMinutes - 5,
+      );
+    });
+  if (
+    obs.substitutionsRemaining > 0 &&
+    canOpenSubWindow &&
+    obs.benchPlayers.length > 0 &&
+    (minute >= 40 || hasEarlyRtpCheck)
+  ) {
     // Evaluate top-3 tired/injured/underperforming/booked outfield players (not just 1!)
     const candidateReasons = new Map<
       string,
@@ -2428,18 +2464,32 @@ function evaluateAndSelectDecision(
       const isEmergency =
         (info.type === 'injury_precaution' && !isPreMatchAdvisoryOnly) ||
         outPlayer.perceivedFitness < 58;
+      const outRtp = outPlayer.preMatchMedicalAdvisory?.returnToPlay;
+      const isOverRtpLimit = Boolean(
+        isPreMatchAdvisoryOnly &&
+          outRtp &&
+          (outRtp.cautionLevel === 'alta' || outRtp.cautionLevel === 'moderada') &&
+          (outPlayer.minutesPlayed ?? minute) >= outRtp.recommendedMaxMinutes,
+      );
+      // Soften (never remove) quality/window costs when a returning athlete has reached the advisory cap.
+      const rtpCostScale = isOverRtpLimit ? 0.35 : 1.0;
       const scoreLateMod = isEmergency ? 0 : scoreDiff < 0 ? 3 : scoreDiff >= 2 ? -3 : 0;
       const lateBonus = (minute >= 62 ? 13 : minute >= 50 ? 5 : -6) + scoreLateMod;
       const expectedBenefit =
         info.severity * 0.78 + (replacement.fit - 0.85) * 28 + lateBonus + qualityDelta * 1.4;
       // High judgment accurately weights keeping a tired star better than a weak sub
       const qualityDropPenalty =
-        qualityDelta < -3 && !isEmergency ? Math.abs(qualityDelta) * (1.2 + normJudgment * 1.6) : 0;
+        qualityDelta < -3 && !isEmergency
+          ? Math.abs(qualityDelta) * (1.2 + normJudgment * 1.6) * rtpCostScale
+          : 0;
       const windowOpportunityCost =
         obs.subWindowsRemaining <= 1 && minute < 70 && !isEmergency
-          ? 7 * (0.4 + normJudgment * 0.8)
+          ? 7 * (0.4 + normJudgment * 0.8) * rtpCostScale
           : 0;
-      const disruptionCost = 6 + qualityDropPenalty + (outPlayer.goals > 0 && !isEmergency ? 10 * (0.5 + normJudgment * 0.5) : 0);
+      const disruptionCost =
+        6 +
+        qualityDropPenalty +
+        (outPlayer.goals > 0 && !isEmergency ? 10 * (0.5 + normJudgment * 0.5) * rtpCostScale : 0);
 
       const reason =
         info.type === 'injury_precaution'

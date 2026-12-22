@@ -18,6 +18,7 @@ import type { PreMatchMedicalAdvisory } from '../types/coachDecision';
 import {
   buildPreMatchMedicalAdvisoriesForSquad,
   extractRecentMatchMinutesFromLastReport,
+  rotateClubMatchdayLineupForRtp,
   selectDelegatedCoachLineup,
 } from './coachLineupEngine';
 import { extractRecentLoadExposureFromFixtures } from './physicalLoadEngine';
@@ -1090,34 +1091,174 @@ export function advanceRoundAndSimulateOthers(
     (f) => f.round === working.currentRound && !f.played,
   );
   const worldSeed = working.worldSeed ?? DEFAULT_WORLD_SEED;
+  const aiPreMatchAdvisoriesCache = new Map<string, Record<string, PreMatchMedicalAdvisory>>();
+  const getAIClubPreMatchAdvisories = (
+    clubId: string,
+    aiCoach: ReturnType<typeof buildDeterministicOpponentCoach>,
+  ): Record<string, PreMatchMedicalAdvisory> | undefined => {
+    const cached = aiPreMatchAdvisoriesCache.get(clubId);
+    if (cached) return cached;
+    const club = working.clubs[clubId];
+    if (!club) return undefined;
+
+    const support = resolveClubMedicalSupport(working, clubId);
+    const matchdayIds = new Set<string>([
+      ...(club.tactics.starterIds || []),
+      ...(club.tactics.benchIds || []),
+    ]);
+    const candidates: Player[] = [];
+    for (const pid of matchdayIds) {
+      const p = working.players[pid];
+      if (!p || p.clubId !== clubId || !isSeniorSquadPlayer(p)) continue;
+      if (
+        p.activeInjury != null ||
+        (Array.isArray(p.injuryHistory) && p.injuryHistory.length > 0) ||
+        p.fitness < 82
+      ) {
+        candidates.push(p);
+      }
+    }
+    if (candidates.length === 0) {
+      const empty: Record<string, PreMatchMedicalAdvisory> = {};
+      aiPreMatchAdvisoriesCache.set(clubId, empty);
+      return empty;
+    }
+
+    const postClearanceAppsById: Record<string, number> = {};
+    for (const p of candidates) {
+      if (Array.isArray(p.injuryHistory) && p.injuryHistory.length > 0) {
+        postClearanceAppsById[p.id] = countPostClearanceAppearancesFromFixtures(
+          working.fixtures,
+          clubId,
+          p,
+          working.season,
+          working.currentRound,
+        );
+      }
+    }
+
+    const advisories = buildPreMatchMedicalAdvisoriesForSquad({
+      players: candidates,
+      clubId,
+      season: working.season,
+      round: working.currentRound,
+      coach: aiCoach,
+      trainingLevel: support.trainingLevel,
+      healthParkLevel: support.healthParkLevel,
+      fitnessCoach:
+        support.fitnessCoachRating !== null
+          ? {
+              name: 'Preparador Físico (suporte implícito IA)',
+              rating: support.fitnessCoachRating,
+              trust: 60,
+              specialty: 'Condicionamento',
+            }
+          : null,
+      doctor:
+        support.doctorRating !== null
+          ? {
+              name: 'Médico do Clube (suporte implícito IA)',
+              rating: support.doctorRating,
+              trust: 60,
+              specialty: 'Medicina esportiva',
+            }
+          : null,
+      physio:
+        support.physioRating !== null
+          ? {
+              name: 'Fisioterapeuta (suporte implícito IA)',
+              rating: support.physioRating,
+              trust: 60,
+              specialty: 'Fisioterapia',
+            }
+          : null,
+      postClearanceAppearancesByPlayerId: postClearanceAppsById,
+      worldSeed,
+    });
+    aiPreMatchAdvisoriesCache.set(clubId, advisories);
+    return advisories;
+  };
+
   for (const fx of roundFixtures) {
     const isUserFx = fx.homeClubId === working.userClubId || fx.awayClubId === working.userClubId;
     const lgMeta = rankByLeague[fx.leagueId];
     const homeIsUser = fx.homeClubId === working.userClubId;
     const awayIsUser = fx.awayClubId === working.userClubId;
-    const homeCoach = buildCoachMatchProfile(
-      homeIsUser
-        ? working.owner.coach
-        : buildDeterministicOpponentCoach(working.clubs[fx.homeClubId], working.season, worldSeed),
-      {
-        clubId: fx.homeClubId,
-        side: 'home',
-        season: working.season,
-        isUserClub: homeIsUser,
-      },
-    );
-    const awayCoach = buildCoachMatchProfile(
-      awayIsUser
-        ? working.owner.coach
-        : buildDeterministicOpponentCoach(working.clubs[fx.awayClubId], working.season, worldSeed),
-      {
-        clubId: fx.awayClubId,
-        side: 'away',
-        season: working.season,
-        isUserClub: awayIsUser,
-      },
-    );
-    const sim = simulateMatch(fx, working.clubs, working.players, {
+    const rawHomeCoach = homeIsUser
+      ? working.owner.coach
+      : buildDeterministicOpponentCoach(working.clubs[fx.homeClubId], working.season, worldSeed);
+    const rawAwayCoach = awayIsUser
+      ? working.owner.coach
+      : buildDeterministicOpponentCoach(working.clubs[fx.awayClubId], working.season, worldSeed);
+    const homeCoach = buildCoachMatchProfile(rawHomeCoach, {
+      clubId: fx.homeClubId,
+      side: 'home',
+      season: working.season,
+      isUserClub: homeIsUser,
+    });
+    const awayCoach = buildCoachMatchProfile(rawAwayCoach, {
+      clubId: fx.awayClubId,
+      side: 'away',
+      season: working.season,
+      isUserClub: awayIsUser,
+    });
+    const homePreMatchMedicalAdvisories = homeIsUser
+      ? userPreMatchMedicalAdvisories
+      : getAIClubPreMatchAdvisories(fx.homeClubId, rawHomeCoach);
+    const awayPreMatchMedicalAdvisories = awayIsUser
+      ? userPreMatchMedicalAdvisories
+      : getAIClubPreMatchAdvisories(fx.awayClubId, rawAwayCoach);
+    const isFxKnockout = Boolean(fx.isKnockout);
+    let simClubs = working.clubs;
+    if (!homeIsUser && homePreMatchMedicalAdvisories) {
+      const homeClubObj = working.clubs[fx.homeClubId];
+      const homeRot = rotateClubMatchdayLineupForRtp({
+        starterIds: homeClubObj.tactics.starterIds || [],
+        benchIds: homeClubObj.tactics.benchIds || [],
+        players: working.players,
+        preMatchMedicalAdvisoriesByPlayerId: homePreMatchMedicalAdvisories,
+        coach: rawHomeCoach,
+        isKnockout: isFxKnockout,
+      });
+      if (homeRot.rotatedOutIds.length > 0) {
+        simClubs = {
+          ...simClubs,
+          [fx.homeClubId]: {
+            ...homeClubObj,
+            tactics: {
+              ...homeClubObj.tactics,
+              starterIds: homeRot.starterIds,
+              benchIds: homeRot.benchIds,
+            },
+          },
+        };
+      }
+    }
+    if (!awayIsUser && awayPreMatchMedicalAdvisories) {
+      const awayClubObj = working.clubs[fx.awayClubId];
+      const awayRot = rotateClubMatchdayLineupForRtp({
+        starterIds: awayClubObj.tactics.starterIds || [],
+        benchIds: awayClubObj.tactics.benchIds || [],
+        players: working.players,
+        preMatchMedicalAdvisoriesByPlayerId: awayPreMatchMedicalAdvisories,
+        coach: rawAwayCoach,
+        isKnockout: isFxKnockout,
+      });
+      if (awayRot.rotatedOutIds.length > 0) {
+        simClubs = {
+          ...simClubs,
+          [fx.awayClubId]: {
+            ...awayClubObj,
+            tactics: {
+              ...awayClubObj.tactics,
+              starterIds: awayRot.starterIds,
+              benchIds: awayRot.benchIds,
+            },
+          },
+        };
+      }
+    }
+    const sim = simulateMatch(fx, simClubs, working.players, {
       season: working.season,
       worldSeed,
       competitionName: fx.competitionName || leagueNameMap.get(fx.leagueId) || 'Campeonato',
@@ -1136,8 +1277,8 @@ export function advanceRoundAndSimulateOthers(
           : undefined,
       homeCoach,
       awayCoach,
-      homePreMatchMedicalAdvisories: homeIsUser ? userPreMatchMedicalAdvisories : undefined,
-      awayPreMatchMedicalAdvisories: awayIsUser ? userPreMatchMedicalAdvisories : undefined,
+      homePreMatchMedicalAdvisories,
+      awayPreMatchMedicalAdvisories,
     });
     working = applyMatchResultToState(working, fx.id, sim);
   }
