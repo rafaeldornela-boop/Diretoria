@@ -1978,6 +1978,8 @@ export interface NewsArticle {
   correctedRound?: number;
   correctionEvidenceRef?: string;
   repercussionActorIds?: string[];
+  /** Optional privacy level distinguishing internal/private information from press/public news. */
+  privacy?: PersonalEventPrivacyLevel;
 }
 
 export type GameScreen = 'title' | 'playing' | 'season_end';
@@ -2175,19 +2177,65 @@ export interface CoachRelationshipState {
   lastUpdatedRound: number;
 }
 
-export type MaritalStatus = 'solteiro' | 'relacionamento' | 'casado' | 'separado';
+export type MaritalStatus =
+  | 'solteiro'
+  | 'relacionamento'
+  | 'casado'
+  | 'separado'
+  | 'divorciado';
+
+export type PersonalEventPrivacyLevel =
+  | 'privado'   // conhecido apenas pelo jogador
+  | 'clube'     // compartilhado com o clube (sem imprensa)
+  | 'imprensa'  // chegou à imprensa (apuração / bastidores)
+  | 'publico';  // efetivamente público
+
+export type PersonalEventCategory =
+  | 'familia'
+  | 'moradia'
+  | 'financeiro'
+  | 'pessoal'
+  | 'carreira'
+  | 'disciplinar';
+
+export type LegalStatus =
+  | 'nenhum'
+  | 'suspeita'
+  | 'investigacao'
+  | 'acusacao'
+  | 'condenacao';
 
 export type PersonalLifeEventKind =
   | 'casamento'
   | 'nascimento_filho'
   | 'separacao'
+  | 'divorcio'
   | 'mudanca_residencia'
+  | 'compra_imovel'
   | 'problema_familiar'
   | 'conquista_pessoal'
   | 'dificuldade_financeira'
   | 'falecimento_familiar'
   | 'troca_empresario'
-  | 'adaptacao_cidade';
+  | 'adaptacao_cidade'
+  // Ocorrências disciplinares e comportamentais raras
+  | 'flagra_festa'
+  | 'problema_alcool_indisciplina'
+  | 'infracao_transito'
+  | 'ocorrencia_criminal'
+  | 'agressao_violencia'
+  | 'conflito_publico';
+
+export interface PersonalLifeEventRecord {
+  id: string;
+  kind: PersonalLifeEventKind;
+  category: PersonalEventCategory;
+  season: number;
+  round: number;
+  summary: string;
+  privacy: PersonalEventPrivacyLevel;
+  legalStatus?: LegalStatus;
+}
 
 export interface ActivePersonalLifeEffect {
   kind: PersonalLifeEventKind;
@@ -2199,6 +2247,13 @@ export interface ActivePersonalLifeEffect {
   roundsRemaining: number;
   startedSeason: number;
   startedRound: number;
+  category?: PersonalEventCategory;
+  privacy?: PersonalEventPrivacyLevel;
+  legalStatus?: LegalStatus;
+  familyStabilityImpact?: number;
+  behaviorImpact?: number; // subtle impact on trust/discipline/conduct
+  publicImageImpact?: number;
+  unavailableRoundsRemaining?: number; // optional sporting unavailability for serious cases
 }
 
 export interface PlayerPersonalLife {
@@ -2211,6 +2266,22 @@ export interface PlayerPersonalLife {
   lastEventSeason?: number;
   lastEventRound?: number;
   recentEventSummary?: string;
+  /** Persistent property ownership state (safe defaults for legacy saves). */
+  ownsProperty?: boolean;
+  propertyCount?: number;
+  /** Tracks marriage/separation history to avoid contradictory or repeated events. */
+  marriageCount?: number;
+  lastSeparationSeason?: number;
+  lastMarriageSeason?: number;
+  lastBirthSeason?: number;
+  /** Optional public image (0-100) affected by serious public/press occurrences. */
+  publicImage?: number;
+  /** Bounded personal & disciplinary event history for anti-repetition and fairness. */
+  eventHistory?: PersonalLifeEventRecord[];
+  /** Number of disciplinary incidents on record (used for coherence/escalation). */
+  disciplinaryIncidentsCount?: number;
+  /** Optional legal status when a rare legal occurrence is active. */
+  activeLegalStatus?: LegalStatus;
 }
 
 export type PlayerMemoryKind =
@@ -2338,6 +2409,7 @@ export type DialogueSituationKind =
   | 'promessa_quebrada'
   | 'conflito_vestiario'
   | 'vida_pessoal'
+  | 'ocorrencia_disciplinar'
   | 'oportunidade_base'
   | 'substituicao_tensa'
   | 'retorno_lesao'

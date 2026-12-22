@@ -15,11 +15,15 @@ import {
   DressingRoomAffinityGroup,
   DressingRoomState,
   GameState,
+  LegalStatus,
   MaritalStatus,
   NewsArticle,
   PeerRelationType,
   PendingBehavioralSituation,
+  PersonalEventCategory,
+  PersonalEventPrivacyLevel,
   PersonalLifeEventKind,
+  PersonalLifeEventRecord,
   Player,
   PlayerAgent,
   PlayerBehavioralProfile,
@@ -44,6 +48,7 @@ export const BEHAVIOR_SYSTEM_VERSION = 1;
 const MAX_MEMORIES_PER_PLAYER = 12;
 const MAX_PENDING_SITUATIONS = 4;
 const MAX_AGENT_OUTREACHES = 3;
+const MAX_PERSONAL_EVENT_HISTORY = 16;
 
 function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
@@ -166,7 +171,7 @@ function buildInitialPersonalLife(player: Player, club: Club | undefined, rng: (
   let maritalStatus: MaritalStatus = 'solteiro';
   if (age >= 29) {
     const r = rng();
-    maritalStatus = r < 0.62 ? 'casado' : r < 0.8 ? 'relacionamento' : r < 0.9 ? 'separado' : 'solteiro';
+    maritalStatus = r < 0.6 ? 'casado' : r < 0.78 ? 'relacionamento' : r < 0.87 ? 'separado' : r < 0.93 ? 'divorciado' : 'solteiro';
   } else if (age >= 24) {
     const r = rng();
     maritalStatus = r < 0.34 ? 'casado' : r < 0.72 ? 'relacionamento' : 'solteiro';
@@ -194,6 +199,10 @@ function buildInitialPersonalLife(player: Player, club: Club | undefined, rng: (
       ? 72 + Math.round(rng() * 20)
       : 52 + Math.round(rng() * 24 + (sociability - 55) * 0.2);
 
+  const ownsProperty =
+    age >= 28 ? rng() < 0.58 : age >= 23 && player.wage >= 120_000 ? rng() < 0.32 : false;
+  const marriageCount = maritalStatus === 'casado' || maritalStatus === 'divorciado' ? 1 : 0;
+
   return {
     maritalStatus,
     hasChildren,
@@ -201,6 +210,39 @@ function buildInitialPersonalLife(player: Player, club: Club | undefined, rng: (
     cityAdaptation: clamp(baseAdaptation, 38, 98),
     familyStability: clamp(66 + Math.round(rng() * 26), 45, 96),
     activeEffect: null,
+    ownsProperty,
+    propertyCount: ownsProperty ? 1 : 0,
+    marriageCount,
+    publicImage: 75,
+    eventHistory: [],
+    disciplinaryIncidentsCount: 0,
+    activeLegalStatus: 'nenhum',
+  };
+}
+
+function hydratePersonalLifeDefaults(life: PlayerPersonalLife): PlayerPersonalLife {
+  const needsHydration =
+    life.ownsProperty === undefined ||
+    life.propertyCount === undefined ||
+    life.marriageCount === undefined ||
+    life.publicImage === undefined ||
+    life.eventHistory === undefined ||
+    life.disciplinaryIncidentsCount === undefined ||
+    life.activeLegalStatus === undefined;
+
+  if (!needsHydration) return life;
+  const ownsProperty = life.ownsProperty ?? (life.propertyCount ?? 0) > 0;
+  return {
+    ...life,
+    ownsProperty,
+    propertyCount: life.propertyCount ?? (ownsProperty ? 1 : 0),
+    marriageCount:
+      life.marriageCount ??
+      (life.maritalStatus === 'casado' || life.maritalStatus === 'divorciado' ? 1 : 0),
+    publicImage: life.publicImage ?? 75,
+    eventHistory: Array.isArray(life.eventHistory) ? life.eventHistory : [],
+    disciplinaryIncidentsCount: life.disciplinaryIncidentsCount ?? 0,
+    activeLegalStatus: life.activeLegalStatus ?? 'nenhum',
   };
 }
 
@@ -215,15 +257,17 @@ export function ensurePlayerBehaviorProfile(
 ): Player {
   const hydrated = ensurePlayerIdentity(player);
   if (hydrated.behavior) {
+    const safePersonalLife = hydratePersonalLifeDefaults(hydrated.behavior.personalLife);
     const updatedSituation = derivePlayerSituationTag(
       hydrated,
       hydrated.behavior.coachRelation,
-      hydrated.behavior.personalLife,
+      safePersonalLife,
       isStarter,
       dressingRoom?.relations || [],
     );
     const standing = deriveSquadStandingLabel(hydrated, isStarter, dressingRoom);
     if (
+      safePersonalLife === hydrated.behavior.personalLife &&
       hydrated.behavior.currentSituationTag === updatedSituation &&
       hydrated.behavior.squadStandingLabel === standing
     ) {
@@ -233,6 +277,7 @@ export function ensurePlayerBehaviorProfile(
       ...hydrated,
       behavior: {
         ...hydrated.behavior,
+        personalLife: safePersonalLife,
         currentSituationTag: updatedSituation,
         squadStandingLabel: standing,
       },
@@ -997,79 +1042,163 @@ export function getBehavioralRenewalModifiers(
 
 interface PersonalEventSpec {
   kind: PersonalLifeEventKind;
+  category: PersonalEventCategory;
   label: string;
   sentiment: 'positivo' | 'neutro' | 'negativo';
   focusModifier: number;
   moraleModifier: number;
+  familyStabilityDelta: number;
+  behaviorImpact: number; // subtle impact on trust/conduct
+  publicImageDelta: number;
   durationRounds: number;
-  summary: (player: Player, club: Club) => string;
-  newsHeadline?: (player: Player, club: Club) => string;
-  newsSummary?: (player: Player, club: Club) => string;
+  defaultPrivacy: PersonalEventPrivacyLevel;
+  defaultLegalStatus?: LegalStatus;
+  unavailableRounds?: number;
+  isDisciplinary?: boolean;
+  isExtraordinary?: boolean;
+  summary: (player: Player, club: Club, legalStatus?: LegalStatus) => string;
+  newsHeadline?: (player: Player, club: Club, legalStatus?: LegalStatus) => string;
+  newsSummary?: (player: Player, club: Club, legalStatus?: LegalStatus) => string;
+  newsCategory?: NewsArticle['category'];
+  newsVerification?: NewsArticle['verificationStatus'];
   situationPrompt?: boolean;
 }
+
+const LEGAL_STATUS_LABELS: Record<LegalStatus, string> = {
+  nenhum: 'sem pendência jurídica',
+  suspeita: 'sob suspeita (sem confirmação)',
+  investigacao: 'sob investigação em curso',
+  acusacao: 'formalmente acusado (aguardando julgamento)',
+  condenacao: 'condenado judicialmente',
+};
 
 const PERSONAL_EVENT_SPECS: Record<PersonalLifeEventKind, PersonalEventSpec> = {
   casamento: {
     kind: 'casamento',
+    category: 'familia',
     label: 'Casamento recente',
     sentiment: 'positivo',
     focusModifier: 0.015,
     moraleModifier: 3,
+    familyStabilityDelta: 10,
+    behaviorImpact: 1,
+    publicImageDelta: 2,
     durationRounds: 4,
+    defaultPrivacy: 'publico',
     summary: (p) => `${p.name} celebrou seu casamento recentemente e vive fase leve fora de campo.`,
     newsHeadline: (p, c) => `Clima leve no CT: ${p.name}, do ${c.shortName}, celebra casamento`,
     newsSummary: (p, c) =>
       `Colegas de elenco e comissão parabenizaram ${p.name} pela cerimônia realizada na folga da semana no ${c.name}.`,
+    newsCategory: 'diretoria',
+    newsVerification: 'fato_confirmado',
   },
   nascimento_filho: {
     kind: 'nascimento_filho',
+    category: 'familia',
     label: 'Nascimento de filho',
     sentiment: 'positivo',
     focusModifier: -0.008, // joy + slight sleep/routine adjustment
     moraleModifier: 4,
+    familyStabilityDelta: 12,
+    behaviorImpact: 2,
+    publicImageDelta: 3,
     durationRounds: 4,
+    defaultPrivacy: 'publico',
     summary: (p) =>
       `${p.name} celebrou o nascimento de um filho; está radiante, mas ainda ajustando a rotina de sono e família.`,
     newsHeadline: (p, c) => `Família cresce: ${p.name} comemora nascimento de filho e recebe carinho do ${c.shortName}`,
     newsSummary: (p) =>
       `O atleta recebeu felicitações do vestiário e vive semanas especiais conciliando paternidade e treinamentos.`,
+    newsCategory: 'diretoria',
+    newsVerification: 'fato_confirmado',
   },
   separacao: {
     kind: 'separacao',
+    category: 'familia',
     label: 'Separação pessoal',
     sentiment: 'negativo',
     focusModifier: -0.026,
     moraleModifier: -3,
+    familyStabilityDelta: -14,
+    behaviorImpact: -1,
+    publicImageDelta: 0,
     durationRounds: 4,
+    defaultPrivacy: 'privado',
     summary: (p) => `${p.name} atravessa uma separação recente e tenta manter o equilíbrio emocional na rotina do clube.`,
+    situationPrompt: true,
+  },
+  divorcio: {
+    kind: 'divorcio',
+    category: 'familia',
+    label: 'Divórcio formalizado',
+    sentiment: 'negativo',
+    focusModifier: -0.032,
+    moraleModifier: -4,
+    familyStabilityDelta: -18,
+    behaviorImpact: -2,
+    publicImageDelta: -1,
+    durationRounds: 5,
+    defaultPrivacy: 'privado',
+    summary: (p) =>
+      `${p.name} concluiu um processo de divórcio e atravessa um período sensível de reorganização familiar e patrimonial.`,
     situationPrompt: true,
   },
   mudanca_residencia: {
     kind: 'mudanca_residencia',
+    category: 'moradia',
     label: 'Mudança de residência',
     sentiment: 'neutro',
     focusModifier: -0.006,
     moraleModifier: 1,
+    familyStabilityDelta: 3,
+    behaviorImpact: 0,
+    publicImageDelta: 0,
     durationRounds: 2,
+    defaultPrivacy: 'privado',
     summary: (p) => `${p.name} concluiu mudança de residência para ficar mais próximo do CT e da família.`,
+  },
+  compra_imovel: {
+    kind: 'compra_imovel',
+    category: 'moradia',
+    label: 'Compra do primeiro imóvel',
+    sentiment: 'positivo',
+    focusModifier: 0.01,
+    moraleModifier: 3,
+    familyStabilityDelta: 10,
+    behaviorImpact: 1,
+    publicImageDelta: 0,
+    durationRounds: 3,
+    defaultPrivacy: 'privado',
+    summary: (p, c) =>
+      `${p.name} adquiriu seu primeiro imóvel na cidade do ${c.shortName}, consolidando raízes fora de campo.`,
   },
   problema_familiar: {
     kind: 'problema_familiar',
+    category: 'familia',
     label: 'Questão familiar',
     sentiment: 'negativo',
     focusModifier: -0.03,
     moraleModifier: -3,
+    familyStabilityDelta: -10,
+    behaviorImpact: 0,
+    publicImageDelta: 0,
     durationRounds: 3,
+    defaultPrivacy: 'privado',
     summary: (p) => `${p.name} acompanha uma questão delicada de saúde na família, o que reduz momentaneamente sua concentração.`,
     situationPrompt: true,
   },
   conquista_pessoal: {
     kind: 'conquista_pessoal',
+    category: 'pessoal',
     label: 'Conquista pessoal',
     sentiment: 'positivo',
     focusModifier: 0.018,
     moraleModifier: 3,
+    familyStabilityDelta: 5,
+    behaviorImpact: 2,
+    publicImageDelta: 4,
     durationRounds: 3,
+    defaultPrivacy: 'publico',
     summary: (p) =>
       p.age <= 20
         ? `${p.name} concluiu uma etapa importante nos estudos e projetos pessoais, demonstrando maturidade.`
@@ -1077,95 +1206,459 @@ const PERSONAL_EVENT_SPECS: Record<PersonalLifeEventKind, PersonalEventSpec> = {
     newsHeadline: (p, c) => `Fora das quatro linhas: ${p.name} destaca-se por iniciativa pessoal no ${c.shortName}`,
     newsSummary: (p) =>
       `O bom momento pessoal de ${p.name} tem refletido positivamente no ambiente de treinos do clube.`,
+    newsCategory: 'diretoria',
+    newsVerification: 'fato_confirmado',
   },
   dificuldade_financeira: {
     kind: 'dificuldade_financeira',
+    category: 'financeiro',
     label: 'Preocupação financeira',
     sentiment: 'negativo',
     focusModifier: -0.022,
     moraleModifier: -2,
+    familyStabilityDelta: -7,
+    behaviorImpact: -1,
+    publicImageDelta: 0,
     durationRounds: 3,
+    defaultPrivacy: 'privado',
     summary: (p) => `${p.name} enfrenta pendências financeiras fora de campo e tem buscado reorganizar sua vida pessoal.`,
     situationPrompt: true,
   },
   falecimento_familiar: {
     kind: 'falecimento_familiar',
+    category: 'familia',
     label: 'Luto familiar',
     sentiment: 'negativo',
     focusModifier: -0.038,
     moraleModifier: -4,
+    familyStabilityDelta: -14,
+    behaviorImpact: 0,
+    publicImageDelta: 0,
     durationRounds: 3,
+    defaultPrivacy: 'clube',
     summary: (p) => `${p.name} enfrenta a perda de um familiar próximo; o clube tem oferecido acolhimento neste momento sensível.`,
     newsHeadline: (p, c) => `Solidariedade no ${c.shortName}: elenco abraça ${p.name} após perda familiar`,
     newsSummary: (p) =>
       `Companheiros e diretoria manifestaram apoio discreto e respeitoso a ${p.name} durante a semana.`,
+    newsCategory: 'diretoria',
+    newsVerification: 'fato_confirmado',
     situationPrompt: true,
   },
   troca_empresario: {
     kind: 'troca_empresario',
+    category: 'carreira',
     label: 'Novo empresário',
     sentiment: 'neutro',
     focusModifier: -0.005,
     moraleModifier: 0,
+    familyStabilityDelta: 0,
+    behaviorImpact: 0,
+    publicImageDelta: 0,
     durationRounds: 2,
+    defaultPrivacy: 'publico',
     summary: (p) => `${p.name} passou a ser representado por um novo escritório de agenciamento de carreira.`,
     newsHeadline: (p, c) => `Bastidores do mercado: ${p.name}, do ${c.shortName}, muda de empresário`,
     newsSummary: (p) =>
       `A troca de representação de ${p.name} movimentou os bastidores e pode influenciar conversas futuras sobre carreira.`,
+    newsCategory: 'mercado',
+    newsVerification: 'fato_confirmado',
   },
   adaptacao_cidade: {
     kind: 'adaptacao_cidade',
+    category: 'moradia',
     label: 'Adaptação à cidade',
     sentiment: 'neutro',
     focusModifier: -0.014,
     moraleModifier: -1,
+    familyStabilityDelta: -2,
+    behaviorImpact: 0,
+    publicImageDelta: 0,
     durationRounds: 3,
+    defaultPrivacy: 'clube',
     summary: (p, c) =>
       `${p.name} ainda ajusta rotina, idioma e convívio fora do CT na adaptação à cidade do ${c.shortName}.`,
     situationPrompt: true,
   },
+  // --- Ocorrências disciplinares e comportamentais raras ---
+  flagra_festa: {
+    kind: 'flagra_festa',
+    category: 'disciplinar',
+    label: 'Episódio fora de hora',
+    sentiment: 'negativo',
+    focusModifier: -0.025,
+    moraleModifier: -2,
+    familyStabilityDelta: -4,
+    behaviorImpact: -5,
+    publicImageDelta: -8,
+    durationRounds: 2,
+    defaultPrivacy: 'imprensa',
+    defaultLegalStatus: 'nenhum',
+    unavailableRounds: 0,
+    isDisciplinary: true,
+    isExtraordinary: true,
+    summary: (p) =>
+      `${p.name} foi visto em evento noturno em horário incompatível com a programação de recuperação e treinos do clube.`,
+    newsHeadline: (p, c) => `Bastidores do ${c.shortName}: ${p.name} é alvo de apuração interna por episódio fora de campo`,
+    newsSummary: (p) =>
+      `A diretoria avalia internamente um relato sobre a presença de ${p.name} em festa às vésperas de compromisso da equipe.`,
+    newsCategory: 'diretoria',
+    newsVerification: 'especulacao',
+    situationPrompt: true,
+  },
+  problema_alcool_indisciplina: {
+    kind: 'problema_alcool_indisciplina',
+    category: 'disciplinar',
+    label: 'Indisciplina recorrente',
+    sentiment: 'negativo',
+    focusModifier: -0.036,
+    moraleModifier: -4,
+    familyStabilityDelta: -8,
+    behaviorImpact: -8,
+    publicImageDelta: -10,
+    durationRounds: 4,
+    defaultPrivacy: 'clube',
+    defaultLegalStatus: 'nenhum',
+    unavailableRounds: 1,
+    isDisciplinary: true,
+    isExtraordinary: true,
+    summary: (p) =>
+      `${p.name} acumulou atrasos e sinais de desgaste extracampo ligados a consumo excessivo de álcool, exigindo acompanhamento interno.`,
+    situationPrompt: true,
+  },
+  infracao_transito: {
+    kind: 'infracao_transito',
+    category: 'disciplinar',
+    label: 'Infração de trânsito',
+    sentiment: 'negativo',
+    focusModifier: -0.028,
+    moraleModifier: -3,
+    familyStabilityDelta: -6,
+    behaviorImpact: -6,
+    publicImageDelta: -14,
+    durationRounds: 3,
+    defaultPrivacy: 'imprensa',
+    defaultLegalStatus: 'investigacao',
+    unavailableRounds: 1,
+    isDisciplinary: true,
+    isExtraordinary: true,
+    summary: (p, _c, legalStatus = 'investigacao') =>
+      `${p.name} se envolveu em ocorrência de trânsito (${LEGAL_STATUS_LABELS[legalStatus]}). O caso segue em apuração pelas autoridades competentes.`,
+    newsHeadline: (p, c) => `${c.shortName} acompanha ocorrência de trânsito envolvendo ${p.name}`,
+    newsSummary: (p, _c, legalStatus = 'investigacao') =>
+      `Segundo informações oficiais, o episódio está ${LEGAL_STATUS_LABELS[legalStatus]}. O clube aguarda o desfecho antes de novas definições.`,
+    newsCategory: 'diretoria',
+    newsVerification: 'especulacao',
+    situationPrompt: true,
+  },
+  ocorrencia_criminal: {
+    kind: 'ocorrencia_criminal',
+    category: 'disciplinar',
+    label: 'Ocorrência jurídica',
+    sentiment: 'negativo',
+    focusModifier: -0.045,
+    moraleModifier: -5,
+    familyStabilityDelta: -12,
+    behaviorImpact: -10,
+    publicImageDelta: -22,
+    durationRounds: 6,
+    defaultPrivacy: 'publico',
+    defaultLegalStatus: 'investigacao',
+    unavailableRounds: 3,
+    isDisciplinary: true,
+    isExtraordinary: true,
+    summary: (p, _c, legalStatus = 'investigacao') =>
+      `${p.name} figura em ocorrência jurídica (${LEGAL_STATUS_LABELS[legalStatus]}). Presume-se inocência até decisão judicial definitiva.`,
+    newsHeadline: (p, c, legalStatus = 'investigacao') =>
+      `Nota oficial: ${c.shortName} monitora situação jurídica de ${p.name} (${legalStatus === 'condenacao' ? 'condenação' : 'apuração'})`,
+    newsSummary: (p, _c, legalStatus = 'investigacao') =>
+      `O caso envolvendo ${p.name} encontra-se ${LEGAL_STATUS_LABELS[legalStatus]}. O clube adotou postura cautelosa e institucional.`,
+    newsCategory: 'diretoria',
+    newsVerification: 'especulacao',
+    situationPrompt: true,
+  },
+  agressao_violencia: {
+    kind: 'agressao_violencia',
+    category: 'disciplinar',
+    label: 'Caso grave de agressão',
+    sentiment: 'negativo',
+    focusModifier: -0.048,
+    moraleModifier: -5,
+    familyStabilityDelta: -18,
+    behaviorImpact: -12,
+    publicImageDelta: -28,
+    durationRounds: 6,
+    defaultPrivacy: 'publico',
+    defaultLegalStatus: 'investigacao',
+    unavailableRounds: 4,
+    isDisciplinary: true,
+    isExtraordinary: true,
+    summary: (p, _c, legalStatus = 'investigacao') =>
+      `${p.name} foi citado em relato de agressão/violência (${LEGAL_STATUS_LABELS[legalStatus]}). O clube acompanha com rigor e respeito ao devido processo legal.`,
+    newsHeadline: (p, c, legalStatus = 'investigacao') =>
+      `${c.shortName} se pronuncia sobre relato envolvendo ${p.name} (${legalStatus === 'condenacao' ? 'decisão judicial' : 'investigação'})`,
+    newsSummary: (p, _c, legalStatus = 'investigacao') =>
+      `A situação encontra-se ${LEGAL_STATUS_LABELS[legalStatus]}. O departamento jurídico e a diretoria tratam o caso com discrição e responsabilidade.`,
+    newsCategory: 'diretoria',
+    newsVerification: 'especulacao',
+    situationPrompt: true,
+  },
+  conflito_publico: {
+    kind: 'conflito_publico',
+    category: 'disciplinar',
+    label: 'Conflito público',
+    sentiment: 'negativo',
+    focusModifier: -0.026,
+    moraleModifier: -3,
+    familyStabilityDelta: -5,
+    behaviorImpact: -6,
+    publicImageDelta: -12,
+    durationRounds: 3,
+    defaultPrivacy: 'imprensa',
+    defaultLegalStatus: 'nenhum',
+    unavailableRounds: 0,
+    isDisciplinary: true,
+    isExtraordinary: true,
+    summary: (p) =>
+      `${p.name} se envolveu em discussão pública fora do ambiente do clube, gerando repercussão negativa moderada.`,
+    newsHeadline: (p, c) => `Diretoria do ${c.shortName} conversa com ${p.name} após conflito em público`,
+    newsSummary: (p) =>
+      `O clube optou por tratar o episódio de maneira interna e reforçou diretrizes de conduta com o elenco.`,
+    newsCategory: 'diretoria',
+    newsVerification: 'especulacao',
+    situationPrompt: true,
+  },
 };
+
+export interface PersonalDisclosureReadiness {
+  willShareSpontaneously: boolean;
+  acceptsConversation: boolean;
+  opennessLevel: 'aberto' | 'cauteloso' | 'reservado' | 'recusa';
+  preferredConfidant: 'ceo' | 'empresario' | 'familia' | 'companheiros' | 'ninguem';
+  reactionTone: 'gratidao' | 'confianca' | 'desconforto' | 'irritacao' | 'defensivo' | 'fechado';
+  disclosureSummary: string;
+  refusalReason?: string;
+}
+
+/**
+ * Evaluates how a player reacts to discussing a personal or disciplinary event with the CEO,
+ * driven strictly by existing personality traits, coach/club trust, and relationship history.
+ */
+export function evaluatePersonalDisclosureReadiness(
+  player: Player,
+  eventKind: PersonalLifeEventKind,
+  context?: { privacy?: PersonalEventPrivacyLevel },
+): PersonalDisclosureReadiness {
+  const traits = getPersonalityTraits(player);
+  const spec = PERSONAL_EVENT_SPECS[eventKind];
+  const trust = player.behavior?.coachRelation.trust ?? 62;
+  const brokenPromises = (player.behavior?.memories || []).filter(
+    (m) => m.kind === 'promessa_quebrada',
+  ).length;
+
+  const sensitivityBonus =
+    eventKind === 'dificuldade_financeira' ||
+    eventKind === 'separacao' ||
+    eventKind === 'divorcio'
+      ? -14
+      : eventKind === 'problema_familiar' || eventKind === 'falecimento_familiar'
+        ? -6
+        : spec.isDisciplinary
+          ? -18
+          : 6;
+
+  // Composite openness driven by personality + trust + history
+  const opennessScore =
+    traits.sociability * 0.32 +
+    traits.loyalty * 0.2 +
+    traits.composure * 0.14 +
+    trust * 0.34 -
+    traits.vanity * 0.16 -
+    brokenPromises * 10 +
+    sensitivityBonus;
+
+  const effectivePrivacy = context?.privacy ?? spec.defaultPrivacy;
+
+  // Preferred confidant
+  let preferredConfidant: PersonalDisclosureReadiness['preferredConfidant'] = 'familia';
+  if (opennessScore >= 68 && trust >= 65) {
+    preferredConfidant = 'ceo';
+  } else if (
+    eventKind === 'dificuldade_financeira' ||
+    eventKind === 'troca_empresario' ||
+    (traits.vanity >= 68 && trust < 58)
+  ) {
+    preferredConfidant = 'empresario';
+  } else if (traits.sociability >= 68 && !spec.isDisciplinary) {
+    preferredConfidant = 'companheiros';
+  } else if (traits.sociability < 42 && trust < 48) {
+    preferredConfidant = 'ninguem';
+  } else {
+    preferredConfidant = 'familia';
+  }
+
+  // Voluntary spontaneous sharing (only if club-known or positive/open)
+  const willShareSpontaneously =
+    spec.isDisciplinary
+      ? effectivePrivacy === 'imprensa' || effectivePrivacy === 'publico'
+      : opennessScore >= 60 && trust >= 58;
+
+  // Refusal only happens for private/sensitive personal topics when player is reserved/distrustful
+  const canRefuse = !spec.isDisciplinary && (effectivePrivacy === 'privado' || spec.sentiment === 'negativo');
+  const refusesConversation =
+    canRefuse && (opennessScore < 34 || (traits.sociability <= 38 && trust < 45));
+
+  if (refusesConversation) {
+    const reactionTone = traits.temperament <= 44 ? 'irritacao' : 'fechado';
+    return {
+      willShareSpontaneously: false,
+      acceptsConversation: false,
+      opennessLevel: 'recusa',
+      preferredConfidant,
+      reactionTone,
+      disclosureSummary: `Prefere manter o assunto restrito (${preferredConfidant === 'empresario' ? 'com seu empresário' : preferredConfidant === 'familia' ? 'em família' : 'para si'}).`,
+      refusalReason:
+        reactionTone === 'irritacao'
+          ? `${player.name} demonstrou incômodo com a abordagem e disse que não quer misturar sua vida particular com o clube.`
+          : `${player.name} agradeceu a atenção de forma reservada, mas preferiu não conversar sobre esse assunto pessoal no momento.`,
+    };
+  }
+
+  if (opennessScore >= 62) {
+    return {
+      willShareSpontaneously,
+      acceptsConversation: true,
+      opennessLevel: 'aberto',
+      preferredConfidant,
+      reactionTone: spec.isDisciplinary ? 'confianca' : trust >= 70 ? 'gratidao' : 'confianca',
+      disclosureSummary: 'Está disposto a conversar abertamente e compartilhar como o momento afeta sua rotina.',
+    };
+  }
+
+  if (opennessScore >= 48) {
+    return {
+      willShareSpontaneously,
+      acceptsConversation: true,
+      opennessLevel: 'cauteloso',
+      preferredConfidant,
+      reactionTone: spec.isDisciplinary
+        ? traits.temperament <= 45
+          ? 'defensivo'
+          : 'desconforto'
+        : 'desconforto',
+      disclosureSummary: 'Aceita ouvir o clube, mas revela apenas o essencial e mantém parte da situação em reserva.',
+    };
+  }
+
+  return {
+    willShareSpontaneously: false,
+    acceptsConversation: true,
+    opennessLevel: 'reservado',
+    preferredConfidant,
+    reactionTone: traits.temperament <= 44 ? 'irritacao' : spec.isDisciplinary ? 'defensivo' : 'fechado',
+    disclosureSummary: 'Responde de forma econômica e evita aprofundar detalhes pessoais com a diretoria.',
+  };
+}
 
 function pickEligiblePersonalEvent(
   player: Player,
-  club: Club,
+  _club: Club,
+  season: number,
   rng: () => number,
 ): PersonalLifeEventKind | null {
   const life = player.behavior?.personalLife;
   if (!life) return null;
 
   const candidates: Array<{ kind: PersonalLifeEventKind; weight: number }> = [];
+  const history = life.eventHistory || [];
+  const hasRecentKind = (kind: PersonalLifeEventKind, minSeasons: number) =>
+    history.some((h) => h.kind === kind && season - h.season < minSeasons);
 
-  if (life.cityAdaptation < 64 && !player.isHomegrown) {
-    candidates.push({ kind: 'adaptacao_cidade', weight: 22 });
+  if (life.cityAdaptation < 64 && !player.isHomegrown && !hasRecentKind('adaptacao_cidade', 1)) {
+    candidates.push({ kind: 'adaptacao_cidade', weight: 18 });
   }
-  if (player.age >= 21 && (life.maritalStatus === 'relacionamento' || (life.maritalStatus === 'solteiro' && player.age >= 24))) {
-    candidates.push({ kind: 'casamento', weight: 15 });
+
+  // Casamento: never if already casado, never repeat within 2 seasons
+  const canMarry =
+    player.age >= 21 &&
+    (life.maritalStatus === 'relacionamento' ||
+      (life.maritalStatus === 'solteiro' && player.age >= 24) ||
+      (life.maritalStatus === 'divorciado' && player.age >= 26)) &&
+    (life.lastMarriageSeason === undefined || season - life.lastMarriageSeason >= 2);
+  if (canMarry) {
+    const marryWeight = (life.marriageCount ?? 0) > 0 ? 5 : 13;
+    candidates.push({ kind: 'casamento', weight: marryWeight });
   }
-  if (player.age >= 22 && player.age <= 35 && (life.maritalStatus === 'casado' || life.maritalStatus === 'relacionamento')) {
-    candidates.push({ kind: 'nascimento_filho', weight: 16 });
+
+  // Nascimento de filho: realistic age range, cap, and cooldown
+  if (
+    player.age >= 20 &&
+    player.age <= 37 &&
+    life.childrenCount < 4 &&
+    (life.maritalStatus === 'casado' || life.maritalStatus === 'relacionamento') &&
+    (life.lastBirthSeason === undefined || season - life.lastBirthSeason >= 1)
+  ) {
+    candidates.push({ kind: 'nascimento_filho', weight: life.maritalStatus === 'casado' ? 14 : 7 });
   }
-  if (player.age >= 22 && (life.maritalStatus === 'casado' || life.maritalStatus === 'relacionamento')) {
-    candidates.push({ kind: 'separacao', weight: 8 });
+
+  // Separação vs Divórcio: strictly distinct transitions
+  if (player.age >= 21 && (life.maritalStatus === 'casado' || life.maritalStatus === 'relacionamento')) {
+    candidates.push({
+      kind: 'separacao',
+      weight: life.familyStability < 55 ? 10 : 5,
+    });
   }
+  if (
+    life.maritalStatus === 'separado' &&
+    (life.lastSeparationSeason === undefined || season - life.lastSeparationSeason >= 0)
+  ) {
+    candidates.push({ kind: 'divorcio', weight: 9 });
+  }
+
+  // Moradia: compra de imóvel ONLY if player does NOT already own property (prevent repeat!)
+  if (player.age >= 21 && player.squadLevel !== 'youth' && !life.ownsProperty && player.wage >= 60_000) {
+    candidates.push({ kind: 'compra_imovel', weight: 10 });
+  }
+
   if (player.age >= 18) {
-    candidates.push({ kind: 'mudanca_residencia', weight: 12 });
-    candidates.push({ kind: 'conquista_pessoal', weight: 18 });
-    candidates.push({ kind: 'problema_familiar', weight: 11 });
+    if (!hasRecentKind('mudanca_residencia', 1)) {
+      candidates.push({ kind: 'mudanca_residencia', weight: 10 });
+    }
+    if (!hasRecentKind('conquista_pessoal', 1)) {
+      candidates.push({ kind: 'conquista_pessoal', weight: 14 });
+    }
+    if (!hasRecentKind('problema_familiar', 1)) {
+      candidates.push({ kind: 'problema_familiar', weight: 8 });
+    }
   } else {
     // Youth under 18: respectful, age-appropriate milestones
-    candidates.push({ kind: 'conquista_pessoal', weight: 25 });
-    candidates.push({ kind: 'adaptacao_cidade', weight: 16 });
-    candidates.push({ kind: 'problema_familiar', weight: 10 });
+    if (!hasRecentKind('conquista_pessoal', 1)) {
+      candidates.push({ kind: 'conquista_pessoal', weight: 20 });
+    }
+    if (!hasRecentKind('adaptacao_cidade', 1)) {
+      candidates.push({ kind: 'adaptacao_cidade', weight: 12 });
+    }
+    if (!hasRecentKind('problema_familiar', 1)) {
+      candidates.push({ kind: 'problema_familiar', weight: 7 });
+    }
   }
-  if (player.age >= 20 && player.squadLevel !== 'youth' && player.wage < 260_000) {
-    candidates.push({ kind: 'dificuldade_financeira', weight: 8 });
+
+  if (
+    player.age >= 20 &&
+    player.squadLevel !== 'youth' &&
+    player.wage < 260_000 &&
+    !hasRecentKind('dificuldade_financeira', 2)
+  ) {
+    candidates.push({ kind: 'dificuldade_financeira', weight: 5 });
   }
-  if (player.age >= 19) {
-    candidates.push({ kind: 'falecimento_familiar', weight: 5 });
+  if (player.age >= 19 && !hasRecentKind('falecimento_familiar', 2)) {
+    candidates.push({ kind: 'falecimento_familiar', weight: 3 });
   }
-  if (player.age >= 18 && player.squadLevel !== 'youth') {
-    candidates.push({ kind: 'troca_empresario', weight: 10 });
+  if (
+    player.age >= 18 &&
+    player.squadLevel !== 'youth' &&
+    !hasRecentKind('troca_empresario', 2)
+  ) {
+    candidates.push({ kind: 'troca_empresario', weight: 7 });
   }
 
   const total = candidates.reduce((s, c) => s + c.weight, 0);
@@ -1176,6 +1669,450 @@ function pickEligiblePersonalEvent(
     if (roll <= 0) return c.kind;
   }
   return candidates[candidates.length - 1].kind;
+}
+
+/**
+ * Pure read-only check for temporary behavioral/disciplinary/legal unavailability.
+ * Kept strictly separate from medical injury checks (isPlayerUnavailableDueToInjury).
+ */
+export function isPlayerUnavailableBehaviorally(player: Player): boolean {
+  return (player.behavior?.personalLife.activeEffect?.unavailableRoundsRemaining ?? 0) > 0;
+}
+
+/**
+ * Rare selector for sporting/behavioral occurrences (parties, alcohol/lateness, public conflicts,
+ * traffic offenses). Personality traits are NOT used as indicators of criminality.
+ * Prior disciplinary history may contribute to recurring sporting indiscipline.
+ */
+function pickEligibleDisciplinaryEvent(
+  player: Player,
+  season: number,
+  rng: () => number,
+): { kind: PersonalLifeEventKind; legalStatus: LegalStatus; privacy: PersonalEventPrivacyLevel } | null {
+  if (player.age < 18 || player.squadLevel === 'youth') return null;
+  const life = player.behavior?.personalLife;
+  if (!life || life.activeEffect) return null;
+
+  const traits = getPersonalityTraits(player);
+  const priorIncidents = life.disciplinaryIncidentsCount ?? 0;
+
+  // Cooldown: at most 1 sporting disciplinary occurrence per season per player
+  const history = life.eventHistory || [];
+  const hadDisciplinaryThisSeason = history.some(
+    (h) => h.category === 'disciplinar' && h.season === season,
+  );
+  if (hadDisciplinaryThisSeason) return null;
+
+  const candidates: Array<{
+    kind: PersonalLifeEventKind;
+    weight: number;
+    legalStatus: LegalStatus;
+    privacy: PersonalEventPrivacyLevel;
+  }> = [];
+
+  // Sporting indiscipline may reflect prior history or low sporting professionalism/discipline
+  if (priorIncidents >= 1 || traits.discipline <= 48 || traits.professionalism <= 50) {
+    candidates.push({
+      kind: 'flagra_festa',
+      weight: priorIncidents >= 1 ? 45 : 32,
+      legalStatus: 'nenhum',
+      privacy: rng() < 0.65 ? 'imprensa' : 'clube',
+    });
+  }
+  if (priorIncidents >= 1 && (traits.discipline <= 45 || traits.professionalism <= 48)) {
+    candidates.push({
+      kind: 'problema_alcool_indisciplina',
+      weight: 18,
+      legalStatus: 'nenhum',
+      privacy: 'clube',
+    });
+  }
+  if (traits.temperament <= 44 || priorIncidents >= 1) {
+    candidates.push({
+      kind: 'conflito_publico',
+      weight: 22,
+      legalStatus: 'nenhum',
+      privacy: rng() < 0.6 ? 'imprensa' : 'publico',
+    });
+  }
+  // Traffic offense: independent low-weight possibility for adult senior players (no crime profiling)
+  if (rng() < 0.25) {
+    candidates.push({
+      kind: 'infracao_transito',
+      weight: 6,
+      legalStatus: rng() < 0.5 ? 'suspeita' : 'investigacao',
+      privacy: 'imprensa',
+    });
+  }
+
+  const total = candidates.reduce((s, c) => s + c.weight, 0);
+  if (total <= 0) return null;
+  let roll = rng() * total;
+  for (const c of candidates) {
+    roll -= c.weight;
+    if (roll <= 0) {
+      return { kind: c.kind, legalStatus: c.legalStatus, privacy: c.privacy };
+    }
+  }
+  const last = candidates[candidates.length - 1];
+  return { kind: last.kind, legalStatus: last.legalStatus, privacy: last.privacy };
+}
+
+/**
+ * Extremely rare selector for serious legal occurrences.
+ * Explicitly does NOT use temperament, professionalism, or discipline as indicators of
+ * propensity for criminality or domestic violence. Always starts as 'suspeita' or 'investigacao'
+ * (never 'condenacao') and avoids repeating on the same player.
+ */
+function pickUltraRareLegalEvent(
+  players: Player[],
+  season: number,
+  rng: () => number,
+): { player: Player; kind: PersonalLifeEventKind; legalStatus: LegalStatus; privacy: PersonalEventPrivacyLevel } | null {
+  const eligible = players.filter((p) => {
+    if (p.age < 18 || p.squadLevel === 'youth') return false;
+    const life = p.behavior?.personalLife;
+    if (!life || life.activeEffect) return false;
+    if (life.activeLegalStatus && life.activeLegalStatus !== 'nenhum') return false;
+    const hadLegalBefore = (life.eventHistory || []).some(
+      (h) => h.kind === 'ocorrencia_criminal' || h.kind === 'agressao_violencia',
+    );
+    if (hadLegalBefore) return false;
+    const hadDisciplinaryThisSeason = (life.eventHistory || []).some(
+      (h) => h.category === 'disciplinar' && h.season === season,
+    );
+    return !hadDisciplinaryThisSeason;
+  });
+
+  if (eligible.length === 0) return null;
+  const chosen = eligible[Math.floor(rng() * eligible.length)];
+  const kind: PersonalLifeEventKind = rng() < 0.72 ? 'ocorrencia_criminal' : 'agressao_violencia';
+  const legalStatus: LegalStatus = rng() < 0.65 ? 'suspeita' : 'investigacao';
+  const privacy: PersonalEventPrivacyLevel = legalStatus === 'suspeita' ? 'imprensa' : 'publico';
+  return { player: chosen, kind, legalStatus, privacy };
+}
+
+/**
+ * Applies a personal or rare disciplinary event deterministically to a player,
+ * enforcing state-transition consistency, privacy rules for news, and memory recording.
+ */
+export function applyPersonalLifeEvent(
+  state: GameState,
+  playerId: string,
+  evKind: PersonalLifeEventKind,
+  options?: {
+    round?: number;
+    privacy?: PersonalEventPrivacyLevel;
+    legalStatus?: LegalStatus;
+    force?: boolean;
+  },
+): {
+  state: GameState;
+  applied: boolean;
+  reason?: string;
+  newsArticle?: NewsArticle;
+  situation?: PendingBehavioralSituation;
+} {
+  const migrated = migrateBehavioralSystemState(state);
+  const player = migrated.players[playerId];
+  const userClub = migrated.clubs[migrated.userClubId];
+  if (!player || !player.behavior || !userClub) {
+    return { state: migrated, applied: false, reason: 'Atleta indisponível.' };
+  }
+
+  const prevLife = hydratePersonalLifeDefaults(player.behavior.personalLife);
+  const round = options?.round ?? migrated.currentRound;
+  const season = migrated.season;
+
+  // Anti-contradiction guards (even when called directly)
+  if (evKind === 'casamento' && prevLife.maritalStatus === 'casado') {
+    return { state: migrated, applied: false, reason: 'Atleta já está casado.' };
+  }
+  if (evKind === 'compra_imovel' && prevLife.ownsProperty && !options?.force) {
+    return { state: migrated, applied: false, reason: 'Atleta já possui imóvel próprio.' };
+  }
+  if (evKind === 'separacao' && prevLife.maritalStatus !== 'casado' && prevLife.maritalStatus !== 'relacionamento') {
+    return { state: migrated, applied: false, reason: 'Transição de separação incompatível com o estado civil atual.' };
+  }
+  if (evKind === 'divorcio' && prevLife.maritalStatus !== 'separado' && prevLife.maritalStatus !== 'casado') {
+    return { state: migrated, applied: false, reason: 'Transição de divórcio incompatível com o estado civil atual.' };
+  }
+
+  const spec = PERSONAL_EVENT_SPECS[evKind];
+  const privacy = options?.privacy ?? spec.defaultPrivacy;
+  const legalStatus: LegalStatus = options?.legalStatus ?? spec.defaultLegalStatus ?? 'nenhum';
+  const summary = spec.summary(player, userClub, legalStatus);
+
+  const isLegalEvent =
+    evKind === 'ocorrencia_criminal' ||
+    evKind === 'agressao_violencia' ||
+    evKind === 'infracao_transito';
+
+  const unavailableRounds =
+    evKind === 'ocorrencia_criminal' || evKind === 'agressao_violencia'
+      ? legalStatus === 'condenacao'
+        ? 8
+        : legalStatus === 'acusacao'
+          ? 1
+          : 0
+      : evKind === 'infracao_transito'
+        ? legalStatus === 'condenacao'
+          ? 2
+          : legalStatus === 'acusacao'
+            ? 1
+            : 0
+        : spec.unavailableRounds ?? 0;
+
+  // Protect against premature reputational, behavioral, or sporting penalties before confirmation
+  const legalScale = !isLegalEvent || legalStatus === 'nenhum' || legalStatus === 'condenacao'
+    ? 1
+    : legalStatus === 'acusacao'
+      ? 0.35
+      : legalStatus === 'investigacao'
+        ? 0.15
+        : 0; // 'suspeita': no reputational/trust penalty before facts are confirmed
+
+  const effectivePublicImageDelta = Math.round(spec.publicImageDelta * legalScale);
+  const effectiveBehaviorImpact = Math.round(spec.behaviorImpact * legalScale);
+  const effectiveMoraleModifier =
+    !isLegalEvent || legalStatus === 'nenhum' || legalStatus === 'condenacao'
+      ? spec.moraleModifier
+      : legalStatus === 'acusacao'
+        ? Math.max(spec.moraleModifier, -3)
+        : legalStatus === 'investigacao'
+          ? Math.max(spec.moraleModifier, -2)
+          : -1;
+
+  const activeEffect: ActivePersonalLifeEffect = {
+    kind: evKind,
+    label: spec.label,
+    summary,
+    sentiment: spec.sentiment,
+    focusModifier: spec.focusModifier,
+    moraleModifier: effectiveMoraleModifier,
+    roundsRemaining: Math.max(spec.durationRounds, unavailableRounds),
+    startedSeason: season,
+    startedRound: round,
+    category: spec.category,
+    privacy,
+    legalStatus,
+    familyStabilityImpact: spec.familyStabilityDelta,
+    behaviorImpact: effectiveBehaviorImpact,
+    publicImageImpact: effectivePublicImageDelta,
+    unavailableRoundsRemaining: unavailableRounds > 0 ? unavailableRounds : undefined,
+  };
+
+  const nextMarital: MaritalStatus =
+    evKind === 'casamento'
+      ? 'casado'
+      : evKind === 'separacao'
+        ? 'separado'
+        : evKind === 'divorcio'
+          ? 'divorciado'
+          : prevLife.maritalStatus;
+
+  const nextOwnsProperty = evKind === 'compra_imovel' ? true : prevLife.ownsProperty;
+  const nextPropertyCount =
+    evKind === 'compra_imovel' ? (prevLife.propertyCount ?? 0) + 1 : prevLife.propertyCount ?? 0;
+
+  const record: PersonalLifeEventRecord = {
+    id: `ple_${season}_${round}_${player.id}_${evKind}`,
+    kind: evKind,
+    category: spec.category,
+    season,
+    round,
+    summary,
+    privacy,
+    legalStatus: legalStatus !== 'nenhum' ? legalStatus : undefined,
+  };
+  const nextHistory = [record, ...(prevLife.eventHistory || [])].slice(0, MAX_PERSONAL_EVENT_HISTORY);
+
+  // Only confirmed sporting indiscipline or judicial conviction increments disciplinaryIncidentsCount
+  const confirmedDisciplinaryIncident =
+    Boolean(spec.isDisciplinary) && (legalStatus === 'nenhum' || legalStatus === 'condenacao');
+
+  const nextLife: PlayerPersonalLife = {
+    ...prevLife,
+    maritalStatus: nextMarital,
+    hasChildren: evKind === 'nascimento_filho' ? true : prevLife.hasChildren,
+    childrenCount:
+      evKind === 'nascimento_filho' ? prevLife.childrenCount + 1 : prevLife.childrenCount,
+    cityAdaptation:
+      evKind === 'compra_imovel'
+        ? clamp(prevLife.cityAdaptation + 8, 0, 100)
+        : evKind === 'mudanca_residencia'
+          ? clamp(prevLife.cityAdaptation + 5, 0, 100)
+          : prevLife.cityAdaptation,
+    familyStability: clamp(prevLife.familyStability + spec.familyStabilityDelta, 10, 100),
+    activeEffect,
+    lastEventSeason: season,
+    lastEventRound: round,
+    recentEventSummary: summary,
+    ownsProperty: nextOwnsProperty,
+    propertyCount: nextPropertyCount,
+    marriageCount:
+      evKind === 'casamento' ? (prevLife.marriageCount ?? 0) + 1 : prevLife.marriageCount ?? 0,
+    lastMarriageSeason: evKind === 'casamento' ? season : prevLife.lastMarriageSeason,
+    lastSeparationSeason: evKind === 'separacao' ? season : prevLife.lastSeparationSeason,
+    lastBirthSeason: evKind === 'nascimento_filho' ? season : prevLife.lastBirthSeason,
+    publicImage: clamp((prevLife.publicImage ?? 75) + effectivePublicImageDelta, 10, 100),
+    eventHistory: nextHistory,
+    disciplinaryIncidentsCount: confirmedDisciplinaryIncident
+      ? (prevLife.disciplinaryIncidentsCount ?? 0) + 1
+      : prevLife.disciplinaryIncidentsCount ?? 0,
+    activeLegalStatus: legalStatus !== 'nenhum' ? legalStatus : prevLife.activeLegalStatus ?? 'nenhum',
+  };
+
+  const nextCoachRel = { ...player.behavior.coachRelation };
+  if (effectiveBehaviorImpact !== 0) {
+    nextCoachRel.trust = clamp(nextCoachRel.trust + effectiveBehaviorImpact, 5, 100);
+    if (spec.isDisciplinary && (legalStatus === 'nenhum' || legalStatus === 'condenacao')) {
+      nextCoachRel.respect = clamp(
+        nextCoachRel.respect + Math.round(effectiveBehaviorImpact * 0.5),
+        5,
+        100,
+      );
+    }
+    const derived = deriveCoachRelationStatus(nextCoachRel);
+    nextCoachRel.status = derived.status;
+    nextCoachRel.statusLabel = derived.statusLabel;
+  }
+
+  let updatedPlayer: Player = {
+    ...player,
+    morale: clamp(player.morale + effectiveMoraleModifier, 18, 99),
+    behavior: {
+      ...player.behavior,
+      coachRelation: nextCoachRel,
+      personalLife: nextLife,
+      currentSituationTag: spec.label,
+    },
+  };
+
+  let nextNegotiations = migrated.negotiations ? { ...migrated.negotiations } : undefined;
+  if (evKind === 'troca_empresario' && nextNegotiations) {
+    const allAgents = Object.values(nextNegotiations.agents || {});
+    const otherAgents = allAgents.filter((a) => a.id !== updatedPlayer.agentId);
+    if (otherAgents.length > 0) {
+      const rng = createSeededRng(`agent_swap_${migrated.worldSeed || 1}_${season}_${round}_${player.id}`);
+      const newAgent = otherAgents[Math.floor(rng() * otherAgents.length)];
+      updatedPlayer = { ...updatedPlayer, agentId: newAgent.id };
+      nextNegotiations = {
+        ...nextNegotiations,
+        playerAgentMap: {
+          ...(nextNegotiations.playerAgentMap || {}),
+          [updatedPlayer.id]: newAgent.id,
+        },
+      };
+    }
+  }
+
+  updatedPlayer = recordPlayerMemory(updatedPlayer, {
+    id: `mem_life_${season}_${round}_${player.id}_${evKind}`,
+    season,
+    round,
+    kind: spec.isDisciplinary ? 'conflito' : 'vida_pessoal',
+    summary,
+    sentiment: spec.sentiment,
+    impactWeight:
+      evKind === 'falecimento_familiar' ||
+      evKind === 'nascimento_filho' ||
+      evKind === 'ocorrencia_criminal' ||
+      evKind === 'agressao_violencia'
+        ? 9
+        : 6,
+  });
+
+  // Strict privacy rule: ONLY 'imprensa' or 'publico' events may become NewsArticles!
+  let newsArticle: NewsArticle | undefined;
+  if (
+    (privacy === 'imprensa' || privacy === 'publico') &&
+    spec.newsHeadline &&
+    spec.newsSummary
+  ) {
+    newsArticle = createBehavioralNewsArticle({
+      id: `news_life_${season}_${round}_${player.id}_${evKind}`,
+      season,
+      round,
+      category: spec.newsCategory ?? (evKind === 'troca_empresario' ? 'mercado' : 'diretoria'),
+      headline: spec.newsHeadline(updatedPlayer, userClub, legalStatus),
+      summary: spec.newsSummary(updatedPlayer, userClub, legalStatus),
+      relatedClubId: userClub.id,
+      relatedPlayerId: updatedPlayer.id,
+      privacy,
+      verificationStatus:
+        legalStatus === 'condenacao'
+          ? 'fato_confirmado'
+          : legalStatus === 'suspeita' || legalStatus === 'investigacao'
+            ? 'especulacao'
+            : spec.newsVerification,
+    });
+  }
+
+  // Spontaneous CEO situation respects player personality & disclosure readiness
+  const readiness = evaluatePersonalDisclosureReadiness(updatedPlayer, evKind, { privacy });
+  let situation: PendingBehavioralSituation | undefined;
+  if (spec.situationPrompt && (readiness.willShareSpontaneously || spec.isDisciplinary)) {
+    situation = {
+      id: `sit_life_${season}_${round}_${player.id}_${evKind}`,
+      targetType: 'player',
+      entityId: updatedPlayer.id,
+      entityName: updatedPlayer.name,
+      entitySubtitle:
+        updatedPlayer.squadLevel === 'youth'
+          ? `Base · ${updatedPlayer.position}`
+          : `${updatedPlayer.position} · ${updatedPlayer.age} anos`,
+      kind: spec.isDisciplinary ? 'ocorrencia_disciplinar' : 'vida_pessoal',
+      urgency:
+        evKind === 'falecimento_familiar' ||
+        evKind === 'ocorrencia_criminal' ||
+        evKind === 'agressao_violencia'
+          ? 'alta'
+          : 'media',
+      headline: spec.isDisciplinary
+        ? `Acompanhamento interno: ${updatedPlayer.name} (${spec.label})`
+        : `Momento pessoal: ${updatedPlayer.name} (${spec.label})`,
+      summary,
+      createdSeason: season,
+      createdRound: round,
+      expiresRound: migrated.currentRound + 3,
+      resolved: false,
+    };
+  }
+
+  const nextNewsFeed = newsArticle
+    ? prependNewsArticles(migrated.newsFeed, [newsArticle])
+    : migrated.newsFeed;
+  const nextBehaviorSystem = migrated.behaviorSystem
+    ? {
+        ...migrated.behaviorSystem,
+        pendingSituations: situation
+          ? [
+              situation,
+              ...migrated.behaviorSystem.pendingSituations.filter((s) => s.id !== situation!.id),
+            ].slice(0, MAX_PENDING_SITUATIONS)
+          : migrated.behaviorSystem.pendingSituations,
+        processedEventIds: newsArticle
+          ? Array.from(new Set([...migrated.behaviorSystem.processedEventIds, newsArticle.id])).slice(-80)
+          : migrated.behaviorSystem.processedEventIds,
+      }
+    : undefined;
+
+  return {
+    state: {
+      ...migrated,
+      players: {
+        ...migrated.players,
+        [updatedPlayer.id]: updatedPlayer,
+      },
+      negotiations: nextNegotiations,
+      newsFeed: nextNewsFeed,
+      behaviorSystem: nextBehaviorSystem,
+    },
+    applied: true,
+    newsArticle,
+    situation,
+  };
 }
 
 /**
@@ -1288,8 +2225,25 @@ export function advanceBehavioralRound(state: GameState, completedRound: number)
     if (life.activeEffect && life.activeEffect.roundsRemaining > 0) {
       moraleDelta += Math.round(life.activeEffect.moraleModifier * 0.5);
       const remaining = life.activeEffect.roundsRemaining - 1;
-      life.activeEffect =
-        remaining > 0 ? { ...life.activeEffect, roundsRemaining: remaining } : null;
+      const prevUnavailable = life.activeEffect.unavailableRoundsRemaining ?? 0;
+      const nextUnavailable =
+        prevUnavailable > 0
+          ? userOutcome !== 'none'
+            ? prevUnavailable - 1
+            : prevUnavailable
+          : 0;
+      if (remaining > 0 || nextUnavailable > 0) {
+        life.activeEffect = {
+          ...life.activeEffect,
+          roundsRemaining: Math.max(remaining, nextUnavailable),
+          unavailableRoundsRemaining: nextUnavailable > 0 ? nextUnavailable : undefined,
+        };
+      } else {
+        if (life.activeEffect.category === 'disciplinar' && life.activeLegalStatus !== 'condenacao') {
+          life.activeLegalStatus = 'nenhum';
+        }
+        life.activeEffect = null;
+      }
     }
 
     if (!isYouth && userOutcome !== 'none') {
@@ -1683,11 +2637,11 @@ export function advanceBehavioralRound(state: GameState, completedRound: number)
     };
   }
 
-  // 2. Controlled Personal Life Event Generator (max 1 event every ~3 rounds across squad)
+  // 2. Controlled Personal Life Event Generator (natural frequency; absence of events is normal)
   let lastPersonalEventRound = system.lastPersonalEventRound;
   const roundsSincePersonal = completedRound - lastPersonalEventRound;
   const shouldRollPersonal =
-    completedRound >= 2 && (roundsSincePersonal >= 3 || roundsSincePersonal < 0) && rng() < 0.55;
+    completedRound >= 2 && (roundsSincePersonal >= 4 || roundsSincePersonal < 0) && rng() < 0.36;
 
   if (shouldRollPersonal && userActivePlayers.length > 0) {
     const eligiblePlayers = userActivePlayers
@@ -1698,125 +2652,128 @@ export function advanceBehavioralRound(state: GameState, completedRound: number)
         const cooledDown =
           !life.lastEventSeason ||
           life.lastEventSeason < migrated.season ||
-          completedRound - (life.lastEventRound || 0) >= 10;
+          completedRound - (life.lastEventRound || 0) >= 16;
         return cooledDown;
       });
 
     if (eligiblePlayers.length > 0) {
-      const chosen = eligiblePlayers[Math.floor(rng() * eligiblePlayers.length)];
-      const evKind = pickEligiblePersonalEvent(chosen, userClub, rng);
+      // Fairness weighting: avoid concentrating events on players with higher history count
+      const weighted = eligiblePlayers.map((p) => ({
+        player: p,
+        weight: 1 / (1 + (p.behavior?.personalLife.eventHistory?.length ?? 0) * 0.75),
+      }));
+      const totalW = weighted.reduce((s, w) => s + w.weight, 0);
+      let rollW = rng() * totalW;
+      let chosen = weighted[0].player;
+      for (const item of weighted) {
+        rollW -= item.weight;
+        if (rollW <= 0) {
+          chosen = item.player;
+          break;
+        }
+      }
+
+      const evKind = pickEligiblePersonalEvent(chosen, userClub, migrated.season, rng);
       if (evKind) {
-        const spec = PERSONAL_EVENT_SPECS[evKind];
-        const summary = spec.summary(chosen, userClub);
-        const activeEffect: ActivePersonalLifeEffect = {
-          kind: evKind,
-          label: spec.label,
-          summary,
-          sentiment: spec.sentiment,
-          focusModifier: spec.focusModifier,
-          moraleModifier: spec.moraleModifier,
-          roundsRemaining: spec.durationRounds,
-          startedSeason: migrated.season,
-          startedRound: completedRound,
-        };
-
-        const prevLife = chosen.behavior!.personalLife;
-        const nextLife: PlayerPersonalLife = {
-          ...prevLife,
-          maritalStatus:
-            evKind === 'casamento'
-              ? 'casado'
-              : evKind === 'separacao'
-                ? 'separado'
-                : prevLife.maritalStatus,
-          hasChildren: evKind === 'nascimento_filho' ? true : prevLife.hasChildren,
-          childrenCount:
-            evKind === 'nascimento_filho' ? prevLife.childrenCount + 1 : prevLife.childrenCount,
-          familyStability: clamp(
-            prevLife.familyStability +
-              (spec.sentiment === 'positivo' ? 6 : spec.sentiment === 'negativo' ? -8 : 0),
-            20,
-            100,
-          ),
-          activeEffect,
-          lastEventSeason: migrated.season,
-          lastEventRound: completedRound,
-          recentEventSummary: summary,
-        };
-
-        let updatedChosen: Player = {
-          ...chosen,
-          morale: clamp(chosen.morale + spec.moraleModifier, 18, 99),
-          behavior: {
-            ...chosen.behavior!,
-            personalLife: nextLife,
-            currentSituationTag: spec.label,
+        const tempState: GameState = {
+          ...migrated,
+          players: nextPlayers,
+          negotiations: nextNegotiations,
+          behaviorSystem: {
+            ...system,
+            pendingSituations: Array.from(system.pendingSituations),
+            processedEventIds: Array.from(processedIds),
           },
         };
-
-        // If player changed agent, actually update player.agentId & negotiations.playerAgentMap!
-        if (evKind === 'troca_empresario' && nextNegotiations) {
-          const allAgents = Object.values(nextNegotiations.agents || {});
-          const otherAgents = allAgents.filter((a) => a.id !== updatedChosen.agentId);
-          if (otherAgents.length > 0) {
-            const newAgent = otherAgents[Math.floor(rng() * otherAgents.length)];
-            updatedChosen = { ...updatedChosen, agentId: newAgent.id };
-            nextNegotiations = {
-              ...nextNegotiations,
-              playerAgentMap: {
-                ...(nextNegotiations.playerAgentMap || {}),
-                [updatedChosen.id]: newAgent.id,
-              },
-            };
+        const result = applyPersonalLifeEvent(tempState, chosen.id, evKind, {
+          round: completedRound,
+        });
+        if (result.applied) {
+          nextPlayers[chosen.id] = result.state.players[chosen.id];
+          nextNegotiations = result.state.negotiations;
+          lastPersonalEventRound = completedRound;
+          if (result.newsArticle) {
+            pushUniqueNews(result.newsArticle);
+          }
+          if (result.situation) {
+            addSituation(result.situation);
           }
         }
+      }
+    }
+  }
 
-        updatedChosen = recordPlayerMemory(updatedChosen, {
-          id: `mem_life_${migrated.season}_${completedRound}_${chosen.id}_${evKind}`,
-          season: migrated.season,
-          round: completedRound,
-          kind: 'vida_pessoal',
-          summary,
-          sentiment: spec.sentiment,
-          impactWeight: evKind === 'falecimento_familiar' || evKind === 'nascimento_filho' ? 8 : 6,
-        });
-
-        nextPlayers[chosen.id] = updatedChosen;
-        lastPersonalEventRound = completedRound;
-
-        if (spec.newsHeadline && spec.newsSummary) {
-          pushUniqueNews(
-            createBehavioralNewsArticle({
-              id: `news_life_${migrated.season}_${completedRound}_${chosen.id}_${evKind}`,
-              season: migrated.season,
-              round: completedRound,
-              category: evKind === 'troca_empresario' ? 'mercado' : 'diretoria',
-              headline: spec.newsHeadline(updatedChosen, userClub),
-              summary: spec.newsSummary(updatedChosen, userClub),
-              relatedClubId: userClub.id,
-              relatedPlayerId: updatedChosen.id,
-            }),
-          );
-        }
-
-        if (spec.situationPrompt) {
-          addSituation({
-            id: `sit_life_${migrated.season}_${completedRound}_${chosen.id}`,
-            targetType: 'player',
-            entityId: updatedChosen.id,
-            entityName: updatedChosen.name,
-            entitySubtitle:
-              updatedChosen.squadLevel === 'youth'
-                ? `Base · ${updatedChosen.position}`
-                : `${updatedChosen.position} · ${updatedChosen.age} anos`,
-            kind: 'vida_pessoal',
-            urgency: evKind === 'falecimento_familiar' ? 'alta' : 'media',
-            headline: `Momento pessoal: ${updatedChosen.name} (${spec.label})`,
-            summary,
-            createdSeason: migrated.season,
-            createdRound: completedRound,
-            expiresRound: migrated.currentRound + 3,
+  // 2b. Ultra-rare Disciplinary / Behavioral Occurrence check (strictly gated by personality & history)
+  if (completedRound >= 5 && rng() < 0.025 && userSeniorPlayers.length > 0) {
+    const discCandidates = userSeniorPlayers
+      .map((p) => nextPlayers[p.id])
+      .filter((p) => p && !p.behavior?.personalLife.activeEffect);
+    if (discCandidates.length > 0) {
+      const startIdx = Math.floor(rng() * discCandidates.length);
+      for (let i = 0; i < discCandidates.length; i++) {
+        const candidate = discCandidates[(startIdx + i) % discCandidates.length];
+        const picked = pickEligibleDisciplinaryEvent(candidate, migrated.season, rng);
+        if (picked) {
+          const tempState: GameState = {
+            ...migrated,
+            players: nextPlayers,
+            negotiations: nextNegotiations,
+            behaviorSystem: {
+              ...system,
+              pendingSituations: Array.from(system.pendingSituations),
+              processedEventIds: Array.from(processedIds),
+            },
+          };
+          const discRes = applyPersonalLifeEvent(tempState, candidate.id, picked.kind, {
+            round: completedRound,
+            privacy: picked.privacy,
+            legalStatus: picked.legalStatus,
           });
+          if (discRes.applied) {
+            nextPlayers[candidate.id] = discRes.state.players[candidate.id];
+            if (discRes.newsArticle) {
+              pushUniqueNews(discRes.newsArticle);
+            }
+            if (discRes.situation) {
+              addSituation(discRes.situation);
+            }
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  // 2c. Extremely rare Legal Occurrence check (completely independent from personality traits)
+  if (completedRound >= 6 && rng() < 0.0015 && userSeniorPlayers.length > 0) {
+    const legalPicked = pickUltraRareLegalEvent(
+      userSeniorPlayers.map((p) => nextPlayers[p.id]).filter(Boolean),
+      migrated.season,
+      rng,
+    );
+    if (legalPicked) {
+      const tempState: GameState = {
+        ...migrated,
+        players: nextPlayers,
+        negotiations: nextNegotiations,
+        behaviorSystem: {
+          ...system,
+          pendingSituations: Array.from(system.pendingSituations),
+          processedEventIds: Array.from(processedIds),
+        },
+      };
+      const legalRes = applyPersonalLifeEvent(tempState, legalPicked.player.id, legalPicked.kind, {
+        round: completedRound,
+        privacy: legalPicked.privacy,
+        legalStatus: legalPicked.legalStatus,
+      });
+      if (legalRes.applied) {
+        nextPlayers[legalPicked.player.id] = legalRes.state.players[legalPicked.player.id];
+        if (legalRes.newsArticle) {
+          pushUniqueNews(legalRes.newsArticle);
+        }
+        if (legalRes.situation) {
+          addSituation(legalRes.situation);
         }
       }
     }
@@ -2275,6 +3232,27 @@ function getPlayerSituationChoices(
             previewHint: 'Tom frio — pode magoar em momentos delicados',
           },
         ];
+      case 'ocorrencia_disciplinar':
+        return [
+          {
+            id: 'c_profissionalismo',
+            intent: 'profissionalismo',
+            label: 'Cobrar postura profissional e responsabilidade com o clube',
+            previewHint: 'Marca posição firme diante da ocorrência',
+          },
+          {
+            id: 'c_compreensao',
+            intent: 'compreensao',
+            label: 'Ouvir a versão do atleta e oferecer acompanhamento interno',
+            previewHint: 'Preserva o diálogo institucional com cautela',
+          },
+          {
+            id: 'c_negociar',
+            intent: 'negociar_solucao',
+            label: 'Combinar medidas preventivas e orientação com o departamento jurídico',
+            previewHint: 'Foco em conduta e proteção institucional',
+          },
+        ];
       case 'substituicao_tensa':
         return [
           {
@@ -2519,8 +3497,57 @@ export function startChainedDialogue(
       title = 'Mediação de atrito no CT';
       openingText = `O clima com ${relatedPlayer?.name || 'o companheiro'} esquentou no treino. Não quero prejudicar o ${userClub.shortName}, mas também não vou engolir falta de respeito quieto.`;
     } else if (kind === 'vida_pessoal') {
-      title = `Apoio pessoal · ${player.behavior.personalLife.activeEffect?.label || 'Momento fora de campo'}`;
-      openingText = `Agradeço por abrir espaço para conversar. ${player.behavior.personalLife.activeEffect?.summary || 'Estou atravessando uma fase pessoal intensa fora de campo'} e tenho feito o possível para não deixar isso atrapalhar o clube.`;
+      const activeLife = player.behavior.personalLife.activeEffect;
+      const eventKind = activeLife?.kind ?? 'problema_familiar';
+      const readiness = evaluatePersonalDisclosureReadiness(player, eventKind, {
+        privacy: activeLife?.privacy,
+      });
+      if (!readiness.acceptsConversation && initiatedBy === 'manager') {
+        const refusedPlayer = recordPlayerMemory(player, {
+          id: `mem_refuse_${migrated.season}_${migrated.currentRound}_${player.id}_${eventKind}`,
+          season: migrated.season,
+          round: migrated.currentRound,
+          kind: 'conversa',
+          summary: `Preferiu não aprofundar assunto pessoal (${activeLife?.label || 'vida particular'}) em conversa com a diretoria.`,
+          sentiment: readiness.reactionTone === 'irritacao' ? 'negativo' : 'neutro',
+          impactWeight: 4,
+        });
+        return {
+          state: {
+            ...migrated,
+            players: { ...migrated.players, [refusedPlayer.id]: refusedPlayer },
+          },
+          session: null,
+          error: readiness.refusalReason || `${player.name} preferiu não tratar desse assunto pessoal agora.`,
+        };
+      }
+      title = `Apoio pessoal · ${activeLife?.label || 'Momento fora de campo'}`;
+      if (readiness.opennessLevel === 'aberto') {
+        openingText = `Agradeço muito por abrir espaço para conversar. ${activeLife?.summary || 'Estou atravessando uma fase pessoal intensa fora de campo'} e confio no ${userClub.shortName} para atravessar isso bem.`;
+      } else if (readiness.opennessLevel === 'cauteloso') {
+        openingText = `Aceitei conversar porque sei que o clube acompanha minha rotina, mas prefiro não entrar em todos os detalhes. ${activeLife?.label ? `Sobre "${activeLife.label.toLowerCase()}", ` : ''}estou tentando resolver isso com calma fora do CT.`;
+      } else {
+        openingText =
+          readiness.reactionTone === 'irritacao'
+            ? `Sendo direto: não gosto de trazer minha vida pessoal para dentro do clube. Sei o que preciso fazer em campo.`
+            : `Prefiro resolver questões pessoais com ${readiness.preferredConfidant === 'empresario' ? 'meu empresário' : 'minha família'}, mas agradeço o contato.`;
+      }
+    } else if (kind === 'ocorrencia_disciplinar') {
+      const activeLife = player.behavior.personalLife.activeEffect;
+      const legalStatus = activeLife?.legalStatus ?? 'nenhum';
+      title = `Acompanhamento interno · ${activeLife?.label || 'Ocorrência fora de campo'}`;
+      if (legalStatus === 'suspeita' || legalStatus === 'investigacao' || legalStatus === 'acusacao') {
+        openingText =
+          traits.temperament <= 44
+            ? `Quero deixar claro que o caso ainda está em apuração e não aceito ser julgado antes da hora. Meu advogado está acompanhando tudo.`
+            : `Estou ciente da repercussão e sei que o clube precisa acompanhar. A situação ainda está ${LEGAL_STATUS_LABELS[legalStatus]} e estou colaborando com as orientações.`;
+      } else if (traits.professionalism >= 60) {
+        openingText = `Reconheço que a situação fora de campo não foi ideal e estou aqui para ouvir a posição do clube.`;
+      } else if (traits.temperament <= 45) {
+        openingText = `Acho que estão aumentando o que aconteceu fora do meu horário de trabalho, mas vou ouvir o que você tem a dizer.`;
+      } else {
+        openingText = `Sei que o episódio chamou atenção. Não quis prejudicar o ambiente no ${userClub.shortName}.`;
+      }
     } else if (kind === 'substituicao_tensa') {
       title = 'Reação após substituição';
       openingText = `Saí de cabeça quente no último jogo porque sentia que ainda podia decidir. Não gostei de sair tão cedo e queria entender o motivo.`;
@@ -2741,14 +3768,37 @@ export function advanceChainedDialogueTurn(
     switch (choice.intent) {
       case 'compreensao':
         if (session.situationKind === 'vida_pessoal') {
-          trustDelta = 9;
-          respectDelta = 6;
-          projectDelta = 6;
-          moraleDelta = 5;
-          toneTag = 'Acolhedor';
-          characterReply = `Obrigado mesmo por entender o momento humano além do campo. Esse respaldo faz toda a diferença para eu retribuir ao ${userClub.shortName}.`;
-          memorySummary = 'Sentiu forte apoio humano do clube em um momento pessoal delicado.';
-          memorySentiment = 'positivo';
+          const isReserved = traits.sociability < 46 || rel.trust < 48;
+          if (isReserved) {
+            trustDelta = 3;
+            respectDelta = 4;
+            projectDelta = 2;
+            moraleDelta = 2;
+            toneTag = 'Discreto';
+            characterReply = `Agradeço por respeitar meu espaço. Prefiro manter esse tema fora do vestiário e seguir focado no trabalho.`;
+            memorySummary = 'Valorizou a discrição do clube ao tratar um tema pessoal de forma reservada.';
+            memorySentiment = 'positivo';
+          } else {
+            trustDelta = 9;
+            respectDelta = 6;
+            projectDelta = 6;
+            moraleDelta = 5;
+            toneTag = 'Acolhedor';
+            characterReply = `Obrigado mesmo por entender o momento humano além do campo. Esse respaldo faz toda a diferença para eu retribuir ao ${userClub.shortName}.`;
+            memorySummary = 'Sentiu forte apoio humano do clube em um momento pessoal delicado.';
+            memorySentiment = 'positivo';
+          }
+        } else if (session.situationKind === 'ocorrencia_disciplinar') {
+          trustDelta = traits.loyalty >= 60 ? 5 : 2;
+          respectDelta = 4;
+          moraleDelta = 2;
+          toneTag = 'Cauteloso';
+          characterReply =
+            traits.temperament <= 44
+              ? `Pelo menos vocês me ouviram antes de sair tirando conclusão. Vou resolver isso fora de campo.`
+              : `Agradeço pela postura equilibrada do clube. Vou seguir todas as orientações internas.`;
+          memorySummary = 'Sentiu que o clube adotou postura cautelosa ao ouvir sua versão em ocorrência fora de campo.';
+          memorySentiment = 'neutro';
         } else if (session.situationKind === 'retorno_lesao' || session.situationKind === 'preocupacao_saude') {
           trustDelta = 7;
           respectDelta = 5;
@@ -2780,13 +3830,41 @@ export function advanceChainedDialogueTurn(
 
       case 'profissionalismo':
         if (session.situationKind === 'vida_pessoal') {
-          trustDelta = -10;
-          respectDelta = -6;
-          moraleDelta = -6;
-          toneTag = 'Magoado';
-          characterReply = `Eu sei das minhas obrigações, mas esperava um mínimo de sensibilidade num momento difícil. Vou cumprir meu contrato, mas isso marca.`;
-          memorySummary = 'Sentiu frieza do comando ao compartilhar uma dificuldade pessoal.';
-          memorySentiment = 'negativo';
+          if (traits.professionalism >= 78 && traits.temperament >= 58) {
+            trustDelta = -2;
+            respectDelta = 2;
+            moraleDelta = -1;
+            toneTag = 'Contido';
+            characterReply = `Entendo o lado profissional do clube. Vou tentar separar as coisas, embora não seja simples neste momento.`;
+            memorySummary = 'Ouviu cobrança por foco durante fase pessoal e respondeu com contenção.';
+            memorySentiment = 'neutro';
+          } else {
+            trustDelta = -10;
+            respectDelta = -6;
+            moraleDelta = -6;
+            toneTag = 'Magoado';
+            characterReply = `Eu sei das minhas obrigações, mas esperava um mínimo de sensibilidade num momento difícil. Vou cumprir meu contrato, mas isso marca.`;
+            memorySummary = 'Sentiu frieza do comando ao compartilhar uma dificuldade pessoal.';
+            memorySentiment = 'negativo';
+          }
+        } else if (session.situationKind === 'ocorrencia_disciplinar') {
+          if (traits.professionalism >= 62 && traits.temperament >= 50) {
+            respectDelta = 5;
+            trustDelta = 1;
+            moraleDelta = -1;
+            toneTag = 'Responsável';
+            characterReply = `Justo. Sei da responsabilidade de vestir a camisa do ${userClub.shortName} e não vou repetir esse erro.`;
+            memorySummary = 'Aceitou cobrança disciplinar com maturidade após ocorrência fora de campo.';
+            memorySentiment = 'neutro';
+          } else {
+            trustDelta = -7;
+            respectDelta = -4;
+            moraleDelta = -4;
+            toneTag = 'Defensivo';
+            characterReply = `Não acho justo me tratarem como culpado de tudo só por causa da repercussão. Vou seguir treinando, mas não gostei do tom.`;
+            memorySummary = 'Reagiu na defensiva a cobrança disciplinar firme.';
+            memorySentiment = 'negativo';
+          }
         } else if (
           (session.situationKind === 'retorno_lesao' || session.situationKind === 'preocupacao_saude') &&
           traits.professionalism < 76
@@ -3466,19 +4544,22 @@ export function getPlayerBehavioralOverview(
           ? 'Em relacionamento'
           : life.maritalStatus === 'separado'
             ? 'Separado'
-            : 'Solteiro';
+            : life.maritalStatus === 'divorciado'
+              ? 'Divorciado'
+              : 'Solteiro';
     const kidsLabel = life.hasChildren
       ? life.childrenCount === 1
         ? ' · 1 filho'
         : ` · ${life.childrenCount} filhos`
       : '';
+    const propertyLabel = life.ownsProperty ? ' · Imóvel próprio' : '';
     const adaptLabel =
       life.cityAdaptation >= 78
         ? 'Totalmente adaptado à cidade'
         : life.cityAdaptation >= 58
           ? 'Adaptando-se bem à rotina local'
           : 'Ainda em adaptação fora de campo';
-    personalLifeSummary = `${maritalLabel}${kidsLabel} · ${adaptLabel}`;
+    personalLifeSummary = `${maritalLabel}${kidsLabel}${propertyLabel} · ${adaptLabel}`;
   }
 
   const pendingSituation = state.behaviorSystem?.pendingSituations.find(

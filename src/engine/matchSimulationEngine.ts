@@ -39,7 +39,10 @@ import {
 } from './tacticsEngine';
 export type { FormationSlotAssignment } from './tacticsEngine';
 import { isSeniorSquadPlayer } from './worldPopulationEngine';
-import type { MatchBehavioralModifiers } from './playerBehaviorEngine';
+import {
+  isPlayerUnavailableBehaviorally,
+  type MatchBehavioralModifiers,
+} from './playerBehaviorEngine';
 import type {
   CoachDecision,
   CoachMatchMemory,
@@ -833,10 +836,20 @@ function buildTeamRuntime(
   const allSeniorSquad = Object.values(players).filter(
     (p) => p.clubId === club.id && isSeniorSquadPlayer(p),
   );
-  const healthySenior = allSeniorSquad.filter((p) => !isPlayerUnavailableDueToInjury(p));
-  const clubSeniorSquad = healthySenior.length >= 11 ? healthySenior : allSeniorSquad;
+  const eligibleSenior = allSeniorSquad.filter(
+    (p) => !isPlayerUnavailableDueToInjury(p) && !isPlayerUnavailableBehaviorally(p),
+  );
+  const behaviorAvailableSenior = allSeniorSquad.filter(
+    (p) => !isPlayerUnavailableBehaviorally(p),
+  );
+  const clubSeniorSquad =
+    eligibleSenior.length >= 11
+      ? eligibleSenior
+      : behaviorAvailableSenior.length >= 11
+        ? behaviorAvailableSenior
+        : allSeniorSquad;
 
-  // Resolve valid 11 starters, falling back cleanly if legacy tactics have missing/retired/injured IDs
+  // Resolve valid 11 starters, falling back cleanly if legacy tactics have missing/retired/injured/unavailable IDs
   const resolvedStarters: Player[] = [];
   const usedIds = new Set<string>();
   for (let i = 0; i < slots.length; i++) {
@@ -846,6 +859,7 @@ function buildTeamRuntime(
       p &&
       p.careerStatus !== 'retired' &&
       !isPlayerUnavailableDueToInjury(p) &&
+      !isPlayerUnavailableBehaviorally(p) &&
       !usedIds.has(p.id)
     ) {
       resolvedStarters.push(p);
@@ -863,6 +877,9 @@ function buildTeamRuntime(
         const candidate =
           (fallbackId && !usedIds.has(fallbackId) ? players[fallbackId] : undefined) ||
           clubSeniorSquad.find((p) => !usedIds.has(p.id)) ||
+          allSeniorSquad.find(
+            (p) => !usedIds.has(p.id) && p.careerStatus !== 'retired' && !isPlayerUnavailableBehaviorally(p),
+          ) ||
           allSeniorSquad.find((p) => !usedIds.has(p.id) && p.careerStatus !== 'retired');
         if (candidate) {
           resolvedStarters[i] = candidate;
@@ -880,6 +897,7 @@ function buildTeamRuntime(
       p &&
       p.careerStatus !== 'retired' &&
       !isPlayerUnavailableDueToInjury(p) &&
+      !isPlayerUnavailableBehaviorally(p) &&
       !usedIds.has(p.id)
     ) {
       bench.push(p);

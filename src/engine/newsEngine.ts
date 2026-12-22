@@ -796,6 +796,8 @@ export function createBehavioralNewsArticle(params: {
   outlet?: NewsArticle['outlet'];
   isBreaking?: boolean;
   quote?: { speaker: string; role: string; text: string };
+  privacy?: NewsArticle['privacy'];
+  verificationStatus?: NewsArticle['verificationStatus'];
 }): NewsArticle {
   return {
     id: params.id,
@@ -811,6 +813,8 @@ export function createBehavioralNewsArticle(params: {
     headline: params.headline,
     summary: params.summary,
     quote: params.quote,
+    privacy: params.privacy,
+    verificationStatus: params.verificationStatus,
   };
 }
 

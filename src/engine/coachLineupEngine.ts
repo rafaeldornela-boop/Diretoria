@@ -11,6 +11,7 @@ import {
   ensureCoachPersonalityTraits,
 } from './coachDecisionInfrastructure';
 import { isPlayerUnavailableDueToInjury } from './injuryEngine';
+import { isPlayerUnavailableBehaviorally } from './playerBehaviorEngine';
 import { createMatchRng, deriveMatchSeed } from './matchSeed';
 import {
   evaluatePlayerMedicalIntelligence,
@@ -377,8 +378,12 @@ export function selectDelegatedCoachLineup(
   const senior = input.squadPlayers
     .filter((p) => isSeniorSquadPlayer(p))
     .sort((a, b) => b.overall - a.overall);
-  const healthy = senior.filter((p) => !isPlayerUnavailableDueToInjury(p));
-  const available = healthy.length >= 11 ? healthy : senior;
+  const eligible = senior.filter(
+    (p) => !isPlayerUnavailableDueToInjury(p) && !isPlayerUnavailableBehaviorally(p),
+  );
+  const behaviorOnly = senior.filter((p) => !isPlayerUnavailableBehaviorally(p));
+  const available =
+    eligible.length >= 11 ? eligible : behaviorOnly.length >= 11 ? behaviorOnly : senior;
 
   if (available.length === 0 || !slots || slots.length === 0) {
     const base = autoPickBestLineup(input.squadPlayers, input.formation);
@@ -751,7 +756,7 @@ export function rotateClubMatchdayLineupForRtp(
       const candidateId = nextBench[j];
       const candidate = players[candidateId];
       if (!candidate || candidate.careerStatus === 'retired') continue;
-      if (isPlayerUnavailableDueToInjury(candidate)) continue;
+      if (isPlayerUnavailableDueToInjury(candidate) || isPlayerUnavailableBehaviorally(candidate)) continue;
       // Do not rotate one returning RTP athlete in for another returning RTP athlete
       const candRtp = preMatchMedicalAdvisoriesByPlayerId[candidateId]?.returnToPlay;
       if (candRtp && candRtp.recommendedMaxMinutes < 90) continue;

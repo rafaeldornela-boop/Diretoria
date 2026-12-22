@@ -8,6 +8,7 @@ import {
 } from '../types/game';
 import { isSeniorSquadPlayer } from './worldPopulationEngine';
 import { isPlayerUnavailableDueToInjury } from './injuryEngine';
+import { isPlayerUnavailableBehaviorally } from './playerBehaviorEngine';
 
 export interface FormationSlot {
   slotIndex: number;
@@ -274,8 +275,10 @@ export function autoPickBestLineup(
   const senior = squadPlayers
     .filter((p) => isSeniorSquadPlayer(p))
     .sort((a, b) => b.overall - a.overall);
-  const healthy = senior.filter((p) => !isPlayerUnavailableDueToInjury(p));
-  const available = healthy.length >= 11 ? healthy : senior;
+  const healthy = senior.filter(
+    (p) => !isPlayerUnavailableDueToInjury(p) && !isPlayerUnavailableBehaviorally(p),
+  );
+  const available = healthy.length >= 11 ? healthy : senior.filter((p) => !isPlayerUnavailableBehaviorally(p)).length >= 11 ? senior.filter((p) => !isPlayerUnavailableBehaviorally(p)) : senior;
   const used = new Set<string>();
   const starterIds: string[] = new Array(11);
 
