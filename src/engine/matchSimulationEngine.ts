@@ -27,6 +27,7 @@ import {
 import {
   COMPATIBLE_ROLES_BY_POSITION,
   FORMATION_SLOTS,
+  FormationAssignmentEvaluation,
   FormationSlot,
   FormationSlotAssignment,
   autoPickBestLineup,
@@ -121,6 +122,9 @@ export interface MatchSimulationContext {
   /** Optional frozen pre-match medical advisories (read-only; zero recalculation or RNG use). */
   homePreMatchMedicalAdvisories?: Readonly<Record<string, PreMatchMedicalAdvisory>>;
   awayPreMatchMedicalAdvisories?: Readonly<Record<string, PreMatchMedicalAdvisory>>;
+  /** Optional pre-filtered senior squads to avoid rescanning all world players per match. */
+  precomputedHomeSeniorSquad?: Player[];
+  precomputedAwaySeniorSquad?: Player[];
   onSnapshotObservation?: (snapshot: ReadonlyCoachMatchSnapshot) => void;
 }
 
@@ -831,13 +835,16 @@ function buildTeamRuntime(
   fixtureId?: string,
   fixtureRound?: number,
   fixtureSeason?: number,
+  precomputedSeniorSquad?: Player[],
 ): TeamRuntime {
   const tactics = club.tactics;
   const formation: FormationKey = FORMATION_SLOTS[tactics.formation] ? tactics.formation : '4-3-3';
   const slots = FORMATION_SLOTS[formation];
-  const allSeniorSquad = Object.values(players).filter(
-    (p) => p.clubId === club.id && isSeniorSquadPlayer(p),
-  );
+  const allSeniorSquad =
+    precomputedSeniorSquad ??
+    Object.values(players).filter(
+      (p) => p.clubId === club.id && isSeniorSquadPlayer(p),
+    );
   const behaviorAvailableSenior = allSeniorSquad.filter(
     (p) => !isPlayerUnavailableBehaviorally(p, fixtureRound, fixtureSeason),
   );
@@ -1836,7 +1843,7 @@ function buildMatchNarrativeSummary(
   const awayWon = winnerClubId ? winnerClubId === awayClub.id : awayGoals > homeGoals;
   const penNote = penaltiesScore ? ` (${penaltiesScore})` : '';
 
-  let summaryHeadline = '';
+  let summaryHeadline: string;
   if (homeGoals === awayGoals && !winnerClubId) {
     summaryHeadline =
       homeGoals === 0
@@ -3537,6 +3544,8 @@ export function simulateMatch(
     rng: createCoachRngStream(seed, 'away'),
     executedDecisionIds: new Set<string>(),
   };
+  const homeFormationEvalCache = new Map<string, FormationAssignmentEvaluation>();
+  const awayFormationEvalCache = new Map<string, FormationAssignmentEvaluation>();
   let nextScheduledIdx = 0;
   let evaluationCounter = 0;
   let lastEvalMinute = -1;
@@ -3545,6 +3554,26 @@ export function simulateMatch(
   let lastEvalAwayGoals = 0;
   const injuryRng = createMatchRng(deriveInjuryStreamSeed(seed));
   const injuryRound = fixture.round ?? 1;
+
+  // Use precomputed squads when provided; otherwise collect both in a single pass
+  let homeSeniorSquad = context.precomputedHomeSeniorSquad;
+  let awaySeniorSquad = context.precomputedAwaySeniorSquad;
+  if (!homeSeniorSquad || !awaySeniorSquad) {
+    const hList: Player[] = [];
+    const aList: Player[] = [];
+    const homeId = homeClub.id;
+    const awayId = awayClub.id;
+    for (const pid in players) {
+      const p = players[pid];
+      if (p.clubId === homeId) {
+        if (isSeniorSquadPlayer(p)) hList.push(p);
+      } else if (p.clubId === awayId) {
+        if (isSeniorSquadPlayer(p)) aList.push(p);
+      }
+    }
+    homeSeniorSquad = homeSeniorSquad ?? hList;
+    awaySeniorSquad = awaySeniorSquad ?? aList;
+  }
 
   const homeRt = buildTeamRuntime(
     'home',
@@ -3558,6 +3587,7 @@ export function simulateMatch(
     fixture.id,
     fixture.round,
     context.season,
+    homeSeniorSquad,
   );
   const awayRt = buildTeamRuntime(
     'away',
@@ -3571,6 +3601,7 @@ export function simulateMatch(
     fixture.id,
     fixture.round,
     context.season,
+    awaySeniorSquad,
   );
 
   // Seed baseline off-the-ball structural positioning samples reflecting real tactical setup
@@ -4171,12 +4202,14 @@ export function simulateMatch(
         profile: homeCoachCtx.profile,
         previousRecords: homeCoachCtx.memory.records,
         entropy: homeEntropy,
+        formationEvalCache: homeFormationEvalCache,
       });
       const awayEval = evaluateCoachDecision({
         snapshot: awaySnap,
         profile: awayCoachCtx.profile,
         previousRecords: awayCoachCtx.memory.records,
         entropy: awayEntropy,
+        formationEvalCache: awayFormationEvalCache,
       });
 
       const homeExec = applyCoachDecision(

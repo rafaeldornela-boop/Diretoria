@@ -607,7 +607,7 @@ export function computeEcosystemMarketValue(params: {
   const upsideFactor = 1 + estimatedUpside * 0.022 * upsideAgeGate;
 
   // Age curve multiplier
-  let ageFactor = 1.0;
+  let ageFactor: number;
   if (player.age <= 18) ageFactor = 1.08;
   else if (player.age <= 22) ageFactor = 1.15;
   else if (player.age <= 26) ageFactor = 1.1;
@@ -1518,6 +1518,36 @@ export function computeClubEffectiveWeeklyWages(
     loanedInCount,
     loanedOutCount,
   };
+}
+
+/**
+ * Single-pass computation of effective weekly wages for every club in `players`.
+ * Produces identical totals to calling `computeClubEffectiveWeeklyWages` per club.
+ */
+export function computeAllClubsEffectiveWeeklyWages(
+  players: Record<string, Player>,
+): Map<string, number> {
+  const totals = new Map<string, number>();
+  const add = (clubId: string, amount: number) => {
+    totals.set(clubId, (totals.get(clubId) ?? 0) + amount);
+  };
+
+  for (const pid in players) {
+    const p = players[pid];
+    if (!isSeniorSquadPlayer(p)) continue;
+    if (p.clubId) {
+      if (p.activeLoan && p.activeLoan.loanClubId === p.clubId) {
+        add(p.clubId, Math.round(p.wage * p.activeLoan.wageSharePct));
+      } else {
+        add(p.clubId, p.wage);
+      }
+    }
+    if (p.activeLoan && p.activeLoan.originClubId && p.activeLoan.originClubId !== p.clubId) {
+      add(p.activeLoan.originClubId, Math.round(p.wage * (1 - p.activeLoan.wageSharePct)));
+    }
+  }
+
+  return totals;
 }
 
 export interface EligibleLoanDestination {

@@ -125,6 +125,11 @@ export const StaffConversationPanel: React.FC<StaffConversationPanelProps> = ({
     [staffRecommendations],
   );
 
+  const recById = useMemo(() => {
+    const map = new Map(staffRecommendations.map((r) => [r.id, r]));
+    return map;
+  }, [staffRecommendations]);
+
   useEffect(() => {
     setErrorBanner(null);
     setDraft('');
@@ -204,11 +209,6 @@ export const StaffConversationPanel: React.FC<StaffConversationPanelProps> = ({
       void handleSend();
     }
   };
-
-  const recById = useMemo(() => {
-    const map = new Map(staffRecommendations.map((r) => [r.id, r]));
-    return map;
-  }, [staffRecommendations]);
 
   return (
     <div className="flex flex-col bg-white">

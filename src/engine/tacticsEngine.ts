@@ -735,6 +735,14 @@ for (let i = 1; i < MAX_DP_STATES; i++) {
 }
 const DP_SCRATCH = new Float64Array(MAX_DP_STATES);
 const PARENT_SCRATCH = new Int8Array(MAX_DP_STATES);
+const SCORE_SCRATCH = new Float64Array(MAX_SLOTS_SUPPORTED * MAX_SLOTS_SUPPORTED);
+const FIT_SCRATCH = new Float64Array(MAX_SLOTS_SUPPORTED * MAX_SLOTS_SUPPORTED);
+const ROW_MAX_SCRATCH = new Float64Array(MAX_SLOTS_SUPPORTED);
+const SUFFIX_MAX_SCRATCH = new Float64Array(MAX_SLOTS_SUPPORTED + 1);
+const BIT_INDEX = new Uint8Array(MAX_DP_STATES);
+for (let i = 0; i < MAX_SLOTS_SUPPORTED; i++) {
+  BIT_INDEX[1 << i] = i;
+}
 
 /**
  * Shared, globally optimal, deterministic assignment of active on-pitch players (n <= 11)
@@ -814,56 +822,95 @@ export function computeOptimalFormationAssignmentsFromProfiles(
     return fixedAssignments.sort((a, b) => a.slotIndex - b.slotIndex);
   }
 
-  const scoreMatrix: number[][] = new Array(dn);
+  const useScratch = dm <= MAX_SLOTS_SUPPORTED;
+  const scoreFlat = useScratch ? SCORE_SCRATCH : new Float64Array(dn * dm);
+  const fitFlat = useScratch ? FIT_SCRATCH : new Float64Array(dn * dm);
+  const rowMax = useScratch ? ROW_MAX_SCRATCH : new Float64Array(dn);
+  const suffixMax = useScratch ? SUFFIX_MAX_SCRATCH : new Float64Array(dn + 1);
   for (let pi = 0; pi < dn; pi++) {
     const p = dpPlayers[pi];
     const isGk = p.position === 'GOL';
-    const row = new Array<number>(dm);
+    const rowOffset = pi * dm;
+    let maxInRow = -Infinity;
     for (let si = 0; si < dm; si++) {
       const slot = dpSlots[si];
       const fit = evaluatePositionalFit(p, slot.position).fitFactor;
       const gkAlignment = isGk === (slot.position === 'GOL') ? 0 : -1.0;
       const keepPosBonus = slot.position === p.slotPos ? 0.02 : 0;
       const keepRoleBonus = isRoleCompatibleWithPosition(p.role, slot.position) ? 0.01 : 0;
-      row[si] = fit + gkAlignment + keepPosBonus + keepRoleBonus;
+      const sVal = fit + gkAlignment + keepPosBonus + keepRoleBonus;
+      fitFlat[rowOffset + si] = fit;
+      scoreFlat[rowOffset + si] = sVal;
+      if (sVal > maxInRow) maxInRow = sVal;
     }
-    scoreMatrix[pi] = row;
+    rowMax[pi] = maxInRow;
   }
 
+  suffixMax[dn] = 0;
+  for (let pi = dn - 1; pi >= 0; pi--) {
+    suffixMax[pi] = suffixMax[pi + 1] + rowMax[pi];
+  }
+
+  // Exact feasible greedy lower bound (guaranteed <= global optimum).
+  // Any DP path whose upper bound falls below (lowerBound - 1e-9) cannot reach
+  // the optimum or participate in a 1e-12 tie-break.
+  let greedyUsedMask = 0;
+  let greedyScore = 0;
+  for (let pi = 0; pi < dn; pi++) {
+    const rowOffset = pi * dm;
+    let bestS = -1;
+    let bestVal = -Infinity;
+    for (let si = 0; si < dm; si++) {
+      if ((greedyUsedMask & (1 << si)) !== 0) continue;
+      const v = scoreFlat[rowOffset + si];
+      if (v > bestVal) {
+        bestVal = v;
+        bestS = si;
+      }
+    }
+    greedyUsedMask |= 1 << bestS;
+    greedyScore += bestVal;
+  }
+  const pruneFloor = greedyScore - 1e-9;
+
   const totalStates = 1 << dm;
-  const useScratch = dm <= MAX_SLOTS_SUPPORTED;
+  const fullMask = totalStates - 1;
   const dp = useScratch ? DP_SCRATCH : new Float64Array(totalStates);
   const parentSlot = useScratch ? PARENT_SCRATCH : new Int8Array(totalStates);
   dp.fill(-Infinity, 0, totalStates);
   parentSlot.fill(-1, 0, totalStates);
   dp[0] = 0;
 
+  let bestMask = -1;
+  let bestScore = -Infinity;
   for (let mask = 0; mask < totalStates; mask++) {
     const cur = dp[mask];
     if (cur === -Infinity) continue;
     const k = useScratch ? POPCOUNT_11[mask] : popcount32(mask);
-    if (k >= dn) continue;
+    if (k === dn) {
+      if (cur > bestScore + 1e-12) {
+        bestScore = cur;
+        bestMask = mask;
+      }
+      continue;
+    }
+    if (k > dn) continue;
+    if (cur + suffixMax[k] < pruneFloor) continue;
 
-    const row = scoreMatrix[k];
-    for (let s = 0; s < dm; s++) {
-      const bit = 1 << s;
-      if ((mask & bit) !== 0) continue;
+    const nextSuffix = suffixMax[k + 1];
+    const rowOffset = k * dm;
+    let rem = fullMask & ~mask;
+    while (rem !== 0) {
+      const bit = rem & -rem;
+      rem ^= bit;
+      const s = useScratch ? BIT_INDEX[bit] : 31 - Math.clz32(bit);
+      const cand = cur + scoreFlat[rowOffset + s];
+      if (cand + nextSuffix < pruneFloor) continue;
       const nextMask = mask | bit;
-      const cand = cur + row[s];
       if (cand > dp[nextMask] + 1e-12) {
         dp[nextMask] = cand;
         parentSlot[nextMask] = s;
       }
-    }
-  }
-
-  let bestMask = -1;
-  let bestScore = -Infinity;
-  for (let mask = 0; mask < totalStates; mask++) {
-    const k = useScratch ? POPCOUNT_11[mask] : popcount32(mask);
-    if (k === dn && dp[mask] > bestScore + 1e-12) {
-      bestScore = dp[mask];
-      bestMask = mask;
     }
   }
 
@@ -878,7 +925,8 @@ export function computeOptimalFormationAssignmentsFromProfiles(
   const result: FormationSlotAssignment[] = [...fixedAssignments];
   for (let k = 0; k < dn; k++) {
     const p = dpPlayers[k];
-    const slot = dpSlots[assignedLocalSlots[k]];
+    const s = assignedLocalSlots[k];
+    const slot = dpSlots[s];
     const role: PlayerRole = isRoleCompatibleWithPosition(p.role, slot.position)
       ? p.role
       : slot.defaultRole;
@@ -886,11 +934,12 @@ export function computeOptimalFormationAssignmentsFromProfiles(
       slotIndex: slot.slotIndex,
       playerId: p.id,
       role,
-      fitFactor: evaluatePositionalFit(p, slot.position).fitFactor,
+      fitFactor: fitFlat[k * dm + s],
     });
   }
 
-  return result.sort((a, b) => a.slotIndex - b.slotIndex);
+  result.sort((a, b) => a.slotIndex - b.slotIndex);
+  return result;
 }
 
 /**

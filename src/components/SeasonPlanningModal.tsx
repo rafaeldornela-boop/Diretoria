@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -60,7 +60,7 @@ export const SeasonPlanningModal: React.FC<SeasonPlanningModalProps> = ({
   // Single transparent budget pool driven by investment profile
   const basePool = defaults.transferBudget + defaults.wageBudget * 35;
 
-  const getPoolForProfile = (prof: InvestmentProfile): number => {
+  const getPoolForProfile = useCallback((prof: InvestmentProfile): number => {
     const minWageFloor = Math.max(
       50_000,
       Math.round((defaults.currentWeeklyPlayerWages * 0.9) / 5_000) * 5_000,
@@ -77,9 +77,9 @@ export const SeasonPlanningModal: React.FC<SeasonPlanningModalProps> = ({
       return basePool + extra;
     }
     return basePool;
-  };
+  }, [defaults, basePool]);
 
-  const activePool = useMemo(() => getPoolForProfile(profile), [profile, basePool, defaults]);
+  const activePool = useMemo(() => getPoolForProfile(profile), [profile, getPoolForProfile]);
 
   const minWageFloor = useMemo(
     () =>

@@ -1054,7 +1054,7 @@ function resolveCompletedSpecialProgram(params: {
   }
 
   const roll = rng();
-  let outcome: YouthSpecialProgramOutcome = 'positivo';
+  let outcome: YouthSpecialProgramOutcome;
   if (roll < desgasteChance) outcome = 'desgaste';
   else if (roll < desgasteChance + neutroChance) outcome = 'neutro';
   else if (roll >= 1 - clamp(excelenteChance, 0.03, 0.28)) outcome = 'excelente';
@@ -1076,7 +1076,7 @@ function resolveCompletedSpecialProgram(params: {
   let nextLoad = dev.trainingLoad;
   let nextFatigue = dev.fatigue;
   let nextConfidence = dev.confidence;
-  let summary = '';
+  let summary: string;
 
   // Strict cap so paid programs can NEVER create attribute inflation or bypass hidden potential
   const maxAllowedAttrGain = headroom <= 1 ? 0 : outcome === 'excelente' ? 2 : outcome === 'positivo' ? 1 : 0;
@@ -1245,7 +1245,7 @@ function computeYouthMatchdayMinutes(
       : player.overall;
   const readinessGap = player.overall - rosterMedianOvr;
 
-  let minutes = 0;
+  let minutes: number;
   if (rankIdx < starterSlots) {
     minutes = dev.overloadState === 'sobrecarga' ? 62 : 78 + Math.floor(rng() * 13);
   } else if (rankIdx < starterSlots + 2) {
@@ -1526,7 +1526,6 @@ export function advanceYouthDevelopmentRound(state: GameState): GameState {
               maxInjuryDecrement: remainingMaxDecrement,
             });
             player = resolved.player;
-            dev = resolved.dev;
           } else {
             dev = {
               ...dev,
@@ -1609,7 +1608,7 @@ export function advanceYouthDevelopmentRound(state: GameState): GameState {
         intSpec.loadDelta + planSpec.loadDelta + matchLoad + youngGrowthSpurtLoad + specialLoad - recoveryMitigation * 0.55;
       let nextLoad = clamp(Math.round(dev.trainingLoad + loadDelta), 18, 100);
 
-      let fatigueDelta = 0;
+      let fatigueDelta: number;
       if (nextLoad >= 74) fatigueDelta = 7 + Math.round((nextLoad - 74) * 0.35);
       else if (nextLoad >= 60) fatigueDelta = 3;
       else if (nextLoad <= 44) fatigueDelta = -Math.round(6 + recoveryMitigation * 0.4);
@@ -2399,8 +2398,8 @@ export function developYouthPlayerIndividualSeason(
   surpriseChance = clamp(surpriseChance, 0.008, 0.085);
 
   const roll = rng();
-  let trend: YouthDevelopmentTrend = 'constante';
-  let netSeasonOvrTargetDelta = 0;
+  let trend: YouthDevelopmentTrend;
+  let netSeasonOvrTargetDelta: number;
 
   if (roll < surpriseChance && nextOverall < 80 && seasonInjuries === 0) {
     trend = 'surpresa';

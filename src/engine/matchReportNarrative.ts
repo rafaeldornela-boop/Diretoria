@@ -104,8 +104,8 @@ export function generatePostMatchReactions(
 
   // 1. IMPRENSA (analytical, stats & controversy aware)
   let pressSentiment: MatchReactionSentiment = won ? 'positivo' : drew ? 'neutro' : 'critico';
-  let pressHeadline = '';
-  let pressText = '';
+  let pressHeadline: string;
+  let pressText: string;
 
   const decidedOnPenalties = Boolean(report.penaltiesScore && myGoals === oppGoals);
 
@@ -155,7 +155,7 @@ export function generatePostMatchReactions(
 
   // 2. TORCIDA (emotional, can disagree with coach or press!)
   let fanSentiment: MatchReactionSentiment = won ? 'positivo' : drew ? 'neutro' : 'critico';
-  let fanText = '';
+  let fanText: string;
 
   if (controversyHurtUser) {
     fanSentiment = 'tenso';
@@ -191,7 +191,7 @@ export function generatePostMatchReactions(
 
   // 3. TREINADOR (tactical lens, defends/challenges squad)
   let coachSentiment: MatchReactionSentiment = won ? 'positivo' : drew ? 'neutro' : 'critico';
-  let coachText = '';
+  let coachText: string;
 
   if (controversyHurtUser) {
     coachSentiment = 'tenso';
@@ -242,7 +242,7 @@ export function generatePostMatchReactions(
 
   // 5. DIRETORIA (strategic, table/cup/investment perspective — can disagree with emotional fans)
   let boardSentiment: MatchReactionSentiment = won ? 'positivo' : drew ? 'neutro' : 'critico';
-  let boardText = '';
+  let boardText: string;
   if (report.isKnockout && won) {
     boardText = `Classificação excelente sob o ponto de vista esportivo e financeiro. Avançar ${inCompetition(report.competitionName)} fortalece o caixa, valoriza o elenco e confirma a consistência do nosso projeto.`;
   } else if (report.isKnockout && lost) {
@@ -280,7 +280,7 @@ export function generatePostMatchReactions(
         ? 'neutro'
         : 'critico';
 
-    let playerText = '';
+    let playerText: string;
     if (bestUserPlayer.goals >= 2) {
       playerText = won
         ? `Noite inesquecível! Fazer ${bestUserPlayer.goals} gols e ajudar o ${userClub.shortName} a sair com a vitória diante do ${oppClub.shortName} recompensa todo o trabalho da semana.`

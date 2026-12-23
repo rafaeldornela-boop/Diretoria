@@ -945,8 +945,8 @@ export function evaluatePublicPromisesForRound(
 
     let outcome: 'ativa' | 'cumprida' | 'descumprida' | 'condicao_alterada' = 'ativa';
     let note = '';
-    let reporterId = 'journ_diario';
-    let reporterOutlet: NewsOutlet = 'Diário da Bola BR';
+    let reporterId: string;
+    let reporterOutlet: NewsOutlet;
 
     switch (category) {
       case 'reforco_elenco': {

@@ -31,6 +31,7 @@ export { canExecuteMarketOperation, getTransferWindowStatus, TRANSFER_WINDOWS };
 import { formatMoney } from '../utils/format';
 import {
   applyPermanentTransferWithEcosystem,
+  computeAllClubsEffectiveWeeklyWages,
   computeClubEffectiveWeeklyWages,
   computeEcosystemMarketValue,
 } from './footballEcosystemEngine';
@@ -128,6 +129,7 @@ export function computeMarketValuation(
   state: GameState,
   player: Player,
   sellingClub?: Club | null,
+  precomputedTotalWeeklyWages?: number,
 ): MarketValuationBreakdown {
   const club = sellingClub !== undefined ? sellingClub : player.clubId ? state.clubs[player.clubId] || null : null;
   const league = club ? state.leagues.find((l) => l.id === club.leagueId) : null;
@@ -179,7 +181,9 @@ export function computeMarketValuation(
     80_000,
     club.tvRightsWeekly + club.sponsorWeekly + Math.round((club.stadiumCapacity || 0) * 18),
   );
-  const effectiveWages = computeClubEffectiveWeeklyWages(club.id, state.players).totalWeeklyWages;
+  const effectiveWages =
+    precomputedTotalWeeklyWages ??
+    computeClubEffectiveWeeklyWages(club.id, state.players).totalWeeklyWages;
   const payrollRatio = effectiveWages / weeklyRevenue;
   const lowCashThreshold = leagueTier === 1 ? 5_000_000 : leagueTier === 2 ? 1_800_000 : 750_000;
 
@@ -254,6 +258,7 @@ export function evaluateClubMarketStrategy(
   state: GameState,
   clubId: string,
   precomputedSeniorSquad?: Player[],
+  precomputedTotalWeeklyWages?: number,
 ): ClubMarketStrategy | null {
   const club = state.clubs[clubId];
   if (!club) return null;
@@ -294,8 +299,10 @@ export function evaluateClubMarketStrategy(
     90_000,
     club.tvRightsWeekly + club.sponsorWeekly + Math.round((club.stadiumCapacity || 0) * 18),
   );
-  const wageInfo = computeClubEffectiveWeeklyWages(clubId, state.players);
-  const payrollRatio = Number((wageInfo.totalWeeklyWages / weeklyRevenue).toFixed(2));
+  const totalWeeklyWages =
+    precomputedTotalWeeklyWages ??
+    computeClubEffectiveWeeklyWages(clubId, state.players).totalWeeklyWages;
+  const payrollRatio = Number((totalWeeklyWages / weeklyRevenue).toFixed(2));
   const minCashReserve =
     leagueTier === 1 ? 6_000_000 : leagueTier === 2 ? 2_200_000 : leagueTier === 3 ? 900_000 : 400_000;
 
@@ -659,9 +666,15 @@ export function migrateAutonomousMarketState(state: GameState): GameState {
         else seniorByClub.set(p.clubId, [p]);
       }
     }
+    const wagesByClub = computeAllClubsEffectiveWeeklyWages(state.players);
     const seededStrategies: Record<string, ClubMarketStrategy> = {};
     for (const cid of Object.keys(state.clubs)) {
-      const strat = evaluateClubMarketStrategy(nextState, cid, seniorByClub.get(cid) || []);
+      const strat = evaluateClubMarketStrategy(
+        nextState,
+        cid,
+        seniorByClub.get(cid) || [],
+        wagesByClub.get(cid) ?? 0,
+      );
       if (strat) seededStrategies[cid] = strat;
     }
     return {
@@ -814,7 +827,9 @@ function generateMarketAgentPitchesForUser(
   const userClub = state.clubs[state.userClubId];
   if (!userClub) return { pitches: market.agentPitches, newNews: [] };
 
-  const userStrategy = evaluateClubMarketStrategy(state, userClub.id);
+  const wagesByClub = computeAllClubsEffectiveWeeklyWages(state.players);
+  const userWeeklyWages = wagesByClub.get(userClub.id) ?? 0;
+  const userStrategy = evaluateClubMarketStrategy(state, userClub.id, undefined, userWeeklyWages);
   const activePitches = market.agentPitches.filter(
     (p) => p.status === 'pendente' && p.expiresRound >= state.currentRound,
   );
@@ -833,7 +848,7 @@ function generateMarketAgentPitchesForUser(
 
     const agent = getAgentForPlayer(state, p);
     const agentRel = getAgentRelationship(state, agent.id);
-    const val = computeMarketValuation(state, p, userClub);
+    const val = computeMarketValuation(state, p, userClub, userWeeklyWages);
 
     if (p.transferRequested && rng() < 0.55) {
       const pitch: MarketAgentPitch = {
@@ -958,7 +973,12 @@ function generateMarketAgentPitchesForUser(
       if (agentRel.score < 28) continue; // hostile agent doesn't bring good deals
 
       const seller = cand.clubId ? state.clubs[cand.clubId] || null : null;
-      const val = computeMarketValuation(state, cand, seller);
+      const val = computeMarketValuation(
+        state,
+        cand,
+        seller,
+        seller ? wagesByClub.get(seller.id) ?? 0 : 0,
+      );
       const isFree = !seller;
       const reasonPiece = isFree
         ? 'está livre no mercado e busca projeto competitivo'
@@ -1269,8 +1289,14 @@ function generateIncomingOffersForUser(
 function runAutonomousMarketBootstrap(state: GameState): GameState {
   const rng = createSeededRng((state.worldSeed ?? DEFAULT_WORLD_SEED) + state.season * 997 + 17);
   const seniorByClub = buildSeniorSquadMap(state.players);
+  const wagesByClub = computeAllClubsEffectiveWeeklyWages(state.players);
   const strategies: Record<string, ClubMarketStrategy> = {};
-  const userStrat = evaluateClubMarketStrategy(state, state.userClubId, seniorByClub.get(state.userClubId));
+  const userStrat = evaluateClubMarketStrategy(
+    state,
+    state.userClubId,
+    seniorByClub.get(state.userClubId),
+    wagesByClub.get(state.userClubId) ?? 0,
+  );
   if (userStrat) strategies[state.userClubId] = userStrat;
 
   // Compute strategy for top 18 clubs cleanly
@@ -1279,7 +1305,12 @@ function runAutonomousMarketBootstrap(state: GameState): GameState {
     .sort()
     .slice(0, 24);
   for (const cid of sampleClubIds) {
-    const st = evaluateClubMarketStrategy(state, cid, seniorByClub.get(cid));
+    const st = evaluateClubMarketStrategy(
+      state,
+      cid,
+      seniorByClub.get(cid),
+      wagesByClub.get(cid) ?? 0,
+    );
     if (st) strategies[cid] = st;
   }
 
@@ -1523,10 +1554,21 @@ export function advanceAutonomousMarketRound(
   }
 
   const nextStrategies: Record<string, ClubMarketStrategy> = { ...market.clubStrategies };
-  const userStrat = evaluateClubMarketStrategy(working, working.userClubId, seniorByClub.get(working.userClubId));
+  const wagesByClub = computeAllClubsEffectiveWeeklyWages(working.players);
+  const userStrat = evaluateClubMarketStrategy(
+    working,
+    working.userClubId,
+    seniorByClub.get(working.userClubId),
+    wagesByClub.get(working.userClubId) ?? 0,
+  );
   if (userStrat) nextStrategies[working.userClubId] = userStrat;
   for (const cid of activeSliceClubIds) {
-    const st = evaluateClubMarketStrategy(working, cid, seniorByClub.get(cid));
+    const st = evaluateClubMarketStrategy(
+      working,
+      cid,
+      seniorByClub.get(cid),
+      wagesByClub.get(cid) ?? 0,
+    );
     if (st) nextStrategies[cid] = st;
   }
 

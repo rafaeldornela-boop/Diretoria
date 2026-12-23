@@ -49,6 +49,7 @@ export interface CoachEvaluationInput {
   profile: DeepReadonly<CoachMatchProfile>;
   previousRecords: readonly DeepReadonly<CoachDecisionRecord>[];
   entropy: CoachDecisionEntropy;
+  formationEvalCache?: Map<string, FormationAssignmentEvaluation>;
 }
 
 export interface CoachJudgmentResult {
@@ -813,7 +814,7 @@ export function diagnoseMatchFromObservation(
     const knockoutTieLate = obs.isKnockout && scoreDiff === 0 && minute >= 65;
 
     if (trailingLate || trailingPostGoal || protectingLeadLate || knockoutTieLate) {
-      let rawSeverity = 40;
+      let rawSeverity: number;
       const evidence: string[] = [];
 
       if (trailingLate) {
@@ -1408,6 +1409,27 @@ export function evaluateFormationCompatibilityDetailed(
   );
 }
 
+function getCachedFormationCompatibilityDetailed(
+  activePlayers: readonly CoachPerceivedPlayer[],
+  formation: FormationKey,
+  cache?: Map<string, FormationAssignmentEvaluation>,
+): FormationAssignmentEvaluation {
+  if (!cache) {
+    return evaluateFormationCompatibilityDetailed(activePlayers, formation);
+  }
+  let key = formation;
+  for (let i = 0; i < activePlayers.length; i++) {
+    const p = activePlayers[i];
+    if (p.incapacitated) continue;
+    key += `|${p.playerId}:${p.slotIndex}:${p.matchPosition}:${p.assignedRole}:${p.naturalPosition}:${p.overall}`;
+  }
+  const hit = cache.get(key);
+  if (hit) return hit;
+  const computed = evaluateFormationCompatibilityDetailed(activePlayers, formation);
+  cache.set(key, computed);
+  return computed;
+}
+
 export function estimateFormationCompatibility(
   activePlayers: readonly CoachPerceivedPlayer[],
   formation: FormationKey,
@@ -1906,6 +1928,7 @@ function findBestReorganizingStrategicSub(params: {
   formationChangesUsed: number;
   recentFormationLock: boolean;
   tacticalTransitionInProgress: boolean;
+  formationEvalCache?: Map<string, FormationAssignmentEvaluation>;
 }): ReorganizingSubCandidate | null {
   const {
     obs,
@@ -1920,6 +1943,7 @@ function findBestReorganizingStrategicSub(params: {
     formationChangesUsed,
     recentFormationLock,
     tacticalTransitionInProgress,
+    formationEvalCache,
   } = params;
 
   // Stage 2 reorganization triggers selectively based on match context (never automatic)
@@ -1983,6 +2007,88 @@ function findBestReorganizingStrategicSub(params: {
       slotPos: p.matchPosition,
       role: p.assignedRole,
     }));
+  const popcountMask = (mask: number): number => {
+    let v = mask;
+    let c = 0;
+    while (v !== 0) {
+      v &= v - 1;
+      c++;
+    }
+    return c;
+  };
+  const computeValidSlotMask = (
+    player: {
+      position: Position;
+      secondaryPositions?: readonly Position[];
+      positionFamiliarity?: Partial<Record<Position, number>>;
+    },
+    targetSlots: typeof FORMATION_SLOTS[FormationKey],
+  ): number => {
+    const isGk = player.position === 'GOL';
+    let mask = 0;
+    for (let si = 0; si < targetSlots.length; si++) {
+      const slotPos = targetSlots[si].position;
+      if (isGk !== (slotPos === 'GOL')) continue;
+      const fit = evaluatePositionalFit(player, slotPos);
+      if (fit.allowedForVoluntarySub && fit.fitFactor >= 0.84) {
+        mask |= 1 << si;
+      }
+    }
+    return mask;
+  };
+
+  interface FormationFeasibilityMeta {
+    formation: FormationKey;
+    targetSlots: typeof FORMATION_SLOTS[FormationKey];
+    validMaskById: Map<string, number>;
+    invalidCount: number;
+    singleInvalidId: string | null;
+    allActiveUnionMask: number;
+  }
+  const activeCount = pureEvalPlayers.length;
+  const feasibleFormations: FormationFeasibilityMeta[] = [];
+  for (const f of candidateFormations) {
+    const targetSlots = FORMATION_SLOTS[f];
+    const validMaskById = new Map<string, number>();
+    let invalidCount = 0;
+    let singleInvalidId: string | null = null;
+    let allActiveUnionMask = 0;
+    for (let i = 0; i < activeCount; i++) {
+      const p = pureEvalPlayers[i];
+      const mask = computeValidSlotMask(p, targetSlots);
+      validMaskById.set(p.id, mask);
+      if (mask === 0) {
+        invalidCount++;
+        singleInvalidId = p.id;
+      } else {
+        allActiveUnionMask |= mask;
+      }
+    }
+    // At most one active player can leave; >=2 players with zero valid slots is always impossible.
+    if (invalidCount >= 2) continue;
+    for (let i = 0; i < availableBench.length; i++) {
+      const b = availableBench[i];
+      const mask = computeValidSlotMask(
+        {
+          position: b.naturalPosition,
+          secondaryPositions: b.secondaryPositions,
+          positionFamiliarity: b.positionFamiliarity,
+        },
+        targetSlots,
+      );
+      validMaskById.set(b.playerId, mask);
+    }
+    feasibleFormations.push({
+      formation: f,
+      targetSlots,
+      validMaskById,
+      invalidCount,
+      singleInvalidId,
+      allActiveUnionMask,
+    });
+  }
+  if (feasibleFormations.length === 0) return null;
+
   const pureEvalCache = new Map<FormationKey, ReturnType<typeof evaluateFormationAssignment>>();
   let best: ReorganizingSubCandidate | null = null;
 
@@ -2017,72 +2123,66 @@ function findBestReorganizingStrategicSub(params: {
       const profileGain = inSuit - outSuit + effectiveLineShift * 1.1;
       if (profileGain < 2.2) continue;
 
-      // Build post-substitution active players list once per (outPlayer, inPlayer) pair
-      const postSubPlayers = obs.onPitchPlayers
-        .filter((p) => !p.incapacitated && p.playerId !== outPlayer.playerId)
-        .map((p) => ({
-          id: p.playerId,
-          position: p.naturalPosition,
-          secondaryPositions: p.secondaryPositions,
-          positionFamiliarity: p.positionFamiliarity,
-          overall: p.overall,
-          slotIndex: p.slotIndex,
-          slotPos: p.matchPosition,
-          role: p.assignedRole,
-        }));
-      postSubPlayers.push({
-        id: inPlayer.playerId,
-        position: inPlayer.naturalPosition,
-        secondaryPositions: inPlayer.secondaryPositions,
-        positionFamiliarity: inPlayer.positionFamiliarity,
-        overall: inPlayer.overall,
-        slotIndex: outPlayer.slotIndex,
-        slotPos: outPlayer.matchPosition,
-        role: outPlayer.assignedRole,
-      });
+      // Exact upper bound: evaluatePositionalFit never exceeds fitFactor = 1.0
+      const inFitEff = fitnessEffectivenessFactor(inPlayer.fitness);
+      if (inPlayer.overall * inFitEff - effOut < -10) continue;
 
-      for (const targetFormation of candidateFormations) {
+      let postSubPlayers: typeof pureEvalPlayers | null = null;
+      let postSubById: Map<string, (typeof pureEvalPlayers)[number]> | null = null;
+
+      for (const fMeta of feasibleFormations) {
+        const { formation: targetFormation, targetSlots, validMaskById } = fMeta;
+        if (fMeta.invalidCount === 1 && outPlayer.playerId !== fMeta.singleInvalidId) continue;
+        const inValidMask = validMaskById.get(inPlayer.playerId) ?? 0;
+        if (inValidMask === 0) continue;
+
+        // Necessary feasibility check: union of valid slots across post-sub players must cover activeCount
+        if (popcountMask(fMeta.allActiveUnionMask | inValidMask) < activeCount) continue;
+
+        if (!postSubPlayers) {
+          postSubPlayers = [];
+          postSubById = new Map();
+          for (let i = 0; i < activeCount; i++) {
+            const p = pureEvalPlayers[i];
+            if (p.id === outPlayer.playerId) continue;
+            postSubPlayers.push(p);
+            postSubById.set(p.id, p);
+          }
+          const inEntry = {
+            id: inPlayer.playerId,
+            position: inPlayer.naturalPosition,
+            secondaryPositions: inPlayer.secondaryPositions,
+            positionFamiliarity: inPlayer.positionFamiliarity,
+            overall: inPlayer.overall,
+            slotIndex: outPlayer.slotIndex,
+            slotPos: outPlayer.matchPosition,
+            role: outPlayer.assignedRole,
+          };
+          postSubPlayers.push(inEntry);
+          postSubById.set(inEntry.id, inEntry);
+        }
+
         const isFormationShift = targetFormation !== currentFormation;
-        const targetSlots = FORMATION_SLOTS[targetFormation];
         const evalRes = evaluateFormationAssignment(postSubPlayers, targetFormation);
         if (evalRes.assignments.length !== postSubPlayers.length) continue;
 
         const inAssign = evalRes.assignments.find((a) => a.playerId === inPlayer.playerId);
         if (!inAssign) continue;
+        if ((inValidMask & (1 << inAssign.slotIndex)) === 0) continue;
         const inTargetPos = targetSlots[inAssign.slotIndex].position;
-        const inFitCheck = evaluatePositionalFit(
-          {
-            position: inPlayer.naturalPosition,
-            secondaryPositions: inPlayer.secondaryPositions,
-            positionFamiliarity: inPlayer.positionFamiliarity,
-          },
-          inTargetPos,
-        );
-        if (!inFitCheck.allowedForVoluntarySub || inFitCheck.fitFactor < 0.84) continue;
+        const inFitFactor = inAssign.fitFactor;
 
         // Validate every player stays compatible with no GK <-> outfield conversion
         let validAll = true;
         let shuffledCount = 0;
         for (const a of evalRes.assignments) {
-          const pMeta = postSubPlayers.find((p) => p.id === a.playerId)!;
+          const pValidMask = validMaskById.get(a.playerId) ?? 0;
+          if ((pValidMask & (1 << a.slotIndex)) === 0) {
+            validAll = false;
+            break;
+          }
+          const pMeta = postSubById!.get(a.playerId)!;
           const slotPos = targetSlots[a.slotIndex].position;
-          const isGk = pMeta.position === 'GOL';
-          if (isGk !== (slotPos === 'GOL')) {
-            validAll = false;
-            break;
-          }
-          const stayFitCheck = evaluatePositionalFit(
-            {
-              position: pMeta.position,
-              secondaryPositions: pMeta.secondaryPositions,
-              positionFamiliarity: pMeta.positionFamiliarity,
-            },
-            slotPos,
-          );
-          if (!stayFitCheck.allowedForVoluntarySub || a.fitFactor < 0.84) {
-            validAll = false;
-            break;
-          }
           if (a.playerId !== inPlayer.playerId && pMeta.slotPos !== slotPos) {
             shuffledCount++;
           }
@@ -2093,10 +2193,10 @@ function findBestReorganizingStrategicSub(params: {
         // Must actually reorganize either formation or at least one staying player
         if (!isFormationShift && shuffledCount === 0) continue;
 
-        const effIn =
-          inPlayer.overall * inFitCheck.fitFactor * fitnessEffectivenessFactor(inPlayer.fitness);
+        const effIn = inPlayer.overall * inFitFactor * inFitEff;
         const qualityDelta = effIn - effOut;
         if (qualityDelta < -10) continue;
+        const inFitCheck = { fitFactor: inFitFactor };
 
         const tp = describeFormation(targetFormation);
         const structuralGain = isFormationShift
@@ -2107,7 +2207,11 @@ function findBestReorganizingStrategicSub(params: {
 
         let pureEval = isFormationShift ? pureEvalCache.get(targetFormation) ?? null : null;
         if (isFormationShift && !pureEval) {
-          pureEval = evaluateFormationAssignment(pureEvalPlayers, targetFormation);
+          pureEval = getCachedFormationCompatibilityDetailed(
+            obs.onPitchPlayers,
+            targetFormation,
+            formationEvalCache,
+          );
           pureEvalCache.set(targetFormation, pureEval);
         }
         const pureHasImprovised = pureEval
@@ -2222,6 +2326,7 @@ function evaluateAndSelectDecision(
   analysis: DeepReadonly<CoachMatchAnalysis>,
   previousRecords: readonly DeepReadonly<CoachDecisionRecord>[],
   entropy: CoachDecisionEntropy,
+  formationEvalCache?: Map<string, FormationAssignmentEvaluation>,
 ): CoachJudgmentResult {
   const judgment = clamp(profile.competencies.judgment, 1, 100);
   const normJudgment = clamp((judgment - 40) / 59, 0, 1); // 0..1
@@ -2681,6 +2786,7 @@ function evaluateAndSelectDecision(
         formationChangesUsed,
         recentFormationLock,
         tacticalTransitionInProgress: obs.tacticalTransitionInProgress,
+        formationEvalCache,
       });
 
       if (reorgCand) {
@@ -2744,7 +2850,6 @@ function evaluateAndSelectDecision(
           tag: strategicTag,
         });
         addedOutIds.add(reorgCand.outPlayer.playerId);
-        subCandidatesAdded++;
       }
     }
   }
@@ -3051,9 +3156,17 @@ function evaluateAndSelectDecision(
 
       // Lazy-compute shared optimal assignment DP only for relevant candidate formations
       if (currentEval === null) {
-        currentEval = evaluateFormationCompatibilityDetailed(obs.onPitchPlayers, obs.formation);
+        currentEval = getCachedFormationCompatibilityDetailed(
+          obs.onPitchPlayers,
+          obs.formation,
+          formationEvalCache,
+        );
       }
-      const targetEval = evaluateFormationCompatibilityDetailed(obs.onPitchPlayers, targetKey);
+      const targetEval = getCachedFormationCompatibilityDetailed(
+        obs.onPitchPlayers,
+        targetKey,
+        formationEvalCache,
+      );
       const squadFit = targetEval.averageFit;
       const weightedFit = targetEval.qualityWeightedFit;
       if (squadFit < 0.79 || weightedFit < 0.79) continue;
@@ -3465,6 +3578,7 @@ export function evaluateCoachDecision(
     analysis,
     input.previousRecords,
     input.entropy,
+    input.formationEvalCache,
   );
   return {
     analysis,

@@ -173,7 +173,7 @@ export function deriveSquadStandingLabel(
 
 function buildInitialPersonalLife(player: Player, club: Club | undefined, rng: () => number): PlayerPersonalLife {
   const age = player.age;
-  let maritalStatus: MaritalStatus = 'solteiro';
+  let maritalStatus: MaritalStatus;
   if (age >= 29) {
     const r = rng();
     maritalStatus = r < 0.6 ? 'casado' : r < 0.78 ? 'relacionamento' : r < 0.87 ? 'separado' : r < 0.93 ? 'divorciado' : 'solteiro';
@@ -1493,7 +1493,7 @@ export function evaluatePersonalDisclosureReadiness(
   const effectivePrivacy = context?.privacy ?? spec.defaultPrivacy;
 
   // Preferred confidant
-  let preferredConfidant: PersonalDisclosureReadiness['preferredConfidant'] = 'familia';
+  let preferredConfidant: PersonalDisclosureReadiness['preferredConfidant'];
   if (opennessScore >= 68 && trust >= 65) {
     preferredConfidant = 'ceo';
   } else if (
@@ -4338,8 +4338,8 @@ export function startChainedDialogue(
       (m) => m.kind === 'promessa_cumprida' || m.kind === 'reconciliacao',
     );
 
-    let openingText = '';
-    let title = `Conversa com ${player.name}`;
+    let openingText: string;
+    let title: string;
     const initiatedBy: 'character' | 'manager' = pending ? 'character' : 'manager';
 
     if (kind === 'reserva_insatisfeito') {
@@ -4500,7 +4500,7 @@ export function startChainedDialogue(
   const relatedPlayer = outreach?.playerId ? migrated.players[outreach.playerId] : undefined;
   const agRel = migrated.negotiations?.agentRelations?.[agent.id]?.score ?? 55;
 
-  let openingText = '';
+  let openingText: string;
   if (outreach?.kind === 'convite_social') {
     openingText = `Olá, Presidente. Estou reunindo alguns dirigentes e parceiros de mercado esta semana e seria ótimo contar com a presença do ${userClub.shortName} para estreitarmos laços.`;
   } else if (outreach?.kind === 'apresentar_jogador' && relatedPlayer) {
@@ -4601,9 +4601,9 @@ export function advanceChainedDialogueTurn(
     text: choice.label,
   };
 
-  let characterReply = '';
-  let toneTag = 'Equilibrado';
-  let impactSummary = '';
+  let characterReply: string;
+  let toneTag: string;
+  let impactSummary: string;
 
   if (session.targetType === 'player') {
     let player = nextPlayers[entityId];
@@ -5031,7 +5031,7 @@ export function advanceChainedDialogueTurn(
     if (!agent || !nextNegotiations) {
       return { state: migrated, session: null, impactSummary: '' };
     }
-    let relDelta = 0;
+    let relDelta: number;
     switch (choice.intent) {
       case 'aceitar_convite':
         relDelta = 9;
@@ -5744,7 +5744,7 @@ export function applyValidatedPlayerAIProposal(
 
     const nextRelations = [...room.relations];
     let updatedPlayer = player;
-    let summaryText = '';
+    let summaryText: string;
 
     if (existingIdx >= 0) {
       const existing = nextRelations[existingIdx];

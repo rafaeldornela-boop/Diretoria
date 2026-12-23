@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Club,
   GameState,
@@ -244,20 +244,33 @@ export const YouthDevelopmentPanel: React.FC<YouthDevelopmentPanelProps> = ({
   );
   const [draftTargetPosition, setDraftTargetPosition] = useState<Position | ''>('');
 
+  const selectedPlayerRef = useRef(selectedPlayer);
+  selectedPlayerRef.current = selectedPlayer;
+  const selectedDiagRef = useRef(selectedDiag);
+  selectedDiagRef.current = selectedDiag;
+
+  const selectedPlayerId = selectedPlayer?.id;
+  const selectedPlan = selectedDiag?.dev.currentPlan;
+  const selectedIntensity = selectedDiag?.dev.intensity;
+  const selectedTargetProfile = selectedDiag?.dev.targetProfile;
+  const selectedTargetPosition = selectedDiag?.dev.targetPosition;
+
   useEffect(() => {
-    if (!selectedPlayer || !selectedDiag) return;
-    setDraftPlan(selectedDiag.dev.currentPlan);
-    setDraftIntensity(selectedDiag.dev.intensity);
+    const player = selectedPlayerRef.current;
+    const diag = selectedDiagRef.current;
+    if (!player || !diag) return;
+    setDraftPlan(diag.dev.currentPlan);
+    setDraftIntensity(diag.dev.intensity);
     setDraftTargetProfile(
-      selectedDiag.dev.targetProfile ?? getAvailableTargetProfilesForPlayer(selectedPlayer)[0],
+      diag.dev.targetProfile ?? getAvailableTargetProfilesForPlayer(player)[0],
     );
-    setDraftTargetPosition(selectedDiag.dev.targetPosition ?? '');
+    setDraftTargetPosition(diag.dev.targetPosition ?? '');
   }, [
-    selectedPlayer?.id,
-    selectedDiag?.dev.currentPlan,
-    selectedDiag?.dev.intensity,
-    selectedDiag?.dev.targetProfile,
-    selectedDiag?.dev.targetPosition,
+    selectedPlayerId,
+    selectedPlan,
+    selectedIntensity,
+    selectedTargetProfile,
+    selectedTargetPosition,
   ]);
 
   if (!academy || allYouth.length === 0) {

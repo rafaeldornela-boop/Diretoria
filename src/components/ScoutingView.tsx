@@ -142,7 +142,7 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
         report: reports.find((r) => r.playerId === p.id),
       }))
       .sort((a, b) => b.assessment.tacticalFitScore - a.assessment.tacticalFitScore);
-  }, [state, reports, observedIds, players]);
+  }, [state, reports, observedIds, players, userClub.id]);
 
   return (
     <div className="space-y-4 sm:space-y-6">

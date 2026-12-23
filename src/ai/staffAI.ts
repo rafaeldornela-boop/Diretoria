@@ -2791,8 +2791,8 @@ export async function sendStaffDialogueMessage(
   const cached = staffDialogueCache.get(cacheKey);
 
   let modelData: StaffDialogueModelOutput;
-  let modelUsed = 'gemini-3.5-flash-lite';
-  let estimatedTokens = 0;
+  let modelUsed: string;
+  let estimatedTokens: number;
   let fromCache = false;
 
   if (cached && nowMs - cached.createdAt <= STAFF_CACHE_TTL_MS) {
@@ -3241,8 +3241,8 @@ export async function runTechnicalMeeting(
   const cached = staffMeetingCache.get(cacheKey);
 
   let modelData: StaffMeetingModelOutput;
-  let modelUsed = 'gemini-3.5-flash-lite';
-  let estimatedTokens = 0;
+  let modelUsed: string;
+  let estimatedTokens: number;
   let fromCache = false;
 
   if (cached && nowMs - cached.createdAt <= STAFF_CACHE_TTL_MS) {

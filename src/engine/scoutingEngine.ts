@@ -523,7 +523,7 @@ export function createOrAdvanceObserverReport(params: {
   const discoveredAmbition: PlayerAmbition | undefined =
     stage === 'completo' ? player.ambition : undefined;
 
-  let behavioralNotes = '';
+  let behavioralNotes: string;
   if (stage === 'inicial') {
     const firstHint = strengths[0]
       ? `Primeira impressão aponta traços em ${strengths[0]}.`
@@ -768,8 +768,8 @@ export function evaluateWorldCandidatesForMission(params: {
   const scored: ScoredWorldCandidate[] = [];
 
   for (const player of effectiveScreened) {
-    let charFit = 66;
-    let minCharScore = 66;
+    let charFit: number;
+    let minCharScore: number;
 
     if (selectedSpecs.length > 0) {
       const scores = selectedSpecs.map((spec) =>
@@ -865,7 +865,7 @@ export function evaluateWorldCandidatesForMission(params: {
 
   const trimmed = scored.slice(0, maxResults);
 
-  let outcomeType: ScoutingMissionDiscoveryOutcome = 'nenhum';
+  let outcomeType: ScoutingMissionDiscoveryOutcome;
   if (trimmed.length === 0) {
     outcomeType = 'nenhum';
   } else if (
@@ -1005,7 +1005,7 @@ function buildMissionCandidateSnapshot(params: {
     scored.isTrueExceptional &&
     (potentialBand === 'Diferenciado' || potentialBand === 'Talento Raro' || fitMid >= 82);
 
-  let scoutNote = '';
+  let scoutNote: string;
   if (stage === 'inicial') {
     scoutNote = `Identificado na triagem inicial (${criteria.position}, ${player.age} anos). Primeiras impressões indicam compatibilidade preliminar de ${perceivedFitMin}–${perceivedFitMax}%. Necessita continuidade para mapear atributos e perfil.`;
   } else if (stage === 'acompanhamento') {
@@ -1470,7 +1470,7 @@ export function advanceScoutingMissionsRound(state: GameState): GameState {
           ? 'Etapa de acompanhamento'
           : 'Relatório aprofundado final';
 
-    let partialSummary = '';
+    let partialSummary: string;
     if (nextResults.length === 0) {
       partialSummary = isComplete
         ? `${stepLabel}: ${evaluatedSoFar} jogador(es) analisados, mas nenhum atendeu satisfatoriamente aos critérios exigidos.`

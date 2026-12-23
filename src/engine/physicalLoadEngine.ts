@@ -799,7 +799,7 @@ export function assessSquadPhysicalLoad(
           }
         : createEmptyRecentLoadExposure());
 
-    let medicalReport: PlayerMedicalIntelligenceReport | null = null;
+    let medicalReport: PlayerMedicalIntelligenceReport | null;
     if (options?.medicalReportsByPlayerId !== undefined) {
       medicalReport = options.medicalReportsByPlayerId[player.id] ?? null;
     } else {

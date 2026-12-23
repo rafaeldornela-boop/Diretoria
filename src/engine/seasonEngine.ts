@@ -628,17 +628,29 @@ export function simulateMatchInstant(
   });
 }
 
-export function applyMatchResultToState(
+interface RoundApplyBuffers {
+  players: Record<string, Player>;
+  fixtures: Fixture[];
+  fixtureIndexById: Map<string, number>;
+  standings: GameState['standings'];
+  clonedLeagues: Set<string>;
+}
+
+function applyMatchResultCore(
   state: GameState,
   fixtureId: string,
   result: Omit<MatchSimulationOutput, 'seed'> & { seed?: number },
+  buffers?: RoundApplyBuffers,
 ): GameState {
-  const targetBefore = state.fixtures.find((f) => f.id === fixtureId);
+  const targetIdx = buffers
+    ? buffers.fixtureIndexById.get(fixtureId) ?? -1
+    : state.fixtures.findIndex((f) => f.id === fixtureId);
+  const targetBefore = targetIdx >= 0 ? (buffers ? buffers.fixtures[targetIdx] : state.fixtures[targetIdx]) : undefined;
   // Strict idempotency guard: never apply an already played fixture twice
   if (!targetBefore || targetBefore.played) return state;
 
-  const nextPlayers = { ...state.players };
-  const nextStandings = structuredClone(state.standings);
+  const nextPlayers = buffers ? buffers.players : { ...state.players };
+  let nextStandings = buffers ? buffers.standings : state.standings;
 
   let winnerClubId = result.winnerClubId;
   let penaltiesScore = result.penaltiesScore;
@@ -654,31 +666,37 @@ export function applyMatchResultToState(
     }
   }
 
-  const nextFixtures = state.fixtures.map((f) => {
-    if (f.id !== fixtureId) return f;
-    return {
-      ...f,
-      played: true,
-      homeGoals: result.homeGoals,
-      awayGoals: result.awayGoals,
-      homeXg: result.homeXg,
-      awayXg: result.awayXg,
-      winnerClubId,
-      penaltiesScore,
-      events: result.events,
-      report: result.report ?? f.report,
-    };
-  });
+  const targetFixture: Fixture = {
+    ...targetBefore,
+    played: true,
+    homeGoals: result.homeGoals,
+    awayGoals: result.awayGoals,
+    homeXg: result.homeXg,
+    awayXg: result.awayXg,
+    winnerClubId,
+    penaltiesScore,
+    events: result.events,
+    report: result.report ?? targetBefore.report,
+  };
 
-  const targetFixture = nextFixtures.find((f) => f.id === fixtureId)!;
+  let nextFixtures: Fixture[];
+  if (buffers) {
+    buffers.fixtures[targetIdx] = targetFixture;
+    nextFixtures = buffers.fixtures;
+  } else {
+    nextFixtures = state.fixtures.slice();
+    nextFixtures[targetIdx] = targetFixture;
+  }
 
   // Only regular league matches update league standings
   if (!targetFixture.isKnockout && nextStandings[targetFixture.leagueId]) {
-    const leagueStandings = nextStandings[targetFixture.leagueId];
-    const homeSt = leagueStandings[targetFixture.homeClubId];
-    const awaySt = leagueStandings[targetFixture.awayClubId];
+    const prevLeague = nextStandings[targetFixture.leagueId];
+    const prevHome = prevLeague[targetFixture.homeClubId];
+    const prevAway = prevLeague[targetFixture.awayClubId];
 
-    if (homeSt && awaySt) {
+    if (prevHome && prevAway) {
+      const homeSt = { ...prevHome };
+      const awaySt = { ...prevAway };
       homeSt.played++;
       awaySt.played++;
       homeSt.goalsFor += result.homeGoals;
@@ -705,6 +723,26 @@ export function applyMatchResultToState(
         awaySt.points += 1;
         homeSt.form = [...homeSt.form.slice(-4), 'E'];
         awaySt.form = [...awaySt.form.slice(-4), 'E'];
+      }
+
+      if (buffers) {
+        let leagueObj = prevLeague;
+        if (!buffers.clonedLeagues.has(targetFixture.leagueId)) {
+          leagueObj = { ...prevLeague };
+          nextStandings[targetFixture.leagueId] = leagueObj;
+          buffers.clonedLeagues.add(targetFixture.leagueId);
+        }
+        leagueObj[targetFixture.homeClubId] = homeSt;
+        leagueObj[targetFixture.awayClubId] = awaySt;
+      } else {
+        nextStandings = {
+          ...state.standings,
+          [targetFixture.leagueId]: {
+            ...prevLeague,
+            [targetFixture.homeClubId]: homeSt,
+            [targetFixture.awayClubId]: awaySt,
+          },
+        };
       }
     }
   }
@@ -790,6 +828,14 @@ export function applyMatchResultToState(
         ? targetFixture
         : state.lastMatchResult,
   };
+}
+
+export function applyMatchResultToState(
+  state: GameState,
+  fixtureId: string,
+  result: Omit<MatchSimulationOutput, 'seed'> & { seed?: number },
+): GameState {
+  return applyMatchResultCore(state, fixtureId, result);
 }
 
 function advanceCupBracketsAfterRound(state: GameState, completedRound: number): GameState {
@@ -1183,6 +1229,36 @@ export function advanceRoundAndSimulateOthers(
     return advisories;
   };
 
+  // Prepare single-pass round buffers & senior-squad ID index to avoid O(F*P) clones/scans
+  const roundBuffers: RoundApplyBuffers = {
+    players: { ...working.players },
+    fixtures: working.fixtures.slice(),
+    fixtureIndexById: new Map(working.fixtures.map((f, idx) => [f.id, idx])),
+    standings: { ...working.standings },
+    clonedLeagues: new Set<string>(),
+  };
+  const seniorIdsByClub = new Map<string, string[]>();
+  for (const pid in roundBuffers.players) {
+    const p = roundBuffers.players[pid];
+    if (!p.clubId || !isSeniorSquadPlayer(p)) continue;
+    let ids = seniorIdsByClub.get(p.clubId);
+    if (!ids) {
+      ids = [];
+      seniorIdsByClub.set(p.clubId, ids);
+    }
+    ids.push(pid);
+  }
+  const resolveClubSeniorSquad = (clubId: string): Player[] => {
+    const ids = seniorIdsByClub.get(clubId);
+    if (!ids) return [];
+    const list: Player[] = [];
+    for (const id of ids) {
+      const p = roundBuffers.players[id];
+      if (p && p.clubId === clubId && isSeniorSquadPlayer(p)) list.push(p);
+    }
+    return list;
+  };
+
   for (const fx of roundFixtures) {
     const isUserFx = fx.homeClubId === working.userClubId || fx.awayClubId === working.userClubId;
     const lgMeta = rankByLeague[fx.leagueId];
@@ -1287,8 +1363,10 @@ export function advanceRoundAndSimulateOthers(
       awayCoach,
       homePreMatchMedicalAdvisories,
       awayPreMatchMedicalAdvisories,
+      precomputedHomeSeniorSquad: resolveClubSeniorSquad(fx.homeClubId),
+      precomputedAwaySeniorSquad: resolveClubSeniorSquad(fx.awayClubId),
     });
-    working = applyMatchResultToState(working, fx.id, sim);
+    working = applyMatchResultCore(working, fx.id, sim, roundBuffers);
   }
 
   // Compute actual minutes played in THIS round only (never season totals)

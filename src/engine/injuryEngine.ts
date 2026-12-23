@@ -502,8 +502,8 @@ export function computeRecurrenceMultiplier(
       ? roundsPerSeason
       : ROUNDS_PER_SEASON_INDEX;
   const currentAbs = toAbsoluteRound(season, round, effectiveRoundsPerSeason);
-  let bestBoost = 0;
-  let bestSameArea = false;
+  let bestBoost: number;
+  let bestSameArea: boolean;
   let additionalBoost = 0;
   let matchedInjuryId: string | undefined;
 
@@ -1717,7 +1717,7 @@ export function computeProTrainingInjuryRisk(params: {
   const pronenessFactor = 0.5 + (profile.injuryProneness / 100) * 1.25;
 
   // Match the dedicated physical profile attribute to the injury family
-  let familyAttributeFactor = 1.0;
+  let familyAttributeFactor: number;
   if (family === 'muscular') {
     familyAttributeFactor = clamp(1.36 - (profile.muscleRecovery / 100) * 0.68, 0.7, 1.26);
   } else if (family === 'contusion') {

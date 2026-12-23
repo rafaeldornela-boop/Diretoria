@@ -226,8 +226,8 @@ export function generateRoundNewsArticles(
       ? report.players[report.highlights.mvpPlayerId]
       : undefined;
 
-    let headline = '';
-    let summary = '';
+    let headline: string;
+    let summary: string;
     if (won) {
       headline = userFixture.isKnockout
         ? `Classificado! ${club.name} supera o ${opp?.name || 'rival'} por ${myGoals}x${oppGoals}${penSuffix} ${inComp(compLabel)}`
@@ -686,11 +686,11 @@ export function publishBoardStatement(
     .filter((p) => p.clubId === club.id && isSeniorSquadPlayer(p))
     .map((p) => p.id);
 
-  let headline = '';
-  let summary = '';
-  let quoteText = '';
+  let headline: string;
+  let summary: string;
+  let quoteText: string;
   let category: NewsArticle['category'] = 'diretoria';
-  let impactNote = '';
+  let impactNote: string;
 
   if (statementType === 'back_squad') {
     headline = `CEO blinda vestiário: "${state.owner.coach.name} tem nosso respaldo total", afirma ${state.owner.name}`;

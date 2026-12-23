@@ -361,6 +361,7 @@ test('3. Correspondência real entre critérios e jogadores encontrados, influê
   );
 
   // Impossible/empty criteria returns 0 candidates realistically (never fabricates random players!)
+  // Uses an impossible age band (50-55) so real youth academy players matching GOL/16/Ásia cannot collide
   const impossibleEval = evaluateWorldCandidatesForMission({
     state: testState,
     criteria: {
@@ -368,14 +369,15 @@ test('3. Correspondência real entre critérios e jogadores encontrados, influê
       technicalCharacteristics: ['distribuicao', 'saida_do_gol'],
       physicalCharacteristics: ['reflexos'],
       tacticalProfile: 'Goleiro Líbero',
-      minAge: 16,
-      maxAge: 16,
+      minAge: 50,
+      maxAge: 55,
       region: 'Ásia & Oceania',
       depth: 'padrao',
     },
     scout: eliteScout,
     missionSeed: 'empty_test_seed',
   });
+  assert.equal(impossibleEval.poolSize, 0);
   assert.equal(impossibleEval.rankedCandidates.length, 0);
   assert.equal(impossibleEval.outcomeType, 'nenhum');
 });

@@ -419,7 +419,7 @@ export function selectDelegatedCoachLineup(
   let reportsEvaluatedCount = 0;
 
   for (const player of available) {
-    let report: PlayerMedicalIntelligenceReport | null = null;
+    let report: PlayerMedicalIntelligenceReport | null;
     if (input.medicalReportsByPlayerId !== undefined) {
       report = input.medicalReportsByPlayerId[player.id] ?? null;
     } else {

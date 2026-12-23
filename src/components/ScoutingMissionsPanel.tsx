@@ -123,7 +123,7 @@ export const ScoutingMissionsPanel: React.FC<ScoutingMissionsPanelProps> = ({
   onInspectPlayer,
   onHireScout,
 }) => {
-  const missions = state.scoutingMissions ?? [];
+  const missions = useMemo(() => state.scoutingMissions ?? [], [state.scoutingMissions]);
   const hiredScouts = scouts.filter((s) => s.hired);
   const availableScoutsToHire = scouts.filter((s) => !s.hired);
 

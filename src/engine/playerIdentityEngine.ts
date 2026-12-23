@@ -800,7 +800,7 @@ export function generateCoherentPersonalityAndTraits(params: {
   }
 
   // Coherent personal ambition (never contradictory with loyalty or age)
-  let ambition: PlayerAmbition = 'Quer ser titular';
+  let ambition: PlayerAmbition;
   if (traits.includes('Leal ao clube')) {
     if (age >= 31 || hiddenLevel <= 64) ambition = 'Aceita ser reserva';
     else if (hiddenLevel >= 78 && rng() < 0.45) ambition = 'Busca oportunidades na seleção';

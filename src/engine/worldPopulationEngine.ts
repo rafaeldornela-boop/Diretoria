@@ -517,7 +517,7 @@ export function computeRetirementProbability(
 
   const isGK = player.position === 'GOL';
   const age = player.age;
-  let prob = 0;
+  let prob: number;
 
   if (isGK) {
     if (age <= 32) {

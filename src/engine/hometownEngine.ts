@@ -580,21 +580,33 @@ export function generateRoundProposals(state: GameState): ExecutiveProposal[] {
   const proposals: ExecutiveProposal[] = [];
 
   // 1. Sporting Director recommends an affordable target player
-  const affordable = Object.values(state.players)
+  const allPlayers = Object.values(state.players);
+  const seniorSquadByClub = new Map<string, Player[]>();
+  for (const sp of allPlayers) {
+    if (!sp.clubId || !isSeniorSquadPlayer(sp)) continue;
+    let squad = seniorSquadByClub.get(sp.clubId);
+    if (!squad) {
+      squad = [];
+      seniorSquadByClub.set(sp.clubId, squad);
+    }
+    squad.push(sp);
+  }
+
+  const maxTransferCost = Math.max(club.transferBudget * 1.15, 1_500_000);
+  const minOverall = Math.max(60, club.reputation - 12);
+  const affordable = allPlayers
     .filter((p) => {
       if (
         !isSeniorSquadPlayer(p) ||
         p.activeLoan ||
         p.clubId === club.id ||
-        p.marketValue > Math.max(club.transferBudget * 1.15, 1_500_000) ||
-        p.overall < Math.max(60, club.reputation - 12)
+        p.marketValue > maxTransferCost ||
+        p.overall < minOverall
       ) {
         return false;
       }
       if (p.clubId) {
-        const sellerSquad = Object.values(state.players).filter(
-          (sp) => sp.clubId === p.clubId && isSeniorSquadPlayer(sp),
-        );
+        const sellerSquad = seniorSquadByClub.get(p.clubId) ?? [];
         if (
           !canClubReleaseSeniorPlayer(sellerSquad, p, state.currentRound, state.season).allowed ||
           !canClubReleaseSeniorGoalkeeper(sellerSquad, p, state.currentRound, state.season).allowed

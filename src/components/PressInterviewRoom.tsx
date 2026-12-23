@@ -118,18 +118,23 @@ export const PressInterviewRoom: React.FC<PressInterviewRoomProps> = ({
     if (preselectedJournalistId) setSelectedJournalistId(preselectedJournalistId);
   }, [preselectedJournalistId]);
 
+  const activeSessionRef = useRef(activeSession);
+  activeSessionRef.current = activeSession;
+  const activeSessionId = activeSession?.id;
+
   // Reset draft answers whenever a brand-new active interview session starts
   useEffect(() => {
-    if (activeSession) {
+    const current = activeSessionRef.current;
+    if (current) {
       setAnswers((prev) => {
         const next: Record<string, string> = {};
-        for (const q of activeSession.questions) {
+        for (const q of current.questions) {
           next[q.id] = prev[q.id] ?? '';
         }
         return next;
       });
     }
-  }, [activeSession?.id]);
+  }, [activeSessionId]);
 
   const handleStartInterview = async () => {
     setErrorMsg(null);
