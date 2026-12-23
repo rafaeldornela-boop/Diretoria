@@ -1162,6 +1162,14 @@ export function ensurePlayerIdentity(
     secondaryPositions = secondaryPositions ?? derived.secondaryPositions;
     positionFamiliarity = positionFamiliarity ?? derived.positionFamiliarity;
     positionFamiliarity[player.position] = 100;
+  } else {
+    const naturalFam = positionFamiliarity[player.position];
+    if (typeof naturalFam !== 'number' || !Number.isFinite(naturalFam)) {
+      positionFamiliarity = {
+        ...positionFamiliarity,
+        [player.position]: 100,
+      };
+    }
   }
 
   let personality = player.personality;

@@ -3422,8 +3422,10 @@ function evaluateAndSelectDecision(
     for (const p of activeOutfield) {
       if (needAttackRole) {
         if (p.matchPosition === 'VOL' && p.assignedRole === 'Volante Primeiro') {
+          const meiFam = p.positionFamiliarity?.MEI;
           const canPushToMei =
-            p.secondaryPositions.includes('MEI') || (p.positionFamiliarity?.MEI ?? 0) >= 65;
+            p.secondaryPositions.includes('MEI') ||
+            (typeof meiFam === 'number' && Number.isFinite(meiFam) && meiFam >= 65);
           if (canPushToMei) {
             tryPushRoleAdjust(
               p,

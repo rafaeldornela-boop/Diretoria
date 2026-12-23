@@ -2068,7 +2068,9 @@ function evolveYouthIdentityFromTrajectory(params: {
         : null;
 
     if (targetedPos && (dev.continuityRounds >= 6 || rng() < 0.45)) {
-      const prevFam = nextFamiliarity[targetedPos] ?? 58;
+      const rawPrevFam = nextFamiliarity[targetedPos];
+      const prevFam =
+        typeof rawPrevFam === 'number' && Number.isFinite(rawPrevFam) ? rawPrevFam : 58;
       const newFam = clamp(prevFam + 18, 65, 100);
       nextFamiliarity[targetedPos] = newFam;
       if (!nextSecondaries.includes(targetedPos)) {
@@ -2080,10 +2082,13 @@ function evolveYouthIdentityFromTrajectory(params: {
         nextSecondaries = Array.from(new Set([player.position, ...derived.secondaryPositions]))
           .filter((p) => p !== targetedPos)
           .slice(0, 2);
+        const rawOldPosFam = nextFamiliarity[player.position];
+        const preservedOldPosFam =
+          typeof rawOldPosFam === 'number' && Number.isFinite(rawOldPosFam) ? rawOldPosFam : 85;
         nextFamiliarity = {
           ...derived.positionFamiliarity,
           [targetedPos]: 100,
-          [player.position]: Math.max(85, nextFamiliarity[player.position] ?? 85),
+          [player.position]: Math.max(85, preservedOldPosFam),
         };
         positionChange = { from: player.position, to: targetedPos };
       }
@@ -2103,10 +2108,15 @@ function evolveYouthIdentityFromTrajectory(params: {
           nextSecondaries = Array.from(new Set([player.position, ...derived.secondaryPositions]))
             .filter((p) => p !== candidate)
             .slice(0, 2);
+          const rawOrganicOldPosFam = player.positionFamiliarity?.[player.position];
+          const preservedOrganicOldPosFam =
+            typeof rawOrganicOldPosFam === 'number' && Number.isFinite(rawOrganicOldPosFam)
+              ? rawOrganicOldPosFam
+              : 85;
           nextFamiliarity = {
             ...derived.positionFamiliarity,
             [candidate]: 100,
-            [player.position]: Math.max(82, player.positionFamiliarity?.[player.position] ?? 85),
+            [player.position]: Math.max(82, preservedOrganicOldPosFam),
           };
           positionChange = { from: player.position, to: candidate };
         }
