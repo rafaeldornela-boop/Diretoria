@@ -5,7 +5,7 @@ import {
   MatchReactionSentiment,
   MatchReport,
 } from '../types/game';
-import { sortLeagueStandings } from './seasonEngine';
+import { sortLeagueStandings } from './seasonCompetitions';
 
 function getLeagueRank(state: GameState, clubId: string): number {
   const club = state.clubs[clubId];
