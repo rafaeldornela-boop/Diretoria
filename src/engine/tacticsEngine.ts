@@ -919,7 +919,7 @@ export function computeOptimalFormationAssignmentsFromProfiles(
   let gkCount = 0;
   let singleGk: FormationAssignmentCandidate | null = null;
   if (gkMeta?.hasSingleGkSlot) {
-    for (let i = 0; i < ordered.length; i++) {
+    for (let i = 0; i < n; i++) {
       if (ordered[i].position === 'GOL') {
         gkCount++;
         singleGk = ordered[i];
@@ -935,7 +935,7 @@ export function computeOptimalFormationAssignmentsFromProfiles(
 
   if (canLockGk && gkMeta && singleGk) {
     dpPlayers = [];
-    for (let i = 0; i < ordered.length; i++) {
+    for (let i = 0; i < n; i++) {
       if (ordered[i] !== singleGk) dpPlayers.push(ordered[i]);
     }
     dpSlots = gkMeta.nonGkSlots;
@@ -986,12 +986,13 @@ export function computeOptimalFormationAssignmentsFromProfiles(
     suffixMax[pi] = suffixMax[pi + 1] + rowMax[pi];
   }
 
-  // Exact feasible greedy + 2-opt lower bound (guaranteed <= global optimum).
-  // Any DP path whose upper bound falls below (lowerBound - 1e-9) cannot reach
-  // the optimum or participate in a 1e-12 tie-break.
+  // Maximization problem: any feasible assignment (greedy + 2-opt + free-slot move)
+  // gives a valid LOWER BOUND L <= Z*. Every DP prefix completion has score <= cur + suffixMax[k].
+  // Because the DP allows chained 1e-12 tie-breaks (at most (dn + 1) * 1e-12 <= 1.2e-11 below Z*),
+  // subtracting 1e-9 (~83x larger than 1.2e-11 and ~10,000x larger than FP rounding) guarantees
+  // neither the optimal path nor any winning tie-break path can ever be pruned.
   const hAssign = useScratch ? HEURISTIC_ASSIGN_SCRATCH : new Int8Array(dn);
   let greedyUsedMask = 0;
-  let heuristicScore = 0;
   for (let pi = 0; pi < dn; pi++) {
     const rowOffset = pi * dm;
     let bestS = -1;
@@ -1006,7 +1007,6 @@ export function computeOptimalFormationAssignmentsFromProfiles(
     }
     greedyUsedMask |= 1 << bestS;
     hAssign[pi] = bestS;
-    heuristicScore += bestVal;
   }
   for (let pass = 0; pass < 6; pass++) {
     let improved = false;
@@ -1021,7 +1021,6 @@ export function computeOptimalFormationAssignmentsFromProfiles(
         if (delta > 1e-12) {
           hAssign[i] = sj;
           hAssign[j] = si;
-          heuristicScore += delta;
           improved = true;
           break;
         }
@@ -1044,13 +1043,17 @@ export function computeOptimalFormationAssignmentsFromProfiles(
         }
       }
       if (bestFree >= 0) {
-        heuristicScore += curVal - scoreFlat[offI + si];
         greedyUsedMask = (greedyUsedMask & ~(1 << si)) | (1 << bestFree);
         hAssign[i] = bestFree;
       }
     }
   }
-  const pruneFloor = heuristicScore - 1e-9;
+  // Recompute the exact lower bound in the DP's canonical row order (zero delta-accumulation drift)
+  let exactHeuristicScore = 0;
+  for (let i = 0; i < dn; i++) {
+    exactHeuristicScore += scoreFlat[i * dm + hAssign[i]];
+  }
+  const pruneFloor = exactHeuristicScore - 1e-9;
 
   const totalStates = 1 << dm;
   const fullMask = totalStates - 1;
