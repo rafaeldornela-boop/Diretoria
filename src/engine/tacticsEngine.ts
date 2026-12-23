@@ -242,7 +242,7 @@ export function computePositionFitFactorFast(
 
   if (typeof playerOrPos !== 'string') {
     const explicitFam = playerOrPos.positionFamiliarity?.[slotPos];
-    if (typeof explicitFam === 'number') {
+    if (typeof explicitFam === 'number' && Number.isFinite(explicitFam)) {
       return Math.max(0.75, Math.min(0.98, 0.62 + (explicitFam / 100) * 0.37));
     }
     if (playerOrPos.secondaryPositions?.includes(slotPos)) return 0.92;

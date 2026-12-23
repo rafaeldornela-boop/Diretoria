@@ -4,6 +4,7 @@ import type { FormationKey, PlayerRole, Position } from '../types/game';
 import {
   FORMATION_SLOTS,
   computeOptimalFormationAssignmentsFromProfiles,
+  evaluateFormationAssignment,
   evaluatePositionalFit,
   isRoleCompatibleWithPosition,
   type FormationAssignmentCandidate,
@@ -619,5 +620,256 @@ describe('Etapa 4.2 — Auditoria Matemática da DP de Formação Tática', () =
       assert.equal(opt.bestScore, ref.bestScore, `Boundary score mismatch at t=${t}`);
     }
     assert.ok(totalPruned > 5000, `Expected substantial pruning, got ${totalPruned}`);
+  });
+});
+
+function stripNonFiniteFamiliarity(
+  players: readonly FormationAssignmentCandidate[],
+): FormationAssignmentCandidate[] {
+  return players.map((p) => {
+    if (!p.positionFamiliarity) return p;
+    const clean: Partial<Record<Position, number>> = {};
+    for (const [pos, val] of Object.entries(p.positionFamiliarity) as Array<[Position, number | undefined]>) {
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        clean[pos] = val;
+      }
+    }
+    return {
+      ...p,
+      positionFamiliarity: Object.keys(clean).length > 0 ? clean : undefined,
+    };
+  });
+}
+
+function assertValidProductionAssignment(
+  players: readonly FormationAssignmentCandidate[],
+  formation: FormationKey,
+  label: string,
+): { assignments: FormationSlotAssignment[]; evalResult: ReturnType<typeof evaluateFormationAssignment> } {
+  const slots = FORMATION_SLOTS[formation];
+  const uniquePlayerIds = new Set(players.map((p) => p.id));
+  const expectedCount = Math.min(uniquePlayerIds.size, slots.length);
+
+  const assignments = computeOptimalFormationAssignmentsFromProfiles(players, formation);
+  const evalResult = evaluateFormationAssignment(players, formation);
+
+  assert.equal(assignments.length, expectedCount, `${label}: unexpected assignment count`);
+  assert.deepEqual(evalResult.assignments, assignments, `${label}: evaluateFormationAssignment mismatch`);
+
+  const seenPlayers = new Set<string>();
+  const seenSlots = new Set<number>();
+  for (let i = 0; i < assignments.length; i++) {
+    const a = assignments[i];
+    assert.ok(a !== undefined && a !== null, `${label}: assignment[${i}] is undefined/null`);
+    assert.equal(typeof a.playerId, 'string', `${label}: invalid playerId type`);
+    assert.ok(uniquePlayerIds.has(a.playerId), `${label}: unknown playerId ${a.playerId}`);
+    assert.equal(seenPlayers.has(a.playerId), false, `${label}: duplicate playerId ${a.playerId}`);
+    seenPlayers.add(a.playerId);
+
+    assert.ok(
+      Number.isInteger(a.slotIndex) && a.slotIndex >= 0 && a.slotIndex < slots.length,
+      `${label}: invalid slotIndex ${a.slotIndex}`,
+    );
+    assert.ok(slots[a.slotIndex] !== undefined, `${label}: missing formation slot ${a.slotIndex}`);
+    assert.equal(seenSlots.has(a.slotIndex), false, `${label}: duplicate slotIndex ${a.slotIndex}`);
+    seenSlots.add(a.slotIndex);
+
+    assert.equal(typeof a.role, 'string', `${label}: invalid role`);
+    assert.ok(a.role.length > 0, `${label}: empty role`);
+    assert.ok(Number.isFinite(a.fitFactor), `${label}: non-finite fitFactor ${a.fitFactor}`);
+  }
+
+  assert.ok(Number.isFinite(evalResult.averageFit), `${label}: non-finite averageFit`);
+  assert.ok(Number.isFinite(evalResult.qualityWeightedFit), `${label}: non-finite qualityWeightedFit`);
+  assert.ok(Number.isFinite(evalResult.roleRetentionRate), `${label}: non-finite roleRetentionRate`);
+  assert.ok(Number.isFinite(evalResult.positionRetentionRate), `${label}: non-finite positionRetentionRate`);
+  assert.ok(Number.isFinite(evalResult.averageEffectiveOverall), `${label}: non-finite averageEffectiveOverall`);
+
+  const sanitized = stripNonFiniteFamiliarity(players);
+  const expectedProd = computeOptimalFormationAssignmentsFromProfiles(sanitized, formation);
+  const expectedRef = referenceOptimalFormationAssignments(sanitized, formation);
+  const expectedEval = evaluateFormationAssignment(sanitized, formation);
+
+  assert.deepEqual(assignments, expectedProd, `${label}: differs from absent-familiarity production result`);
+  assert.deepEqual(assignments, expectedRef.assignments, `${label}: differs from absent-familiarity reference DP`);
+  assert.deepEqual(evalResult, expectedEval, `${label}: evaluation metrics differ from absent-familiarity baseline`);
+
+  const actualScore = scoreAssignment(sanitized, formation, assignments);
+  assert.ok(Number.isFinite(actualScore), `${label}: non-finite total score`);
+  assert.ok(
+    Math.abs(actualScore - expectedRef.bestScore) <= 1e-12,
+    `${label}: score mismatch actual=${actualScore} ref=${expectedRef.bestScore}`,
+  );
+
+  return { assignments, evalResult };
+}
+
+describe('Etapa 4.2.1 — Valores não finitos em positionFamiliarity no caminho real de produção', () => {
+  it('8. NaN em familiaridade posicional (incluindo matriz totalmente contaminada por NaN) é tratado como ausente sem corromper a DP', () => {
+    const allOutfieldNaN: Partial<Record<Position, number>> = {
+      ZAG: Number.NaN,
+      LD: Number.NaN,
+      LE: Number.NaN,
+      VOL: Number.NaN,
+      MC: Number.NaN,
+      MEI: Number.NaN,
+      PD: Number.NaN,
+      PE: Number.NaN,
+      ATA: Number.NaN,
+    };
+
+    // Todos os 10 jogadores de linha fora de posição natural com NaN em todas as posições de linha
+    // (sem o guard Number.isFinite, todas as células de linha viram NaN e quebram heurística/reconstrução).
+    const squadWithSingleGk: FormationAssignmentCandidate[] = [
+      { id: 'gk', position: 'GOL', positionFamiliarity: { ...allOutfieldNaN, GOL: Number.NaN }, overall: 80, slotIndex: 0, slotPos: 'GOL', role: 'Goleiro Líbero' },
+      ...Array.from({ length: 10 }, (_, idx) => ({
+        id: `out_${idx}`,
+        position: 'ATA' as Position,
+        secondaryPositions: idx % 2 === 0 ? (['MC'] as Position[]) : undefined,
+        positionFamiliarity: allOutfieldNaN,
+        overall: 70 + idx,
+        slotIndex: idx + 1,
+        slotPos: 'MC' as Position,
+        role: 'Centroavante Fixo' as PlayerRole,
+      })),
+    ];
+
+    // Também sem nenhum GK (força canLockGk = false com toda a matriz 11x11 exposta a NaN)
+    const squadWithoutGk: FormationAssignmentCandidate[] = Array.from({ length: 11 }, (_, idx) => ({
+      id: `nogk_${idx}`,
+      position: 'ZAG' as Position,
+      positionFamiliarity: { ...allOutfieldNaN, GOL: Number.NaN },
+      overall: 68 + idx,
+      slotIndex: idx,
+      slotPos: 'ATA' as Position,
+      role: 'Zagueiro Rebatedor' as PlayerRole,
+    }));
+
+    for (const formation of ALL_FORMATIONS) {
+      assertValidProductionAssignment(squadWithSingleGk, formation, `all-NaN single-GK (${formation})`);
+      assertValidProductionAssignment(squadWithoutGk, formation, `all-NaN no-GK (${formation})`);
+    }
+  });
+
+  it('9. Infinity e -Infinity em familiaridade posicional são tratados como ausentes (sem clamp artificial para 0.98 ou 0.75)', () => {
+    // Jogador ATA em slot ZAG: sem familiaridade cai em improvisado (0.72), NÃO 0.98 (Infinity) nem 0.75 (-Infinity).
+    // Jogador MC com secondaryPositions=['LD']: sem familiaridade cai em secondary (0.92), NÃO 0.98 nem 0.75.
+    const playersInfinity: FormationAssignmentCandidate[] = [
+      { id: 'gk', position: 'GOL', overall: 78, slotIndex: 0, slotPos: 'GOL', role: 'Goleiro Líbero' },
+      { id: 'inf_imp', position: 'ATA', positionFamiliarity: { ZAG: Number.POSITIVE_INFINITY, LD: Number.POSITIVE_INFINITY }, overall: 75, slotIndex: 1, slotPos: 'ZAG', role: 'Centroavante Fixo' },
+      { id: 'inf_sec', position: 'MC', secondaryPositions: ['LD'], positionFamiliarity: { LD: Number.POSITIVE_INFINITY }, overall: 76, slotIndex: 2, slotPos: 'LD', role: 'Box-to-Box' },
+      { id: 'ninf_imp', position: 'ATA', positionFamiliarity: { ZAG: Number.NEGATIVE_INFINITY, LE: Number.NEGATIVE_INFINITY }, overall: 74, slotIndex: 3, slotPos: 'LE', role: 'Falso 9' },
+      { id: 'ninf_sec', position: 'VOL', secondaryPositions: ['ZAG'], positionFamiliarity: { ZAG: Number.NEGATIVE_INFINITY }, overall: 77, slotIndex: 4, slotPos: 'ZAG', role: 'Volante Primeiro' },
+      { id: 'p5', position: 'LE', positionFamiliarity: { PE: Number.NEGATIVE_INFINITY }, overall: 75, slotIndex: 5, slotPos: 'LE', role: 'Ala Invertido' },
+      { id: 'p6', position: 'VOL', positionFamiliarity: { MC: Number.POSITIVE_INFINITY }, overall: 76, slotIndex: 6, slotPos: 'VOL', role: 'Volante Primeiro' },
+      { id: 'p7', position: 'MC', positionFamiliarity: { MEI: Number.NEGATIVE_INFINITY }, overall: 77, slotIndex: 7, slotPos: 'MC', role: 'Armador Avançado' },
+      { id: 'p8', position: 'PD', positionFamiliarity: { PE: Number.POSITIVE_INFINITY }, overall: 78, slotIndex: 8, slotPos: 'PD', role: 'Extremo Clássico' },
+      { id: 'p9', position: 'PE', positionFamiliarity: { PD: Number.NEGATIVE_INFINITY }, overall: 79, slotIndex: 9, slotPos: 'PE', role: 'Ponta Invertido' },
+      { id: 'p10', position: 'ATA', positionFamiliarity: { MEI: Number.POSITIVE_INFINITY }, overall: 81, slotIndex: 10, slotPos: 'ATA', role: 'Centroavante Fixo' },
+    ];
+
+    for (const formation of ALL_FORMATIONS) {
+      const { assignments } = assertValidProductionAssignment(playersInfinity, formation, `Infinity/-Infinity (${formation})`);
+      const slots = FORMATION_SLOTS[formation];
+      // Verifica explicitamente que nenhum jogador recebeu o antigo clamp artificial de Infinity (0.98)
+      // quando sua única familiaridade para aquele slot era Infinity.
+      for (const a of assignments) {
+        const p = playersInfinity.find((cand) => cand.id === a.playerId)!;
+        const slotPos = slots[a.slotIndex].position;
+        const famVal = p.positionFamiliarity?.[slotPos];
+        if (famVal === Number.POSITIVE_INFINITY && p.position !== slotPos) {
+          assert.notEqual(a.fitFactor, 0.98, `${p.id} at ${slotPos} must not receive clamped Infinity fit 0.98`);
+        }
+        if (famVal === Number.NEGATIVE_INFINITY && p.position !== slotPos) {
+          assert.notEqual(a.fitFactor, 0.75, `${p.id} at ${slotPos} must not receive clamped -Infinity fit 0.75`);
+        }
+      }
+    }
+  });
+
+  it('10. Combinações de NaN, Infinity, -Infinity e familiaridades finitas válidas preservam comportamento exato em 300 cenários', () => {
+    const rng = makeRng(20260421);
+    const nonFiniteValues = [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY];
+
+    for (let c = 0; c < 300; c++) {
+      const formation = ALL_FORMATIONS[c % ALL_FORMATIONS.length];
+      const count = 1 + (c % 13); // 1..13 (subdimensionado, exato e > 11)
+      const gkMode = c % 4; // 0: sem GK, 1: 1 GK, 2: 2 GKs, 3: aleatório
+      const players: FormationAssignmentCandidate[] = [];
+
+      for (let i = 0; i < count; i++) {
+        let pPos: Position = ALL_POSITIONS[1 + Math.floor(rng() * (ALL_POSITIONS.length - 1))];
+        if (gkMode === 1 && i === 0) pPos = 'GOL';
+        if (gkMode === 2 && i < 2) pPos = 'GOL';
+        if (gkMode === 3 && rng() < 0.15) pPos = 'GOL';
+
+        const fam: Partial<Record<Position, number>> = {};
+        const entryCount = 1 + Math.floor(rng() * 5);
+        for (let e = 0; e < entryCount; e++) {
+          const targetPos = ALL_POSITIONS[Math.floor(rng() * ALL_POSITIONS.length)];
+          if (rng() < 0.65) {
+            fam[targetPos] = nonFiniteValues[Math.floor(rng() * nonFiniteValues.length)];
+          } else {
+            // Valores finitos válidos (incluindo extremos 0 e 100) devem continuar sendo respeitados
+            fam[targetPos] = Math.floor(rng() * 101);
+          }
+        }
+
+        const secondary: Position[] | undefined =
+          rng() < 0.35
+            ? [ALL_POSITIONS[1 + Math.floor(rng() * (ALL_POSITIONS.length - 1))]]
+            : undefined;
+
+        players.push({
+          id: `nf_${c}_${i}`,
+          position: pPos,
+          secondaryPositions: secondary,
+          positionFamiliarity: fam,
+          overall: 55 + Math.floor(rng() * 40),
+          slotIndex: Math.floor(rng() * 11),
+          slotPos: ALL_POSITIONS[Math.floor(rng() * ALL_POSITIONS.length)],
+          role: ALL_ROLES[Math.floor(rng() * ALL_ROLES.length)],
+        });
+      }
+
+      assertValidProductionAssignment(players, formation, `mixed non-finite case ${c} (${formation}, n=${count})`);
+    }
+  });
+
+  it('11. Determinismo sob repetições e permutações com NaN, Infinity e -Infinity misturados', () => {
+    const base: FormationAssignmentCandidate[] = [
+      { id: 'gk', position: 'GOL', positionFamiliarity: { ZAG: Number.NaN }, overall: 80, slotIndex: 0, slotPos: 'GOL', role: 'Goleiro Líbero' },
+      { id: 'a', position: 'ZAG', positionFamiliarity: { LD: Number.NaN, VOL: Number.POSITIVE_INFINITY, MC: 82 }, overall: 78, slotIndex: 1, slotPos: 'ZAG', role: 'Zagueiro Construtor' },
+      { id: 'b', position: 'ZAG', positionFamiliarity: { LE: Number.NEGATIVE_INFINITY, ZAG: Number.NaN }, overall: 77, slotIndex: 2, slotPos: 'ZAG', role: 'Zagueiro Rebatedor' },
+      { id: 'c', position: 'LD', positionFamiliarity: { PD: Number.POSITIVE_INFINITY, LE: Number.NaN }, overall: 76, slotIndex: 3, slotPos: 'LD', role: 'Lateral Ofensivo' },
+      { id: 'd', position: 'LE', positionFamiliarity: { PE: Number.NEGATIVE_INFINITY, LD: 75 }, overall: 75, slotIndex: 4, slotPos: 'LE', role: 'Ala Invertido' },
+      { id: 'e', position: 'VOL', positionFamiliarity: { MC: Number.NaN, ZAG: Number.NEGATIVE_INFINITY }, overall: 79, slotIndex: 5, slotPos: 'VOL', role: 'Volante Primeiro' },
+      { id: 'f', position: 'MC', positionFamiliarity: { MEI: Number.POSITIVE_INFINITY, VOL: Number.NaN, PD: 88 }, overall: 81, slotIndex: 6, slotPos: 'MC', role: 'Box-to-Box' },
+      { id: 'g', position: 'MC', positionFamiliarity: { PE: Number.NEGATIVE_INFINITY, ATA: Number.NaN }, overall: 78, slotIndex: 7, slotPos: 'MC', role: 'Armador Avançado' },
+      { id: 'h', position: 'PD', positionFamiliarity: { ATA: Number.NaN, PE: Number.POSITIVE_INFINITY }, overall: 82, slotIndex: 8, slotPos: 'PD', role: 'Ponta Invertido' },
+      { id: 'i', position: 'PE', positionFamiliarity: { PD: Number.NEGATIVE_INFINITY, MEI: 90 }, overall: 80, slotIndex: 9, slotPos: 'PE', role: 'Extremo Clássico' },
+      { id: 'j', position: 'ATA', positionFamiliarity: { PD: Number.NaN, PE: Number.NEGATIVE_INFINITY, MEI: Number.POSITIVE_INFINITY }, overall: 84, slotIndex: 10, slotPos: 'ATA', role: 'Centroavante Fixo' },
+    ];
+
+    const reversed = [...base].reverse();
+    const rotated = [...base.slice(5), ...base.slice(0, 5)];
+
+    for (const formation of ALL_FORMATIONS) {
+      const { assignments: first, evalResult: firstEval } = assertValidProductionAssignment(
+        base,
+        formation,
+        `determinism base (${formation})`,
+      );
+      for (let rep = 0; rep < 5; rep++) {
+        const repeat = computeOptimalFormationAssignmentsFromProfiles(base, formation);
+        const revOut = computeOptimalFormationAssignmentsFromProfiles(reversed, formation);
+        const rotOut = computeOptimalFormationAssignmentsFromProfiles(rotated, formation);
+        const repeatEval = evaluateFormationAssignment(base, formation);
+        assert.deepEqual(repeat, first, `repeat ${rep} diverged on ${formation}`);
+        assert.deepEqual(revOut, first, `reversed ${rep} diverged on ${formation}`);
+        assert.deepEqual(rotOut, first, `rotated ${rep} diverged on ${formation}`);
+        assert.deepEqual(repeatEval, firstEval, `eval repeat ${rep} diverged on ${formation}`);
+      }
+    }
   });
 });
