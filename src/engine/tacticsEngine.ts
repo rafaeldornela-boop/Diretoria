@@ -6,9 +6,11 @@ import {
   TacticalMetrics,
   TacticsConfig,
 } from '../types/game';
-import { isSeniorSquadPlayer } from './worldPopulationEngine';
 import { isPlayerUnavailableDueToInjury } from './injuryEngine';
-import { isPlayerUnavailableBehaviorally } from './playerBehaviorEngine';
+import {
+  isPlayerUnavailableBehaviorally,
+  isSeniorSquadPlayer,
+} from './playerEligibility';
 
 export interface FormationSlot {
   slotIndex: number;

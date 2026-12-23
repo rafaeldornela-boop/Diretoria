@@ -47,7 +47,14 @@ import {
   evaluatePlayerMedicalBehaviorRound,
   hasActiveMedicalPsychologyConcern,
 } from './playerMedicalBehaviorEngine';
-import { isPlayerActive, isSeniorSquadPlayer, isYouthAcademyPlayer } from './worldPopulationEngine';
+import {
+  hasLeaveStarted,
+  isPlayerActive,
+  isPlayerUnavailableBehaviorally,
+  isSeniorSquadPlayer,
+  isYouthAcademyPlayer,
+} from './playerEligibility';
+export { isPlayerUnavailableBehaviorally };
 
 export const BEHAVIOR_SYSTEM_VERSION = 1;
 const MAX_MEMORIES_PER_PLAYER = 12;
@@ -1700,23 +1707,6 @@ export const PERSONAL_LEAVE_LABELS: Record<PersonalLeaveReason, string> = {
   motivo_pessoal_sigiloso: 'Licença por motivo pessoal',
 };
 
-/**
- * Pure read-only check for an active approved personal leave.
- * Strictly distinct from medical injury, suspension, or disciplinary action.
- */
-function hasLeaveStarted(
-  leave: ActivePersonalLeave,
-  currentRound?: number,
-  currentSeason?: number,
-): boolean {
-  if (currentRound === undefined) return true;
-  if (currentSeason !== undefined) {
-    if (currentSeason > leave.startedSeason) return true;
-    if (currentSeason < leave.startedSeason) return false;
-  }
-  return currentRound >= leave.startedRound;
-}
-
 export function isPlayerOnApprovedLeave(
   player: Player,
   currentRound?: number,
@@ -1776,25 +1766,6 @@ export function getPlayerUnavailabilityReason(
     return 'afastamento_disciplinar';
   }
   return null;
-}
-
-/**
- * Pure read-only check for temporary non-medical unavailability (approved leave OR disciplinary/legal).
- * Kept strictly separate from medical injury checks (isPlayerUnavailableDueToInjury).
- */
-export function isPlayerUnavailableBehaviorally(
-  player: Player,
-  currentRound?: number,
-  currentSeason?: number,
-): boolean {
-  const leave = player.behavior?.personalLife.activeLeave;
-  const leaveActive = Boolean(
-    leave && leave.matchesRemaining > 0 && hasLeaveStarted(leave, currentRound, currentSeason),
-  );
-  return (
-    (player.behavior?.personalLife.activeEffect?.unavailableRoundsRemaining ?? 0) > 0 ||
-    leaveActive
-  );
 }
 
 /**

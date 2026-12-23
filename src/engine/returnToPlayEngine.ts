@@ -13,7 +13,7 @@ import {
   isPlayerUnavailableDueToInjury,
   ROUNDS_PER_SEASON_INDEX,
 } from './injuryEngine';
-import { isSeniorSquadPlayer } from './worldPopulationEngine';
+import { isSeniorSquadPlayer } from './playerEligibility';
 
 export type ClinicalRecoveryStatus =
   | 'lesionado'

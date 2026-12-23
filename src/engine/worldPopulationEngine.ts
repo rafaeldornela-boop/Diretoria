@@ -35,40 +35,24 @@ import {
 } from './playerIdentityEngine';
 import { autoPickBestLineup } from './tacticsEngine';
 import { ensurePlayerPhysicalProfile } from './injuryEngine';
+import {
+  isPlayerActive,
+  isSeniorSquadPlayer,
+  isYouthAcademyPlayer,
+} from './playerEligibility';
+export { isPlayerActive, isSeniorSquadPlayer, isYouthAcademyPlayer };
 
 export const DEFAULT_WORLD_SEED = 20260712;
-
-export function isPlayerActive(player: Player | undefined | null): boolean {
-  return Boolean(player && player.careerStatus !== 'retired');
-}
 
 export function isPlayerRetired(player: Player | undefined | null): boolean {
   return Boolean(player && player.careerStatus === 'retired');
 }
-
-export function isYouthAcademyPlayer(player: Player | undefined | null): boolean {
-  return Boolean(
-    player &&
-      player.careerStatus !== 'retired' &&
-      player.squadLevel === 'youth' &&
-      player.clubId !== null,
-  );
-}
-
 export function isUnattachedYouth(player: Player | undefined | null): boolean {
   return Boolean(
     player &&
       player.careerStatus !== 'retired' &&
       player.squadLevel === 'youth' &&
       player.clubId === null,
-  );
-}
-
-export function isSeniorSquadPlayer(player: Player | undefined | null): boolean {
-  return Boolean(
-    player &&
-      player.careerStatus !== 'retired' &&
-      player.squadLevel !== 'youth',
   );
 }
 

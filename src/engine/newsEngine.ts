@@ -8,7 +8,7 @@ import {
 } from '../types/game';
 import { formatMoney } from '../utils/format';
 import { potentialToBand } from './playerIdentityEngine';
-import { isSeniorSquadPlayer } from './worldPopulationEngine';
+import { isSeniorSquadPlayer } from './playerEligibility';
 
 const MAX_NEWS_FEED = 60;
 

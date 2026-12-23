@@ -294,7 +294,7 @@ test('knockout match always resolves winnerClubId and penaltiesScore when tied',
   assert.ok(foundShootout, 'Expected at least one tied knockout to reach penalty shootout');
 });
 
-test('full season runs cleanly and quickly with unified match engine', () => {
+test('full season completes with valid league integrity', () => {
   let state = createNewGameState('flamengo', undefined, { worldSeed: 1234 });
   while (state.currentRound <= state.totalRounds) {
     state = advanceRoundAndSimulateOthers(state);

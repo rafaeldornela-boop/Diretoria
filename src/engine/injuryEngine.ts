@@ -10,7 +10,7 @@ import {
   Player,
   PlayerPhysicalProfile,
 } from '../types/game';
-import { clamp, createSeededRng } from './playerIdentityEngine';
+import { clamp, createSeededRng } from './deterministicRng';
 
 export const ROUNDS_PER_SEASON_INDEX = 32;
 
