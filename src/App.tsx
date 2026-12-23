@@ -66,7 +66,6 @@ import {
 } from './engine/seasonEngine';
 import {
   buyOwnerAsset,
-  createInitialClubStaff,
   hireClubCoach,
   injectOwnerCapital,
   passTorchToHeir,
@@ -78,37 +77,24 @@ import {
   dismissClubCoach,
   dismissClubScout,
   dismissClubStaffMember,
-  ensureStaffMarketState,
   hireClubStaffMember,
   refreshStaffMarket,
 } from './engine/staffMarketEngine';
 import {
-  ensureCoachCompetencies,
-  ensureCoachPersonalityTraits,
-} from './engine/coachDecisionInfrastructure';
-import { migrateInjurySystemState } from './engine/injuryEngine';
-import {
   COACH_CONTACT_ID,
-  createInitialConversations,
   executePresidentConversation,
 } from './engine/presidentConversationEngine';
-import {
-  createInitialNewsFeed,
-  publishBoardStatement,
-} from './engine/newsEngine';
-import { migrateGameStateIdentity } from './engine/playerIdentityEngine';
+import { publishBoardStatement } from './engine/newsEngine';
 import {
   cancelScoutingMission,
   createScoutingMission,
   deepenExistingScoutReport,
-  migrateScoutingState,
   updateScoutingMission,
 } from './engine/scoutingEngine';
 import { isSeniorSquadPlayer } from './engine/worldPopulationEngine';
 import {
   computeClubYouthWeeklyCost,
   getClubYouthPlayers,
-  migrateYouthAcademyState,
   moveYouthPlayerCategory,
   offerYouthContract,
   promoteYouthPlayerToSenior,
@@ -122,7 +108,6 @@ import {
   computeClubCaptureWeeklyCost,
   investInGrassrootsPartnership,
   inviteProspectToTrial,
-  migrateCaptureNetworkState,
   offerAcademySpotToProspect,
   organizeOpenTrial,
   syncClubCaptureNetwork,
@@ -132,15 +117,10 @@ import {
 } from './engine/regionalCaptureEngine';
 import {
   assignYouthTrainingPlan,
-  migrateYouthDevelopmentState,
   startYouthSpecialProgram,
 } from './engine/youthDevelopmentEngine';
 import {
-  migrateFootballEcosystemState,
-} from './engine/footballEcosystemEngine';
-import {
   cancelActiveNegotiation,
-  migrateNegotiationState,
   openOrResumeNegotiation,
   submitClubOffer,
   submitPersonalOffer,
@@ -149,40 +129,30 @@ import {
   declineLoanBuyOption,
   executeLoanAgreement,
   exerciseLoanBuyOption,
-  migrateLoanSystemState,
 } from './engine/loanEngine';
 import {
   advanceChainedDialogueTurn,
   countUrgentBehavioralAlerts,
-  migrateBehavioralSystemState,
   onPlayerJoinedUserClub,
   resolvePersonalLeaveRequest,
   startChainedDialogue,
 } from './engine/playerBehaviorEngine';
 import {
   countPendingMarketDecisions,
-  migrateAutonomousMarketState,
   recordUserMarketMove,
   respondToIncomingOffer,
   respondToMarketAgentPitch,
 } from './engine/autonomousMarketEngine';
 import {
   CLUB_PRESIDENT_CONTACT_ID,
-  migrateClubPresidentState,
   recordPresidentInstitutionalDecision,
 } from './ai/presidentAI';
-import { migratePlayerAIDialoguesState } from './ai/playerAI';
 import { migrateStaffAIState } from './ai/staffAI';
-import {
-  migratePressAIState,
-  recordOfficialBoardStatementInPressMemory,
-} from './ai/pressAI';
-import { migrateGovernanceState } from './engine/governanceEngine';
+import { recordOfficialBoardStatementInPressMemory } from './ai/pressAI';
 import {
   applyCEOSeasonPlan,
   approveAndStartStrategicProject,
   cancelStrategicProject,
-  ensureFinancialGovernanceFields,
   executeAuthorizedBudgetReallocation,
   executeAuthorizedFacilityUpgrade,
   executeAuthorizedYouthInvestment,
@@ -231,205 +201,12 @@ import {
   getBlockingUrgentCEODecisions,
   type CEOPendingDecisionItem,
 } from './engine/ceoCabinetEngine';
-
-const STORAGE_KEY = 'tatica_pro_3d_save_v2';
-const IDB_NAME = 'diretoria_saves_db';
-const IDB_STORE = 'saves';
-
-function migrateParsedSave(parsed: GameState | null | undefined): GameState | null {
-  try {
-    if (
-      parsed &&
-      parsed.clubs &&
-      parsed.players &&
-      parsed.userClubId &&
-      parsed.town &&
-      parsed.owner &&
-      Array.isArray(parsed.cups)
-    ) {
-      const club = parsed.clubs[parsed.userClubId];
-      const isLowerTier = club?.leagueId === 'br_d' || club?.leagueId === 'br_c';
-      if (
-        (!Array.isArray(parsed.owner.staff) || parsed.owner.staff.length === 0) &&
-        (!Array.isArray(parsed.owner.vacantStaffRoles) || parsed.owner.vacantStaffRoles.length === 0)
-      ) {
-        parsed.owner.staff = createInitialClubStaff(
-          isLowerTier,
-          `${parsed.userClubId}_${parsed.worldSeed ?? 2026}`,
-          [parsed.owner.name, parsed.owner.coach?.name].filter(Boolean),
-          club?.reputation,
-        );
-      }
-      if (parsed.owner.coach) {
-        if (parsed.owner.coach.trust === undefined) {
-          parsed.owner.coach.trust = 76;
-        }
-        parsed.owner.coach = ensureCoachPersonalityTraits(
-          ensureCoachCompetencies(parsed.owner.coach),
-        );
-      }
-      if (!parsed.playerTrust) {
-        parsed.playerTrust = {};
-      }
-      if (!parsed.conversations) {
-        parsed.conversations = createInitialConversations(parsed);
-      }
-      if (!Array.isArray(parsed.newsFeed) || parsed.newsFeed.length === 0) {
-        parsed.newsFeed = createInitialNewsFeed(parsed);
-      }
-      const migrated = ensureStaffMarketState(
-        ensureFinancialGovernanceFields(
-          migrateGovernanceState(
-            migratePressAIState(
-              migrateStaffAIState(
-                migratePlayerAIDialoguesState(
-                  migrateClubPresidentState(
-                    migrateAutonomousMarketState(
-                      migrateBehavioralSystemState(
-                        migrateLoanSystemState(
-                          migrateNegotiationState(
-                            migrateScoutingState(
-                              migrateFootballEcosystemState(
-                                migrateYouthDevelopmentState(
-                                  migrateCaptureNetworkState(
-                                    migrateYouthAcademyState(
-                                      migrateInjurySystemState(migrateGameStateIdentity(parsed)),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-      if (
-        migrated.currentRound > 1 &&
-        migrated.governance &&
-        migrated.governance.seasonPlanCompletedSeason === undefined
-      ) {
-        return {
-          ...migrated,
-          governance: {
-            ...migrated.governance,
-            seasonPlanCompletedSeason: migrated.season,
-          },
-        };
-      }
-      return migrated;
-    }
-  } catch {
-    return null;
-  }
-  return null;
-}
-
-function readLegacyLocalSave(): GameState | null {
-  try {
-    if (typeof localStorage === 'undefined') return null;
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return null;
-    return migrateParsedSave(JSON.parse(raw) as GameState);
-  } catch {
-    return null;
-  }
-}
-
-function openSaveDatabase(): Promise<IDBDatabase | null> {
-  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
-  return new Promise((resolve) => {
-    try {
-      const req = indexedDB.open(IDB_NAME, 1);
-      req.onupgradeneeded = () => {
-        const db = req.result;
-        if (!db.objectStoreNames.contains(IDB_STORE)) {
-          db.createObjectStore(IDB_STORE);
-        }
-      };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
-    } catch {
-      resolve(null);
-    }
-  });
-}
-
-async function readSaveFromIndexedDB(): Promise<GameState | null> {
-  const db = await openSaveDatabase();
-  if (!db) return null;
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(IDB_STORE, 'readonly');
-      const store = tx.objectStore(IDB_STORE);
-      const getReq = store.get(STORAGE_KEY);
-      getReq.onsuccess = () => {
-        const raw = getReq.result as GameState | undefined;
-        resolve(migrateParsedSave(raw));
-      };
-      getReq.onerror = () => resolve(null);
-      tx.oncomplete = () => db.close();
-      tx.onerror = () => {
-        db.close();
-        resolve(null);
-      };
-    } catch {
-      db.close();
-      resolve(null);
-    }
-  });
-}
-
-async function writeSaveToIndexedDB(state: GameState): Promise<boolean> {
-  const db = await openSaveDatabase();
-  if (!db) return false;
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(IDB_STORE, 'readwrite');
-      const store = tx.objectStore(IDB_STORE);
-      const putReq = store.put(state, STORAGE_KEY);
-      putReq.onerror = () => resolve(false);
-      tx.oncomplete = () => {
-        db.close();
-        resolve(true);
-      };
-      tx.onerror = () => {
-        db.close();
-        resolve(false);
-      };
-    } catch {
-      db.close();
-      resolve(false);
-    }
-  });
-}
-
-async function persistSaveState(state: GameState): Promise<void> {
-  const okIdb = await writeSaveToIndexedDB(state);
-  if (okIdb) {
-    try {
-      if (typeof localStorage !== 'undefined') {
-        localStorage.removeItem(STORAGE_KEY);
-      }
-    } catch {
-      // Ignore storage errors
-    }
-    return;
-  }
-  try {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    }
-  } catch {
-    // Ignore storage quota errors
-  }
-}
+import {
+  persistSaveState,
+  readLegacyLocalSave,
+  readSaveFromIndexedDB,
+  writeSaveToIndexedDB,
+} from './engine/savePersistence';
 
 export default function App() {
   const isAutostart =
