@@ -1043,6 +1043,7 @@ function generateIncomingOffersForUser(
   strategies: Record<string, ClubMarketStrategy>,
   rng: () => number,
   maxNewOffers: number,
+  precomputedWagesByClub?: Map<string, number>,
 ): {
   offers: IncomingTransferOffer[];
   cooldowns: Record<string, number>;
@@ -1103,6 +1104,8 @@ function generateIncomingOffersForUser(
     .slice(0, 8);
 
   const aiClubs = Object.values(state.clubs).filter((c) => c.id !== userClub.id);
+  const wagesByClub = precomputedWagesByClub ?? computeAllClubsEffectiveWeeklyWages(state.players);
+  const userWeeklyWages = wagesByClub.get(userClub.id) ?? 0;
   let created = 0;
 
   for (const target of candidateTargets) {
@@ -1110,7 +1113,7 @@ function generateIncomingOffersForUser(
     const isAttracting = target.isTransferListed || target.transferRequested || target.contractYears <= 1;
     if (!isAttracting && rng() > 0.38) continue;
 
-    const val = computeMarketValuation(state, target, userClub);
+    const val = computeMarketValuation(state, target, userClub, userWeeklyWages);
     const targetSector = positionToSector(target.position);
     const isYoungLoanCandidate =
       target.age <= 21 &&
@@ -1126,7 +1129,9 @@ function generateIncomingOffersForUser(
       if (getClubRivalryLevel(userClub, buyer) >= 2 && !target.transferRequested && rng() < 0.75) {
         return false;
       }
-      const strat = strategies[buyer.id] || evaluateClubMarketStrategy(state, buyer.id, bSquad);
+      const strat =
+        strategies[buyer.id] ||
+        evaluateClubMarketStrategy(state, buyer.id, bSquad, wagesByClub.get(buyer.id) ?? 0);
       if (!strat || strat.financialHealth === 'critica') return false;
 
       if (isYoungLoanCandidate) {
@@ -1149,7 +1154,14 @@ function generateIncomingOffersForUser(
 
     if (eligibleBuyers.length === 0) continue;
     const buyer = eligibleBuyers[Math.floor(rng() * eligibleBuyers.length)];
-    const buyerStrat = strategies[buyer.id] || evaluateClubMarketStrategy(state, buyer.id, seniorByClub.get(buyer.id));
+    const buyerStrat =
+      strategies[buyer.id] ||
+      evaluateClubMarketStrategy(
+        state,
+        buyer.id,
+        seniorByClub.get(buyer.id),
+        wagesByClub.get(buyer.id) ?? 0,
+      );
     const cdKey = `${buyer.id}|${target.id}`;
     nextCooldowns[cdKey] = currentAbs + 5;
 
@@ -1572,6 +1584,16 @@ export function advanceAutonomousMarketRound(
     if (st) nextStrategies[cid] = st;
   }
 
+  let roundWagesByClub = wagesByClub;
+  let roundWagesDirty = false;
+  const getRoundClubWeeklyWages = (clubId: string): number => {
+    if (roundWagesDirty) {
+      roundWagesByClub = computeAllClubsEffectiveWeeklyWages(working.players);
+      roundWagesDirty = false;
+    }
+    return roundWagesByClub.get(clubId) ?? 0;
+  };
+
   const movedThisRoundPlayerIds = new Set<string>();
   const modifiedLineupClubIds = new Set<string>();
 
@@ -1602,6 +1624,7 @@ export function advanceAutonomousMarketRound(
             ...working,
             players: { ...working.players, [p.id]: renewed },
           };
+          roundWagesDirty = true;
           squad[i] = renewed;
           movedThisRoundPlayerIds.add(p.id);
           nextMoves = appendWorldMove(nextMoves, {
@@ -1647,6 +1670,7 @@ export function advanceAutonomousMarketRound(
             ...working,
             players: { ...working.players, [p.id]: released },
           };
+          roundWagesDirty = true;
           squad.splice(i, 1);
           modifiedLineupClubIds.add(cid);
           movedThisRoundPlayerIds.add(p.id);
@@ -1699,6 +1723,7 @@ export function advanceAutonomousMarketRound(
         const prom = promoteYouthPlayerToSenior(working, topKid.id);
         if (prom.ok) {
           working = prom.state;
+          roundWagesDirty = true;
           rep.resolved = true;
           const promotedP = working.players[topKid.id];
           if (promotedP) {
@@ -1797,6 +1822,7 @@ export function advanceAutonomousMarketRound(
         addToBuyerBenchIfRoom: false,
       });
       working = res.state;
+      roundWagesDirty = true;
       const signed = working.players[match.id];
       if (signed) {
         squad.push(signed);
@@ -1905,7 +1931,12 @@ export function advanceAutonomousMarketRound(
         if (target && target.clubId) {
           const seller = working.clubs[target.clubId];
           const sellerSquad = seniorByClub.get(seller.id) || [];
-          const val = computeMarketValuation(working, target, seller);
+          const val = computeMarketValuation(
+            working,
+            target,
+            seller,
+            getRoundClubWeeklyWages(seller.id),
+          );
           const sellerIsStarter = seller.tactics.starterIds.includes(target.id);
 
           // Seller willingness: protect core starters unless big fee, distress, listed, or expiring
@@ -1958,6 +1989,7 @@ export function advanceAutonomousMarketRound(
                 addToBuyerBenchIfRoom: false,
               });
               working = res.state;
+              roundWagesDirty = true;
               const movedP = working.players[target.id];
               const idxOld = sellerSquad.findIndex((x) => x.id === target.id);
               if (idxOld >= 0) sellerSquad.splice(idxOld, 1);
@@ -2047,7 +2079,12 @@ export function advanceAutonomousMarketRound(
 
         if (loanCand && loanCand.clubId) {
           const seller = working.clubs[loanCand.clubId];
-          const val = computeMarketValuation(working, loanCand, seller);
+          const val = computeMarketValuation(
+            working,
+            loanCand,
+            seller,
+            getRoundClubWeeklyWages(seller.id),
+          );
           const loanTerms: LoanOfferTerms = {
             type: rng() < 0.45 ? 'opcao_compra' : 'simples',
             durationSeasons: 1,
@@ -2075,6 +2112,7 @@ export function advanceAutonomousMarketRound(
             });
             if (loanRes.ok) {
               working = loanRes.state;
+              roundWagesDirty = true;
               const sellerArr = seniorByClub.get(seller.id);
               if (sellerArr) {
                 const idx = sellerArr.findIndex((x) => x.id === loanCand.id);
@@ -2157,12 +2195,17 @@ export function advanceAutonomousMarketRound(
     },
   };
 
+  if (roundWagesDirty) {
+    roundWagesByClub = computeAllClubsEffectiveWeeklyWages(working.players);
+    roundWagesDirty = false;
+  }
   const offerRes = generateIncomingOffersForUser(
     working,
     seniorByClub,
     nextStrategies,
     rng,
     winStatus.isOpen ? 1 : 0,
+    roundWagesByClub,
   );
   const pitchRes = generateMarketAgentPitchesForUser(
     working,

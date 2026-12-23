@@ -1409,6 +1409,35 @@ export function evaluateFormationCompatibilityDetailed(
   );
 }
 
+function getCachedFormationAssignmentFromCandidates(
+  candidates: readonly {
+    id: string;
+    position: Position;
+    secondaryPositions?: readonly Position[];
+    positionFamiliarity?: Partial<Record<Position, number>>;
+    overall?: number;
+    slotIndex: number;
+    slotPos: Position;
+    role: PlayerRole;
+  }[],
+  formation: FormationKey,
+  cache?: Map<string, FormationAssignmentEvaluation>,
+): FormationAssignmentEvaluation {
+  if (!cache) {
+    return evaluateFormationAssignment(candidates, formation);
+  }
+  let key = formation;
+  for (let i = 0; i < candidates.length; i++) {
+    const p = candidates[i];
+    key += `|${p.id}:${p.slotIndex}:${p.slotPos}:${p.role}:${p.position}:${p.overall ?? ''}`;
+  }
+  const hit = cache.get(key);
+  if (hit) return hit;
+  const computed = evaluateFormationAssignment(candidates, formation);
+  cache.set(key, computed);
+  return computed;
+}
+
 function getCachedFormationCompatibilityDetailed(
   activePlayers: readonly CoachPerceivedPlayer[],
   formation: FormationKey,
@@ -2163,7 +2192,11 @@ function findBestReorganizingStrategicSub(params: {
         }
 
         const isFormationShift = targetFormation !== currentFormation;
-        const evalRes = evaluateFormationAssignment(postSubPlayers, targetFormation);
+        const evalRes = getCachedFormationAssignmentFromCandidates(
+          postSubPlayers,
+          targetFormation,
+          formationEvalCache,
+        );
         if (evalRes.assignments.length !== postSubPlayers.length) continue;
 
         const inAssign = evalRes.assignments.find((a) => a.playerId === inPlayer.playerId);

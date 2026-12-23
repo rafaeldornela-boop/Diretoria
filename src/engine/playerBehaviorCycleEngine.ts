@@ -1162,7 +1162,7 @@ export function advanceBehavioralRound(state: GameState, completedRound: number)
     },
   };
 
-  return processAutonomousDepartmentLeaveRequests(nextState, completedRound);
+  return processAutonomousDepartmentLeaveRequests(nextState, completedRound, true);
 }
 
 

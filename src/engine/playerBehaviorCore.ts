@@ -641,7 +641,8 @@ export function migrateBehavioralSystemState(state: GameState): GameState {
   const userSeniorPlayers: Player[] = [];
   const userYouthPlayers: Player[] = [];
 
-  for (const [id, p] of Object.entries(nextPlayers)) {
+  for (const id in nextPlayers) {
+    const p = nextPlayers[id];
     if (p.clubId === state.userClubId && isPlayerActive(p)) {
       const hydrated = ensurePlayerBehaviorProfile(
         p,

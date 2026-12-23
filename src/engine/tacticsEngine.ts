@@ -232,11 +232,35 @@ export function evaluatePositionalFit(
   };
 }
 
+export function computePositionFitFactorFast(
+  playerOrPos: Position | PositionalFitProfile,
+  slotPos: Position,
+): number {
+  const playerPos: Position = typeof playerOrPos === 'string' ? playerOrPos : playerOrPos.position;
+  if (playerPos === slotPos) return 1.0;
+  if ((playerPos === 'GOL') !== (slotPos === 'GOL')) return 0.45;
+
+  if (typeof playerOrPos !== 'string') {
+    const explicitFam = playerOrPos.positionFamiliarity?.[slotPos];
+    if (typeof explicitFam === 'number') {
+      return Math.max(0.75, Math.min(0.98, 0.62 + (explicitFam / 100) * 0.37));
+    }
+    if (playerOrPos.secondaryPositions?.includes(slotPos)) return 0.92;
+  }
+
+  const compat = POSITION_COMPATIBILITY[slotPos];
+  if (!compat) return 0.72;
+  const idx = compat.indexOf(playerPos);
+  if (idx === 1) return 0.92;
+  if (idx > 1) return 0.84;
+  return 0.72;
+}
+
 export function getPositionFitFactor(
   playerOrPos: Position | Player,
   slotPos: Position,
 ): number {
-  return evaluatePositionalFit(playerOrPos, slotPos).fitFactor;
+  return computePositionFitFactorFast(playerOrPos, slotPos);
 }
 
 export function getAdjustedSlotCoordinates(
@@ -448,10 +472,25 @@ export function autoPickBestLineup(
   return { starterIds: starterIds.filter(Boolean), benchIds };
 }
 
-export function computeTacticalMetrics(
+export interface TacticalMetricsBase {
+  atkAvg: number;
+  midAvg: number;
+  defAvg: number;
+  fitSum: number;
+  paceAvgOffset: number;
+  roleAtkMod: number;
+  roleMidMod: number;
+  roleDefMod: number;
+  rolePressMod: number;
+  roleWidthMod: number;
+  outfieldBaseX: number[];
+  outfieldIsGk: boolean[];
+}
+
+export function precomputeTacticalMetricsBase(
   tactics: TacticsConfig,
   playersMap: Record<string, Player>,
-): TacticalMetrics {
+): TacticalMetricsBase {
   const slots = FORMATION_SLOTS[tactics.formation];
   let atkSum = 0;
   let atkCount = 0;
@@ -466,19 +505,21 @@ export function computeTacticalMetrics(
   let roleDefMod = 0;
   let rolePressMod = 0;
   let roleWidthMod = 0;
+  const outfieldBaseX = new Array<number>(Math.max(0, slots.length - 1));
+  const outfieldIsGk = new Array<boolean>(Math.max(0, slots.length - 1));
 
-  const coords: Array<{ x: number; y: number }> = [];
-
-  slots.forEach((slot, idx) => {
+  for (let idx = 0; idx < slots.length; idx++) {
+    const slot = slots[idx];
+    if (idx >= 1) {
+      outfieldBaseX[idx - 1] = slot.x;
+      outfieldIsGk[idx - 1] = slot.position === 'GOL';
+    }
     const pid = tactics.starterIds[idx];
     const player = pid ? playersMap[pid] : undefined;
+    if (!player || player.careerStatus === 'retired') continue;
+
     const assignedRole = tactics.slotRoles?.[idx] || slot.defaultRole;
-    const adj = getAdjustedSlotCoordinates(slot, tactics);
-    coords.push(adj);
-
-    if (!player || player.careerStatus === 'retired') return;
-
-    const fit = getPositionFitFactor(player, slot.position);
+    const fit = computePositionFitFactorFast(player, slot.position);
     fitSum += fit * 100;
     const moraleFactor = 0.92 + (player.morale / 100) * 0.1;
     const fitnessFactor = 0.85 + (player.fitness / 100) * 0.15;
@@ -486,7 +527,6 @@ export function computeTacticalMetrics(
     const effOvr = player.overall * fit * moraleFactor * fitnessFactor * leadershipBoost;
     paceSum += player.attributes.pace;
 
-    // Incorporate individual tactical role effects so role adjustments update live metrics
     switch (assignedRole) {
       case 'Lateral Ofensivo':
         roleAtkMod += 0.9;
@@ -574,7 +614,62 @@ export function computeTacticalMetrics(
       defSum += effOvr * 0.62 + defAttr * 0.38 + defProfileBonus;
       defCount++;
     }
-  });
+  }
+
+  return {
+    atkAvg: atkCount ? atkSum / atkCount : 68,
+    midAvg: midCount ? midSum / midCount : 68,
+    defAvg: defCount ? defSum / defCount : 68,
+    fitSum,
+    paceAvgOffset: (paceSum / 11 - 70) * 0.25,
+    roleAtkMod,
+    roleMidMod,
+    roleDefMod,
+    rolePressMod,
+    roleWidthMod,
+    outfieldBaseX,
+    outfieldIsGk,
+  };
+}
+
+export function computeCompactnessFromBase(
+  base: TacticalMetricsBase,
+  mentality: TacticsConfig['mentality'],
+  defensiveLine: TacticsConfig['defensiveLine'],
+): number {
+  const lineShift = defensiveLine === 'alta' ? 7 : defensiveLine === 'baixa' ? -7 : 0;
+  const mentalityShift =
+    mentality === 'pressao_total'
+      ? 8
+      : mentality === 'ofensiva'
+        ? 4
+        : mentality === 'defensiva'
+          ? -6
+          : 0;
+  const totalShift = lineShift * 0.65 + mentalityShift * 0.75;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  const xs = base.outfieldBaseX;
+  const gks = base.outfieldIsGk;
+  for (let i = 0; i < xs.length; i++) {
+    const x = gks[i] ? xs[i] : Math.max(14, Math.min(91, xs[i] + totalShift));
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+  }
+  const spreadX = maxX - minX;
+  return Math.min(98, Math.max(40, Math.round(115 - spreadX * 0.75)));
+}
+
+export function computeTacticalMetrics(
+  tactics: TacticsConfig,
+  playersMap: Record<string, Player>,
+): TacticalMetrics {
+  const slots = FORMATION_SLOTS[tactics.formation];
+  const base = precomputeTacticalMetricsBase(tactics, playersMap);
+  const coords: Array<{ x: number; y: number }> = new Array(slots.length);
+  for (let idx = 0; idx < slots.length; idx++) {
+    coords[idx] = getAdjustedSlotCoordinates(slots[idx], tactics);
+  }
 
   const mentalityAtkMod =
     tactics.mentality === 'pressao_total'
@@ -603,8 +698,8 @@ export function computeTacticalMetrics(
       Math.round(
         (tactics.pressing === 'gegenpress' ? 86 : tactics.pressing === 'padrao' ? 64 : 44) +
           (tactics.defensiveLine === 'alta' ? 7 : tactics.defensiveLine === 'baixa' ? -8 : 0) +
-          (paceSum / 11 - 70) * 0.25 +
-          rolePressMod,
+          base.paceAvgOffset +
+          base.rolePressMod,
       ),
     ),
   );
@@ -619,25 +714,25 @@ export function computeTacticalMetrics(
     Math.max(
       42,
       Math.round(
-        (tactics.width === 'larga' ? 88 : tactics.width === 'estreita' ? 54 : 71) + roleWidthMod,
+        (tactics.width === 'larga' ? 88 : tactics.width === 'estreita' ? 54 : 71) + base.roleWidthMod,
       ),
     ),
   );
 
   const attackPower = Math.min(
     99,
-    Math.max(40, Math.round((atkCount ? atkSum / atkCount : 68) + mentalityAtkMod + roleAtkMod)),
+    Math.max(40, Math.round(base.atkAvg + mentalityAtkMod + base.roleAtkMod)),
   );
   const midfieldControl = Math.min(
     99,
-    Math.max(40, Math.round((midCount ? midSum / midCount : 68) + passingMidMod + roleMidMod)),
+    Math.max(40, Math.round(base.midAvg + passingMidMod + base.roleMidMod)),
   );
   const defenseSolidity = Math.min(
     99,
-    Math.max(40, Math.round((defCount ? defSum / defCount : 68) + mentalityDefMod + roleDefMod)),
+    Math.max(40, Math.round(base.defAvg + mentalityDefMod + base.roleDefMod)),
   );
 
-  const tacticalFit = Math.round(fitSum / 11);
+  const tacticalFit = Math.round(base.fitSum / 11);
   const expectedPossession = Math.min(
     72,
     Math.max(
@@ -746,6 +841,31 @@ for (let i = 0; i < MAX_SLOTS_SUPPORTED; i++) {
   BIT_INDEX[1 << i] = i;
 }
 
+const FORMATION_GK_META: Partial<
+  Record<FormationKey, { gkSlotIdx: number; nonGkSlots: FormationSlot[]; hasSingleGkSlot: boolean }>
+> = {};
+for (const key of Object.keys(FORMATION_SLOTS) as FormationKey[]) {
+  const fSlots = FORMATION_SLOTS[key];
+  let gkCount = 0;
+  let gkSlotIdx = -1;
+  const nonGkSlots: FormationSlot[] = [];
+  for (let i = 0; i < fSlots.length; i++) {
+    if (fSlots[i].position === 'GOL') {
+      gkCount++;
+      if (gkSlotIdx < 0) gkSlotIdx = i;
+    } else {
+      nonGkSlots.push(fSlots[i]);
+    }
+  }
+  FORMATION_GK_META[key] = {
+    gkSlotIdx,
+    nonGkSlots,
+    hasSingleGkSlot: gkCount === 1 && gkSlotIdx >= 0,
+  };
+}
+
+const HEURISTIC_ASSIGN_SCRATCH = new Int8Array(MAX_SLOTS_SUPPORTED);
+
 /**
  * Shared, globally optimal, deterministic assignment of active on-pitch players (n <= 11)
  * to distinct slots of `targetFormation` (m = 11) via exact bitmask DP.
@@ -766,7 +886,7 @@ export function computeOptimalFormationAssignmentsFromProfiles(
   }
 
   // Deduplicate defensively by player ID (first occurrence wins after deterministic sort)
-  const sorted = [...activePlayers].sort((a, b) => {
+  const sorted = activePlayers.slice().sort((a, b) => {
     const aGk = a.position === 'GOL' || a.slotPos === 'GOL' ? 0 : 1;
     const bGk = b.position === 'GOL' || b.slotPos === 'GOL' ? 0 : 1;
     if (aGk !== bGk) return aGk - bGk;
@@ -775,11 +895,17 @@ export function computeOptimalFormationAssignmentsFromProfiles(
   });
 
   const ordered: FormationAssignmentCandidate[] = [];
-  const seenIds = new Set<string>();
-  for (const cand of sorted) {
-    if (seenIds.has(cand.id)) continue;
-    seenIds.add(cand.id);
-    ordered.push(cand);
+  for (let i = 0; i < sorted.length; i++) {
+    const cand = sorted[i];
+    const cid = cand.id;
+    let dup = false;
+    for (let j = 0; j < ordered.length; j++) {
+      if (ordered[j].id === cid) {
+        dup = true;
+        break;
+      }
+    }
+    if (!dup) ordered.push(cand);
   }
 
   const m = slots.length;
@@ -789,32 +915,39 @@ export function computeOptimalFormationAssignmentsFromProfiles(
   // Fast exact path: when there is a single GOL slot and a single natural GOL candidate,
   // locking them guarantees the exact same global optimum (gkAlignment penalty is -1.0)
   // while halving DP states from 2^11 (2048) to 2^10 (1024).
-  const gkSlotIdx = slots.findIndex((s) => s.position === 'GOL');
-  const gkCandidates = ordered.filter((p) => p.position === 'GOL');
-  const canLockGk =
-    gkSlotIdx >= 0 &&
-    gkCandidates.length === 1 &&
-    slots.filter((s) => s.position === 'GOL').length === 1;
+  const gkMeta = FORMATION_GK_META[targetFormation];
+  let gkCount = 0;
+  let singleGk: FormationAssignmentCandidate | null = null;
+  if (gkMeta?.hasSingleGkSlot) {
+    for (let i = 0; i < ordered.length; i++) {
+      if (ordered[i].position === 'GOL') {
+        gkCount++;
+        singleGk = ordered[i];
+        if (gkCount > 1) break;
+      }
+    }
+  }
+  const canLockGk = Boolean(gkMeta?.hasSingleGkSlot && gkCount === 1 && singleGk);
 
   const fixedAssignments: FormationSlotAssignment[] = [];
-  const dpPlayers = canLockGk
-    ? ordered.filter((p) => p.position !== 'GOL')
-    : ordered;
-  const dpSlots = canLockGk
-    ? slots.filter((_, idx) => idx !== gkSlotIdx)
-    : slots;
+  let dpPlayers = ordered;
+  let dpSlots = slots;
 
-  if (canLockGk) {
-    const gk = gkCandidates[0];
-    const slot = slots[gkSlotIdx];
-    const role: PlayerRole = isRoleCompatibleWithPosition(gk.role, slot.position)
-      ? gk.role
+  if (canLockGk && gkMeta && singleGk) {
+    dpPlayers = [];
+    for (let i = 0; i < ordered.length; i++) {
+      if (ordered[i] !== singleGk) dpPlayers.push(ordered[i]);
+    }
+    dpSlots = gkMeta.nonGkSlots;
+    const slot = slots[gkMeta.gkSlotIdx];
+    const role: PlayerRole = isRoleCompatibleWithPosition(singleGk.role, slot.position)
+      ? singleGk.role
       : slot.defaultRole;
     fixedAssignments.push({
       slotIndex: slot.slotIndex,
-      playerId: gk.id,
+      playerId: singleGk.id,
       role,
-      fitFactor: evaluatePositionalFit(gk, slot.position).fitFactor,
+      fitFactor: computePositionFitFactorFast(singleGk, slot.position),
     });
   }
 
@@ -836,7 +969,7 @@ export function computeOptimalFormationAssignmentsFromProfiles(
     let maxInRow = -Infinity;
     for (let si = 0; si < dm; si++) {
       const slot = dpSlots[si];
-      const fit = evaluatePositionalFit(p, slot.position).fitFactor;
+      const fit = computePositionFitFactorFast(p, slot.position);
       const gkAlignment = isGk === (slot.position === 'GOL') ? 0 : -1.0;
       const keepPosBonus = slot.position === p.slotPos ? 0.02 : 0;
       const keepRoleBonus = isRoleCompatibleWithPosition(p.role, slot.position) ? 0.01 : 0;
@@ -853,11 +986,12 @@ export function computeOptimalFormationAssignmentsFromProfiles(
     suffixMax[pi] = suffixMax[pi + 1] + rowMax[pi];
   }
 
-  // Exact feasible greedy lower bound (guaranteed <= global optimum).
+  // Exact feasible greedy + 2-opt lower bound (guaranteed <= global optimum).
   // Any DP path whose upper bound falls below (lowerBound - 1e-9) cannot reach
   // the optimum or participate in a 1e-12 tie-break.
+  const hAssign = useScratch ? HEURISTIC_ASSIGN_SCRATCH : new Int8Array(dn);
   let greedyUsedMask = 0;
-  let greedyScore = 0;
+  let heuristicScore = 0;
   for (let pi = 0; pi < dn; pi++) {
     const rowOffset = pi * dm;
     let bestS = -1;
@@ -871,9 +1005,52 @@ export function computeOptimalFormationAssignmentsFromProfiles(
       }
     }
     greedyUsedMask |= 1 << bestS;
-    greedyScore += bestVal;
+    hAssign[pi] = bestS;
+    heuristicScore += bestVal;
   }
-  const pruneFloor = greedyScore - 1e-9;
+  for (let pass = 0; pass < 6; pass++) {
+    let improved = false;
+    for (let i = 0; i < dn; i++) {
+      const si = hAssign[i];
+      const offI = i * dm;
+      for (let j = i + 1; j < dn; j++) {
+        const sj = hAssign[j];
+        const offJ = j * dm;
+        const delta =
+          scoreFlat[offI + sj] + scoreFlat[offJ + si] - (scoreFlat[offI + si] + scoreFlat[offJ + sj]);
+        if (delta > 1e-12) {
+          hAssign[i] = sj;
+          hAssign[j] = si;
+          heuristicScore += delta;
+          improved = true;
+          break;
+        }
+      }
+    }
+    if (!improved) break;
+  }
+  if (dn < dm) {
+    for (let i = 0; i < dn; i++) {
+      const si = hAssign[i];
+      const offI = i * dm;
+      let curVal = scoreFlat[offI + si];
+      let bestFree = -1;
+      for (let s = 0; s < dm; s++) {
+        if ((greedyUsedMask & (1 << s)) !== 0) continue;
+        const v = scoreFlat[offI + s];
+        if (v > curVal + 1e-12) {
+          curVal = v;
+          bestFree = s;
+        }
+      }
+      if (bestFree >= 0) {
+        heuristicScore += curVal - scoreFlat[offI + si];
+        greedyUsedMask = (greedyUsedMask & ~(1 << si)) | (1 << bestFree);
+        hAssign[i] = bestFree;
+      }
+    }
+  }
+  const pruneFloor = heuristicScore - 1e-9;
 
   const totalStates = 1 << dm;
   const fullMask = totalStates - 1;
@@ -965,10 +1142,7 @@ export function evaluateFormationAssignment(
   }
 
   const assignments = computeOptimalFormationAssignmentsFromProfiles(activePlayers, targetFormation);
-  const byId = new Map<string, FormationAssignmentCandidate>();
-  for (const p of activePlayers) {
-    if (!byId.has(p.id)) byId.set(p.id, p);
-  }
+  const apLen = activePlayers.length;
 
   let fitSum = 0;
   let weightSum = 0;
@@ -977,8 +1151,16 @@ export function evaluateFormationAssignment(
   let roleKeptCount = 0;
   let posKeptCount = 0;
 
-  for (const a of assignments) {
-    const p = byId.get(a.playerId);
+  for (let i = 0; i < assignments.length; i++) {
+    const a = assignments[i];
+    const aid = a.playerId;
+    let p: FormationAssignmentCandidate | undefined;
+    for (let j = 0; j < apLen; j++) {
+      if (activePlayers[j].id === aid) {
+        p = activePlayers[j];
+        break;
+      }
+    }
     const slot = slots[a.slotIndex];
     const ovr = p?.overall !== undefined && p.overall > 0 ? p.overall : 70;
     fitSum += a.fitFactor;

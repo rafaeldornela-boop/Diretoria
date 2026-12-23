@@ -31,12 +31,14 @@ import {
   FormationSlot,
   FormationSlotAssignment,
   autoPickBestLineup,
+  computeCompactnessFromBase,
   computeOptimalFormationAssignmentsFromProfiles,
   computeTacticalMetrics,
   evaluatePositionalFit,
   getAdjustedSlotCoordinates,
   getPositionFitFactor,
   isRoleCompatibleWithPosition,
+  precomputeTacticalMetricsBase,
 } from './tacticsEngine';
 export type { FormationSlotAssignment } from './tacticsEngine';
 import { isPlayerActive, isSeniorSquadPlayer } from './worldPopulationEngine';
@@ -410,11 +412,10 @@ export function evalTacticalDistribution<K extends TacticalAdjustableField>(
   valueFn: (value: TacticsConfig[K]) => number,
 ): number {
   let total = 0;
-  for (const [key, weight] of Object.entries(distribution) as Array<
-    [TacticsConfig[K], number | undefined]
-  >) {
+  for (const key in distribution) {
+    const weight = distribution[key as TacticsConfig[K]];
     if (typeof weight === 'number' && Number.isFinite(weight) && weight > 0) {
-      total += valueFn(key) * weight;
+      total += valueFn(key as TacticsConfig[K]) * weight;
     }
   }
   return total;
@@ -435,11 +436,10 @@ function getNormalizedDistributionEntries<K extends TacticalAdjustableField>(
   const raw: Array<[TacticsConfig[K], number]> = [];
   let sum = 0;
 
-  for (const [key, weight] of Object.entries(distribution) as Array<
-    [TacticsConfig[K], number | undefined]
-  >) {
+  for (const key in distribution) {
+    const weight = distribution[key as TacticsConfig[K]];
     if (typeof weight === 'number' && Number.isFinite(weight) && weight > WEIGHT_EPSILON) {
-      raw.push([key, weight]);
+      raw.push([key as TacticsConfig[K], weight]);
       sum += weight;
     }
   }
@@ -448,7 +448,10 @@ function getNormalizedDistributionEntries<K extends TacticalAdjustableField>(
     return [[fallback, 1.0]];
   }
 
-  return raw.map(([key, weight]) => [key, weight / sum]);
+  for (let i = 0; i < raw.length; i++) {
+    raw[i][1] /= sum;
+  }
+  return raw;
 }
 
 export interface EffectiveTacticalMetrics {
@@ -494,6 +497,9 @@ export function computeEffectiveTacticalMetrics(
     baseTactics.passingStyle,
   );
 
+  const base = precomputeTacticalMetricsBase(baseTactics, players);
+  const compactnessByKey = new Map<string, number>();
+
   let attackPower = 0;
   let midfieldControl = 0;
   let defenseSolidity = 0;
@@ -503,36 +509,75 @@ export function computeEffectiveTacticalMetrics(
   let totalWeight = 0;
 
   for (const [mentality, wm] of mentalityEntries) {
+    const mentalityAtkMod =
+      mentality === 'pressao_total'
+        ? 9
+        : mentality === 'ofensiva'
+          ? 5
+          : mentality === 'defensiva'
+            ? -6
+            : 0;
+    const mentalityDefMod =
+      mentality === 'defensiva'
+        ? 7
+        : mentality === 'pressao_total'
+          ? -7
+          : mentality === 'ofensiva'
+            ? -3
+            : 0;
+    const mAtk = Math.min(99, Math.max(40, Math.round(base.atkAvg + mentalityAtkMod + base.roleAtkMod)));
+    const mDef = Math.min(99, Math.max(40, Math.round(base.defAvg + mentalityDefMod + base.roleDefMod)));
+
     for (const [pressing, wp] of pressingEntries) {
       const wmp = wm * wp;
       if (wmp <= WEIGHT_EPSILON) continue;
+      const pressBaseMod = pressing === 'gegenpress' ? 86 : pressing === 'padrao' ? 64 : 44;
+
       for (const [defensiveLine, wd] of defensiveLineEntries) {
         const wmpd = wmp * wd;
         if (wmpd <= WEIGHT_EPSILON) continue;
+        const linePressMod = defensiveLine === 'alta' ? 7 : defensiveLine === 'baixa' ? -8 : 0;
+        const mPress = Math.min(
+          99,
+          Math.max(
+            35,
+            Math.round(pressBaseMod + linePressMod + base.paceAvgOffset + base.rolePressMod),
+          ),
+        );
+        const compKey = `${mentality}|${defensiveLine}`;
+        let mComp = compactnessByKey.get(compKey);
+        if (mComp === undefined) {
+          mComp = computeCompactnessFromBase(base, mentality, defensiveLine);
+          compactnessByKey.set(compKey, mComp);
+        }
+
         for (const [width, ww] of widthEntries) {
           const wmpdw = wmpd * ww;
           if (wmpdw <= WEIGHT_EPSILON) continue;
+          const mWidth = Math.min(
+            96,
+            Math.max(
+              42,
+              Math.round((width === 'larga' ? 88 : width === 'estreita' ? 54 : 71) + base.roleWidthMod),
+            ),
+          );
+
           for (const [passingStyle, wps] of passingStyleEntries) {
             const jw = wmpdw * wps;
             if (jw <= WEIGHT_EPSILON) continue;
 
-            const m = computeTacticalMetrics(
-              {
-                ...baseTactics,
-                mentality,
-                pressing,
-                defensiveLine,
-                width,
-                passingStyle,
-              },
-              players,
+            const passingMidMod = passingStyle === 'curto' ? 5 : passingStyle === 'direto' ? -4 : 1;
+            const mMid = Math.min(
+              99,
+              Math.max(40, Math.round(base.midAvg + passingMidMod + base.roleMidMod)),
             );
-            attackPower += m.attackPower * jw;
-            midfieldControl += m.midfieldControl * jw;
-            defenseSolidity += m.defenseSolidity * jw;
-            pressingIntensity += m.pressingIntensity * jw;
-            compactness += m.compactness * jw;
-            widthSpread += m.widthSpread * jw;
+
+            attackPower += mAtk * jw;
+            midfieldControl += mMid * jw;
+            defenseSolidity += mDef * jw;
+            pressingIntensity += mPress * jw;
+            compactness += mComp * jw;
+            widthSpread += mWidth * jw;
             totalWeight += jw;
           }
         }

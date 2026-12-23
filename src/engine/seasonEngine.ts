@@ -465,7 +465,8 @@ export function advanceRoundAndSimulateOthers(
 
   // Capture pre-match season minutes to compute strictly current-round exposure
   const minutesBeforeMatches = new Map<string, number>();
-  for (const [pid, p] of Object.entries(working.players)) {
+  for (const pid in working.players) {
+    const p = working.players[pid];
     if (isPlayerActive(p) && !isYouthAcademyPlayer(p)) {
       minutesBeforeMatches.set(pid, p.seasonStats.minutes);
     }
@@ -776,7 +777,8 @@ export function advanceRoundAndSimulateOthers(
   const userStarterSet = new Set(userClubRef.tactics.starterIds);
   const updatedPlayers: Record<string, Player> = { ...working.players };
   const clearedThisRoundIds = new Set<string>();
-  for (const p of Object.values(updatedPlayers)) {
+  for (const pid in updatedPlayers) {
+    const p = updatedPlayers[pid];
     if (!isPlayerActive(p)) continue;
     const isYouth = isYouthAcademyPlayer(p);
     const isUser = p.clubId === working.userClubId;

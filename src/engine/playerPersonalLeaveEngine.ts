@@ -614,8 +614,9 @@ export function isPlayerOnLeaveRequestCooldown(
 export function processAutonomousDepartmentLeaveRequests(
   state: GameState,
   currentRound: number = state.currentRound,
+  skipMigration: boolean = false,
 ): GameState {
-  const migrated = migrateBehavioralSystemState(state);
+  const migrated = skipMigration ? state : migrateBehavioralSystemState(state);
   const system = migrated.behaviorSystem;
   if (!system) return migrated;
 
