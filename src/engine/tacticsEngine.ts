@@ -186,7 +186,7 @@ export function evaluatePositionalFit(
 
   if (typeof playerOrPos !== 'string') {
     const explicitFam = playerOrPos.positionFamiliarity?.[slotPos];
-    if (typeof explicitFam === 'number') {
+    if (typeof explicitFam === 'number' && Number.isFinite(explicitFam)) {
       // 60-92 familiarity maps smoothly to 0.84-0.97 fit
       const fitFactor = Math.max(0.75, Math.min(0.98, 0.62 + (explicitFam / 100) * 0.37));
       return {
