@@ -125,7 +125,10 @@ import {
   refreshStaffMarket,
 } from './staffMarketEngine';
 import { formatMoney } from '../utils/format';
-import { canClubReleaseSeniorPlayer } from './tacticsEngine';
+import {
+  canClubReleaseSeniorGoalkeeper,
+  canClubReleaseSeniorPlayer,
+} from './tacticsEngine';
 import {
   buildCoachMatchProfile,
   buildDeterministicOpponentCoach,
@@ -2169,6 +2172,18 @@ export function evaluateTransferOffer(
         reason: `${sellingClub.shortName} não pode vender ${player.name}: o elenco ficaria com apenas ${releaseCheck.eligibleAfter} profissionais aptos a jogar (mínimo: 11).`,
       };
     }
+    const gkReleaseCheck = canClubReleaseSeniorGoalkeeper(
+      sellerSquad,
+      player,
+      context.currentRound,
+      context.currentSeason,
+    );
+    if (!gkReleaseCheck.allowed) {
+      return {
+        accepted: false,
+        reason: `${sellingClub.shortName} não pode vender ${player.name}: o elenco ficaria sem goleiro profissional apto a jogar (mínimo: 1).`,
+      };
+    }
   }
   if (offerFee > buyingClub.transferBudget) {
     return {
@@ -2225,7 +2240,8 @@ export function executeTransfer(
       (p) => p.clubId === sellingClub.id && isSeniorSquadPlayer(p),
     );
     if (
-      !canClubReleaseSeniorPlayer(sellerSquad, player, state.currentRound, state.season).allowed
+      !canClubReleaseSeniorPlayer(sellerSquad, player, state.currentRound, state.season).allowed ||
+      !canClubReleaseSeniorGoalkeeper(sellerSquad, player, state.currentRound, state.season).allowed
     ) {
       return state;
     }
@@ -2279,7 +2295,8 @@ export function sellUserPlayer(state: GameState, playerId: string): GameState {
   if (userSquad.length <= 13) return state;
   if (
     isSeniorSquadPlayer(player) &&
-    !canClubReleaseSeniorPlayer(userSquad, player, state.currentRound, state.season).allowed
+    (!canClubReleaseSeniorPlayer(userSquad, player, state.currentRound, state.season).allowed ||
+      !canClubReleaseSeniorGoalkeeper(userSquad, player, state.currentRound, state.season).allowed)
   ) {
     return state;
   }

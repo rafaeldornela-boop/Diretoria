@@ -27,7 +27,11 @@ import {
   potentialToBand,
   sampleProceduralPlayerLevel,
 } from './playerIdentityEngine';
-import { autoPickBestLineup } from './tacticsEngine';
+import {
+  autoPickBestLineup,
+  canClubReleaseSeniorGoalkeeper,
+  canClubReleaseSeniorPlayer,
+} from './tacticsEngine';
 import { isSeniorSquadPlayer } from './worldPopulationEngine';
 import { ensurePlayerPhysicalProfile } from './injuryEngine';
 import {
@@ -577,14 +581,29 @@ export function generateRoundProposals(state: GameState): ExecutiveProposal[] {
 
   // 1. Sporting Director recommends an affordable target player
   const affordable = Object.values(state.players)
-    .filter(
-      (p) =>
-        isSeniorSquadPlayer(p) &&
-        !p.activeLoan &&
-        p.clubId !== club.id &&
-        p.marketValue <= Math.max(club.transferBudget * 1.15, 1_500_000) &&
-        p.overall >= Math.max(60, club.reputation - 12),
-    )
+    .filter((p) => {
+      if (
+        !isSeniorSquadPlayer(p) ||
+        p.activeLoan ||
+        p.clubId === club.id ||
+        p.marketValue > Math.max(club.transferBudget * 1.15, 1_500_000) ||
+        p.overall < Math.max(60, club.reputation - 12)
+      ) {
+        return false;
+      }
+      if (p.clubId) {
+        const sellerSquad = Object.values(state.players).filter(
+          (sp) => sp.clubId === p.clubId && isSeniorSquadPlayer(sp),
+        );
+        if (
+          !canClubReleaseSeniorPlayer(sellerSquad, p, state.currentRound, state.season).allowed ||
+          !canClubReleaseSeniorGoalkeeper(sellerSquad, p, state.currentRound, state.season).allowed
+        ) {
+          return false;
+        }
+      }
+      return true;
+    })
     .sort((a, b) => b.potential - a.potential);
 
   const pickTarget = affordable[state.currentRound % Math.max(1, affordable.length)];
@@ -815,58 +834,109 @@ export function resolveExecutiveProposal(
 
   if (proposal.type === 'transfer_recommendation' && proposal.playerId) {
     const target = state.players[proposal.playerId];
-    if (target && !target.activeLoan) {
-      if (updatedClub.transferBudget < proposal.cost) {
-        return state;
+    if (!target || target.activeLoan || target.clubId === club.id || !isSeniorSquadPlayer(target)) {
+      return recordProposalResolution(
+        { ...auditedState, proposals: remaining },
+        proposal,
+        {
+          status: 'cancelada',
+          decidedByMemberId: deciderId,
+          decidedByName: auditedState.owner.name,
+          note: 'Operação cancelada: atleta não está mais disponível para transferência.',
+        },
+      );
+    }
+    if (updatedClub.transferBudget < proposal.cost) {
+      return state;
+    }
+    const sellerBefore = target.clubId ? state.clubs[target.clubId] || null : null;
+    if (sellerBefore) {
+      const sellerSquad = Object.values(state.players).filter(
+        (sp) => sp.clubId === sellerBefore.id && isSeniorSquadPlayer(sp),
+      );
+      const releaseCheck = canClubReleaseSeniorPlayer(
+        sellerSquad,
+        target,
+        state.currentRound,
+        state.season,
+      );
+      if (!releaseCheck.allowed) {
+        return recordProposalResolution(
+          { ...auditedState, proposals: remaining },
+          proposal,
+          {
+            status: 'cancelada',
+            decidedByMemberId: deciderId,
+            decidedByName: auditedState.owner.name,
+            note: `Operação cancelada: ${sellerBefore.shortName} ficaria com apenas ${releaseCheck.eligibleAfter} profissionais aptos a jogar (mínimo: 11).`,
+          },
+        );
       }
-      const sellerBefore = target.clubId ? state.clubs[target.clubId] || null : null;
-      const ecoRes = applyPermanentTransferWithEcosystem({
-        state: {
-          ...state,
-          town: nextTown,
-          proposals: remaining,
-        },
-        playerId: target.id,
-        buyingClubId: club.id,
-        fee: proposal.cost,
-        addToBuyerBenchIfRoom: true,
-        rebuildSellerLineup: Boolean(sellerBefore),
-        financesDescriptionPrefix: 'Aprovação Executiva: Contratação de',
-      });
-      const movedPlayer = ecoRes.state.players[target.id];
-      const executedTransferState: GameState = {
-        ...ecoRes.state,
-        governance: auditedState.governance,
-        players: {
-          ...ecoRes.state.players,
-          [target.id]: { ...movedPlayer, morale: 90 },
-        },
+      const gkReleaseCheck = canClubReleaseSeniorGoalkeeper(
+        sellerSquad,
+        target,
+        state.currentRound,
+        state.season,
+      );
+      if (!gkReleaseCheck.allowed) {
+        return recordProposalResolution(
+          { ...auditedState, proposals: remaining },
+          proposal,
+          {
+            status: 'cancelada',
+            decidedByMemberId: deciderId,
+            decidedByName: auditedState.owner.name,
+            note: `Operação cancelada: ${sellerBefore.shortName} ficaria sem goleiro profissional apto a jogar (mínimo: 1).`,
+          },
+        );
+      }
+    }
+    const ecoRes = applyPermanentTransferWithEcosystem({
+      state: {
+        ...state,
         town: nextTown,
         proposals: remaining,
-        newsFeed: prependNewsArticles(ecoRes.state.newsFeed, [
-          createTransferNewsArticle(
-            auditedState,
-            'buy',
-            movedPlayer,
-            sellerBefore,
-            proposal.cost,
-          ),
-        ]),
-      };
-      return recordProposalResolution(executedTransferState, proposal, {
-        status: 'executada',
-        decidedByMemberId: deciderId,
-        decidedByName: auditedState.owner.name,
-        note: `Contratação de ${movedPlayer.name} aprovada e concluída.`,
-        executionResult: {
-          executed: true,
-          executedSeason: auditedState.season,
-          executedRound: auditedState.currentRound,
-          summary: `Atleta ${movedPlayer.name} integrado ao elenco principal.`,
-          financialDelta: -proposal.cost,
-        },
-      });
-    }
+      },
+      playerId: target.id,
+      buyingClubId: club.id,
+      fee: proposal.cost,
+      addToBuyerBenchIfRoom: true,
+      rebuildSellerLineup: Boolean(sellerBefore),
+      financesDescriptionPrefix: 'Aprovação Executiva: Contratação de',
+    });
+    const movedPlayer = ecoRes.state.players[target.id];
+    const executedTransferState: GameState = {
+      ...ecoRes.state,
+      governance: auditedState.governance,
+      players: {
+        ...ecoRes.state.players,
+        [target.id]: { ...movedPlayer, morale: 90 },
+      },
+      town: nextTown,
+      proposals: remaining,
+      newsFeed: prependNewsArticles(ecoRes.state.newsFeed, [
+        createTransferNewsArticle(
+          auditedState,
+          'buy',
+          movedPlayer,
+          sellerBefore,
+          proposal.cost,
+        ),
+      ]),
+    };
+    return recordProposalResolution(executedTransferState, proposal, {
+      status: 'executada',
+      decidedByMemberId: deciderId,
+      decidedByName: auditedState.owner.name,
+      note: `Contratação de ${movedPlayer.name} aprovada e concluída.`,
+      executionResult: {
+        executed: true,
+        executedSeason: auditedState.season,
+        executedRound: auditedState.currentRound,
+        summary: `Atleta ${movedPlayer.name} integrado ao elenco principal.`,
+        financialDelta: -proposal.cost,
+      },
+    });
   } else if (proposal.type === 'youth_promotion' && proposal.playerId) {
     const promoRes = promoteYouthPlayerToSenior(auditedState, proposal.playerId);
     if (!promoRes.ok) {

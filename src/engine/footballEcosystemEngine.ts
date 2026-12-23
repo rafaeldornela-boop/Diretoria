@@ -35,7 +35,11 @@ import {
   createSeededRng,
   mapProfileToTacticalRole,
 } from './playerIdentityEngine';
-import { autoPickBestLineup, canClubReleaseSeniorPlayer } from './tacticsEngine';
+import {
+  autoPickBestLineup,
+  canClubReleaseSeniorGoalkeeper,
+  canClubReleaseSeniorPlayer,
+} from './tacticsEngine';
 import {
   DEFAULT_WORLD_SEED,
   inferClubRegion,
@@ -2693,6 +2697,12 @@ export function runAnnualFootballEcosystemCycle(
     if (sellerSquad.length <= 18) continue;
     if (
       !canClubReleaseSeniorPlayer(sellerSquad, target, workingState.currentRound, nextSeason)
+        .allowed
+    ) {
+      continue;
+    }
+    if (
+      !canClubReleaseSeniorGoalkeeper(sellerSquad, target, workingState.currentRound, nextSeason)
         .allowed
     ) {
       continue;

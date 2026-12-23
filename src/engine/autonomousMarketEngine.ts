@@ -35,7 +35,10 @@ import {
   computeEcosystemMarketValue,
 } from './footballEcosystemEngine';
 import { executeLoanAgreement } from './loanEngine';
-import { canClubReleaseSeniorPlayer } from './tacticsEngine';
+import {
+  canClubReleaseSeniorGoalkeeper,
+  canClubReleaseSeniorPlayer,
+} from './tacticsEngine';
 import {
   adjustNegotiationRelationship,
   getAgentForPlayer,
@@ -1059,7 +1062,8 @@ function generateIncomingOffersForUser(
         !activeOfferPlayerIds.has(p.id) &&
         p.age <= 32 &&
         !(p.position === 'GOL' && userSquad.filter((g) => g.position === 'GOL').length <= 2) &&
-        canClubReleaseSeniorPlayer(userSquad, p, state.currentRound, state.season).allowed,
+        canClubReleaseSeniorPlayer(userSquad, p, state.currentRound, state.season).allowed &&
+        canClubReleaseSeniorGoalkeeper(userSquad, p, state.currentRound, state.season).allowed,
     )
     .sort((a, b) => {
       const aScore =
@@ -1807,6 +1811,7 @@ export function advanceAutonomousMarketRound(
       if (sSquad.length <= 18) return false;
       if (p.position === 'GOL' && sSquad.filter((g) => g.position === 'GOL').length <= 2) return false;
       if (!canClubReleaseSeniorPlayer(sSquad, p, working.currentRound, working.season).allowed) return false;
+      if (!canClubReleaseSeniorGoalkeeper(sSquad, p, working.currentRound, working.season).allowed) return false;
       return true;
     });
 
@@ -1842,6 +1847,7 @@ export function advanceAutonomousMarketRound(
             if (sSquad.length <= 18) return false;
             if (cand.position === 'GOL' && sSquad.filter((g) => g.position === 'GOL').length <= 2) return false;
             if (!canClubReleaseSeniorPlayer(sSquad, cand, working.currentRound, working.season).allowed) return false;
+            if (!canClubReleaseSeniorGoalkeeper(sSquad, cand, working.currentRound, working.season).allowed) return false;
             return true;
           })
           .sort((a, b) => {
@@ -2346,6 +2352,19 @@ export function respondToIncomingOffer(
       state: working,
       ok: false,
       message: `Não é possível liberar ${player.name}: o elenco ficaria com apenas ${userReleaseCheck.eligibleAfter} profissionais aptos a jogar (mínimo: 11).`,
+    };
+  }
+  const userGkReleaseCheck = canClubReleaseSeniorGoalkeeper(
+    userSeniors,
+    player,
+    working.currentRound,
+    working.season,
+  );
+  if (!userGkReleaseCheck.allowed) {
+    return {
+      state: working,
+      ok: false,
+      message: `Não é possível liberar ${player.name}: o elenco ficaria sem goleiro profissional apto a jogar (mínimo: 1).`,
     };
   }
 

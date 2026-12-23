@@ -331,6 +331,65 @@ export function canClubReleaseSeniorPlayer(
   };
 }
 
+export const MIN_ELIGIBLE_SENIOR_GKS_FOR_RELEASE = 1;
+
+/**
+ * Pure read-only check: ensures releasing a senior goalkeeper leaves the selling club
+ * with at least `minEligibleGks` (default 1) match-eligible active senior goalkeeper.
+ * Counts only active senior GKs currently bonded to the club who are medically and
+ * behaviorally eligible, subtracting the departing GK only when it itself is eligible.
+ */
+export function canClubReleaseSeniorGoalkeeper(
+  originSquad: readonly Player[],
+  departingPlayer: Player,
+  currentRound?: number,
+  currentSeason?: number,
+  minEligibleGks: number = MIN_ELIGIBLE_SENIOR_GKS_FOR_RELEASE,
+): {
+  allowed: boolean;
+  eligibleGksBefore: number;
+  eligibleGksAfter: number;
+  departingWasEligibleGk: boolean;
+} {
+  const sameClubSquad = departingPlayer.clubId
+    ? originSquad.filter((p) => p.clubId === departingPlayer.clubId)
+    : originSquad;
+
+  let eligibleGksBefore = 0;
+  for (const p of sameClubSquad) {
+    if (
+      p.position === 'GOL' &&
+      isSeniorPlayerEligibleForMatch(p, currentRound, currentSeason)
+    ) {
+      eligibleGksBefore++;
+    }
+  }
+
+  if (departingPlayer.position !== 'GOL') {
+    return {
+      allowed: true,
+      eligibleGksBefore,
+      eligibleGksAfter: eligibleGksBefore,
+      departingWasEligibleGk: false,
+    };
+  }
+
+  const departingInSquad = sameClubSquad.some((p) => p.id === departingPlayer.id);
+  const departingWasEligibleGk =
+    departingInSquad &&
+    isSeniorPlayerEligibleForMatch(departingPlayer, currentRound, currentSeason);
+  const eligibleGksAfter = departingWasEligibleGk
+    ? eligibleGksBefore - 1
+    : eligibleGksBefore;
+
+  return {
+    allowed: eligibleGksAfter >= minEligibleGks,
+    eligibleGksBefore,
+    eligibleGksAfter,
+    departingWasEligibleGk,
+  };
+}
+
 export function autoPickBestLineup(
   squadPlayers: Player[],
   formation: FormationKey,

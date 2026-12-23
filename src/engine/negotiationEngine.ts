@@ -32,7 +32,10 @@ import {
 import { applyPermanentTransferWithEcosystem, computeClubEffectiveWeeklyWages } from './footballEcosystemEngine';
 import { createConversationNewsArticle, createTransferNewsArticle, prependNewsArticles } from './newsEngine';
 import { canExecuteMarketOperation } from './transferWindowRules';
-import { canClubReleaseSeniorPlayer } from './tacticsEngine';
+import {
+  canClubReleaseSeniorGoalkeeper,
+  canClubReleaseSeniorPlayer,
+} from './tacticsEngine';
 
 export const NEGOTIATION_SYSTEM_VERSION = 1;
 
@@ -496,6 +499,18 @@ export function validateNegotiationEligibility(
           reason: `${sellingClub?.shortName || 'O clube vendedor'} não pode negociar ${player.name}: ficaria com apenas ${releaseCheck.eligibleAfter} profissionais aptos a jogar (mínimo: 11).`,
         };
       }
+      const gkReleaseCheck = canClubReleaseSeniorGoalkeeper(
+        sellerSquad,
+        player,
+        state.currentRound,
+        state.season,
+      );
+      if (!gkReleaseCheck.allowed) {
+        return {
+          ok: false,
+          reason: `${sellingClub?.shortName || 'O clube vendedor'} não pode negociar ${player.name}: ficaria sem goleiro profissional apto a jogar (mínimo: 1).`,
+        };
+      }
     }
   }
 
@@ -533,6 +548,9 @@ export function getEligibleSwapPlayers(state: GameState, sellingClub: Club | nul
       if (p.activeLoan) return false;
       if (p.position === 'GOL' && gkCount <= 2) return false;
       if (!canClubReleaseSeniorPlayer(userSquad, p, state.currentRound, state.season).allowed) {
+        return false;
+      }
+      if (!canClubReleaseSeniorGoalkeeper(userSquad, p, state.currentRound, state.season).allowed) {
         return false;
       }
       return true;
@@ -1156,6 +1174,20 @@ export function submitClubOffer(
         error: `${sellingClub.shortName} não pode liberar ${player.name}: restariam apenas ${releaseCheck.eligibleAfter} profissionais aptos a jogar (mínimo: 11).`,
       };
     }
+    const gkReleaseCheck = canClubReleaseSeniorGoalkeeper(
+      sellerSquad,
+      player,
+      working.currentRound,
+      working.season,
+    );
+    if (!gkReleaseCheck.allowed) {
+      return {
+        state: working,
+        session,
+        accepted: false,
+        error: `${sellingClub.shortName} não pode liberar ${player.name}: ficaria sem goleiro profissional apto a jogar (mínimo: 1).`,
+      };
+    }
   }
 
   const offer: ClubTransferOffer = {
@@ -1567,6 +1599,11 @@ function finalizeAgreedNegotiation(
       state.season,
     );
     if (!sellerReleaseCheck.allowed) return state;
+    if (
+      !canClubReleaseSeniorGoalkeeper(sellerSquad, player, state.currentRound, state.season).allowed
+    ) {
+      return state;
+    }
   }
 
   // 1. Execute core permanent transfer via existing ecosystem engine (preserves solidarity, milestones, lineups, history!)
@@ -1594,6 +1631,12 @@ function finalizeAgreedNegotiation(
       );
       const swapAllowed =
         canClubReleaseSeniorPlayer(
+          buyerSquad,
+          swapPlayer,
+          nextState.currentRound,
+          nextState.season,
+        ).allowed &&
+        canClubReleaseSeniorGoalkeeper(
           buyerSquad,
           swapPlayer,
           nextState.currentRound,

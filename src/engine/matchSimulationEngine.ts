@@ -38,7 +38,7 @@ import {
   isRoleCompatibleWithPosition,
 } from './tacticsEngine';
 export type { FormationSlotAssignment } from './tacticsEngine';
-import { isSeniorSquadPlayer } from './worldPopulationEngine';
+import { isPlayerActive, isSeniorSquadPlayer } from './worldPopulationEngine';
 import {
   isPlayerUnavailableBehaviorally,
   type MatchBehavioralModifiers,
@@ -847,19 +847,23 @@ function buildTeamRuntime(
   // Never fall back to medically or behaviorally unavailable players; play short-handed if < 11 eligible
   const clubSeniorSquad = eligibleSenior;
 
-  // Resolve valid starters (up to 11), never selecting retired/injured/behaviorally unavailable IDs
+  // Resolve valid starters (up to 11), strictly enforcing club bond, active senior status, and availability
+  const isValidTeamPlayer = (p: Player | undefined): p is Player =>
+    Boolean(
+      p &&
+        p.clubId === club.id &&
+        isPlayerActive(p) &&
+        isSeniorSquadPlayer(p) &&
+        !isPlayerUnavailableDueToInjury(p) &&
+        !isPlayerUnavailableBehaviorally(p, fixtureRound, fixtureSeason),
+    );
+
   const resolvedStarters: Player[] = [];
   const usedIds = new Set<string>();
   for (let i = 0; i < slots.length; i++) {
     const id = tactics.starterIds?.[i];
     const p = id ? players[id] : undefined;
-    if (
-      p &&
-      p.careerStatus !== 'retired' &&
-      !isPlayerUnavailableDueToInjury(p) &&
-      !isPlayerUnavailableBehaviorally(p, fixtureRound, fixtureSeason) &&
-      !usedIds.has(p.id)
-    ) {
+    if (isValidTeamPlayer(p) && !usedIds.has(p.id)) {
       resolvedStarters.push(p);
       usedIds.add(p.id);
     } else {
@@ -872,14 +876,10 @@ function buildTeamRuntime(
     for (let i = 0; i < slots.length; i++) {
       if (!resolvedStarters[i]) {
         const fallbackId = auto.starterIds[i];
+        const fallbackPlayer = fallbackId ? players[fallbackId] : undefined;
         const candidate =
-          (fallbackId &&
-          !usedIds.has(fallbackId) &&
-          players[fallbackId] &&
-          players[fallbackId].careerStatus !== 'retired' &&
-          !isPlayerUnavailableDueToInjury(players[fallbackId]) &&
-          !isPlayerUnavailableBehaviorally(players[fallbackId], fixtureRound, fixtureSeason)
-            ? players[fallbackId]
+          (fallbackId && !usedIds.has(fallbackId) && isValidTeamPlayer(fallbackPlayer)
+            ? fallbackPlayer
             : undefined) || clubSeniorSquad.find((p) => !usedIds.has(p.id));
         if (candidate) {
           resolvedStarters[i] = candidate;
@@ -893,13 +893,7 @@ function buildTeamRuntime(
   const bench: Player[] = [];
   for (const id of tactics.benchIds || []) {
     const p = players[id];
-    if (
-      p &&
-      p.careerStatus !== 'retired' &&
-      !isPlayerUnavailableDueToInjury(p) &&
-      !isPlayerUnavailableBehaviorally(p, fixtureRound, fixtureSeason) &&
-      !usedIds.has(p.id)
-    ) {
+    if (isValidTeamPlayer(p) && !usedIds.has(p.id)) {
       bench.push(p);
       usedIds.add(p.id);
     }

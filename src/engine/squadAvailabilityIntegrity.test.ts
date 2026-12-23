@@ -9,10 +9,12 @@ import {
 } from './seasonEngine';
 import {
   autoPickBestLineup,
+  canClubReleaseSeniorGoalkeeper,
   canClubReleaseSeniorPlayer,
   countEligibleSeniorPlayers,
   isSeniorPlayerEligibleForMatch,
 } from './tacticsEngine';
+import { generateRoundProposals, resolveExecutiveProposal } from './hometownEngine';
 import { selectDelegatedCoachLineup } from './coachLineupEngine';
 import { simulateMatch } from './matchSimulationEngine';
 import {
@@ -601,4 +603,354 @@ test('11 & 12. Incoming autonomous offer acceptance enforces >= 11 eligible seni
   )!;
   const afterNomSell = sellUserPlayer(nomState, targetAtFloor.id);
   assert.equal(afterNomSell.players[targetAtFloor.id].clubId, nomUserId, 'Club must preserve nominal squad floor (13)');
+});
+
+test('Stage 4.2 - 13. Permanent GK release allows selling when another eligible GK remains, blocks last eligible GK, and ignores unavailable departing GK', () => {
+  const base = createNewGameState('flamengo');
+  base.currentRound = 2; // open window
+  const userClubId = base.userClubId;
+  const otherClubId = Object.keys(base.clubs).find((cid) => cid !== userClubId && cid === 'palmeiras') ||
+    Object.keys(base.clubs).find((cid) => cid !== userClubId)!;
+
+  base.clubs[userClubId].transferBudget = 500_000_000;
+  base.clubs[userClubId].balance = 500_000_000;
+
+  const userGks = Object.values(base.players).filter(
+    (p) => p.clubId === userClubId && isSeniorSquadPlayer(p) && p.position === 'GOL',
+  );
+  assert.ok(userGks.length >= 2, 'Fixture club should have at least 2 GKs');
+  const gkA = userGks[0];
+  const gkB = userGks[1];
+
+  // Ensure both GKs are healthy and club has plenty of eligible players
+  base.players[gkA.id] = { ...base.players[gkA.id], activeInjury: null };
+  base.players[gkB.id] = { ...base.players[gkB.id], activeInjury: null };
+  const userSquadBothFit = Object.values(base.players).filter(
+    (p) => p.clubId === userClubId && isSeniorSquadPlayer(p),
+  );
+
+  // A) Selling 1 of 2 eligible GKs MUST be allowed in permanent transfers (no 2-nominal-GK lock)
+  const checkBothFit = canClubReleaseSeniorGoalkeeper(userSquadBothFit, base.players[gkA.id], 2, 1);
+  assert.equal(checkBothFit.allowed, true);
+  assert.equal(checkBothFit.eligibleGksBefore, 2);
+  assert.equal(checkBothFit.eligibleGksAfter, 1);
+  assert.equal(checkBothFit.departingWasEligibleGk, true);
+
+  const afterDirectSellAllowed = sellUserPlayer(base, gkA.id);
+  assert.notEqual(
+    afterDirectSellAllowed.players[gkA.id].clubId,
+    userClubId,
+    'Permanent sale of 1 of 2 eligible GKs must be allowed',
+  );
+
+  // B) Buying from another club: selling 1 of 2 eligible GKs allowed, selling last eligible GK blocked
+  const sellerGks = Object.values(base.players).filter(
+    (p) => p.clubId === otherClubId && isSeniorSquadPlayer(p) && p.position === 'GOL',
+  );
+  assert.ok(sellerGks.length >= 2);
+  const sGk1 = sellerGks[0];
+  const sGk2 = sellerGks[1];
+  const buyState = structuredClone(base);
+  buyState.players[sGk1.id] = { ...buyState.players[sGk1.id], activeInjury: null };
+  buyState.players[sGk2.id] = { ...buyState.players[sGk2.id], activeInjury: null };
+
+  const evalAllowed = evaluateTransferOffer(
+    buyState.players[sGk1.id],
+    buyState.clubs[otherClubId],
+    buyState.clubs[userClubId],
+    buyState.players[sGk1.id].marketValue * 2,
+    buyState.players[sGk1.id].wage * 2,
+    { players: buyState.players, currentRound: 2, currentSeason: 1 },
+  );
+  assert.equal(evalAllowed.accepted, true, 'Buying 1 of 2 eligible GKs must be allowed');
+  assert.equal(validateNegotiationEligibility(buyState, sGk1.id).ok, true);
+
+  // Injure sGk2 so sGk1 is the ONLY eligible GK on seller
+  buyState.players[sGk2.id] = {
+    ...buyState.players[sGk2.id],
+    activeInjury: makeIncapacitatingInjury('inj_sgk2', 1, 1, 4),
+  };
+  const sellerSquadOneFit = Object.values(buyState.players).filter(
+    (p) => p.clubId === otherClubId && isSeniorSquadPlayer(p),
+  );
+  const checkLastEligible = canClubReleaseSeniorGoalkeeper(
+    sellerSquadOneFit,
+    buyState.players[sGk1.id],
+    2,
+    1,
+  );
+  assert.equal(checkLastEligible.allowed, false);
+  assert.equal(checkLastEligible.eligibleGksBefore, 1);
+  assert.equal(checkLastEligible.eligibleGksAfter, 0);
+
+  const evalBlocked = evaluateTransferOffer(
+    buyState.players[sGk1.id],
+    buyState.clubs[otherClubId],
+    buyState.clubs[userClubId],
+    buyState.players[sGk1.id].marketValue * 2,
+    buyState.players[sGk1.id].wage * 2,
+    { players: buyState.players, currentRound: 2, currentSeason: 1 },
+  );
+  assert.equal(evalBlocked.accepted, false, 'Buying last eligible GK must be blocked');
+  const execBlocked = executeTransfer(
+    buyState,
+    sGk1.id,
+    buyState.players[sGk1.id].marketValue * 2,
+    buyState.players[sGk1.id].wage * 2,
+    3,
+  );
+  assert.equal(execBlocked.players[sGk1.id].clubId, otherClubId);
+  assert.equal(validateNegotiationEligibility(buyState, sGk1.id).ok, false);
+  const submitBlocked = submitClubOffer(buyState, sGk1.id, {
+    upfrontFee: buyState.players[sGk1.id].marketValue * 2,
+    installmentsTotal: 0,
+    installmentSeasons: 1,
+    performanceAddOns: 0,
+    sellOnPct: 0,
+    includedPlayerId: null,
+  });
+  assert.equal(submitBlocked.accepted, false);
+
+  // Incoming AI offer for user's last eligible GK must be blocked on accept
+  const incState = structuredClone(base);
+  incState.players[gkB.id] = {
+    ...incState.players[gkB.id],
+    activeInjury: makeIncapacitatingInjury('inj_gkb', 1, 1, 4),
+  };
+  const incOfferId = 'inc_last_gk';
+  incState.autonomousMarket = {
+    ...incState.autonomousMarket!,
+    incomingOffers: [
+      {
+        id: incOfferId,
+        kind: 'transferencia',
+        playerId: gkA.id,
+        playerName: gkA.name,
+        playerPosition: 'GOL',
+        buyingClubId: otherClubId,
+        buyingClubName: incState.clubs[otherClubId].name,
+        buyingClubShortName: incState.clubs[otherClubId].shortName,
+        season: 1,
+        round: 2,
+        expiresRound: 6,
+        status: 'pendente',
+        rationale: 'Reforço no gol',
+        upfrontFee: gkA.marketValue * 2,
+        installmentsTotal: 0,
+        installmentSeasons: 1,
+        performanceAddOns: 0,
+        sellOnPct: 0,
+        offeredWage: gkA.wage * 2,
+        contractYears: 3,
+        counterCount: 0,
+        maxTotalValue: gkA.marketValue * 2.5,
+      },
+    ],
+  };
+  const incRes = respondToIncomingOffer(incState, incOfferId, 'accept');
+  assert.equal(incRes.ok, false, 'Accepting incoming offer for last eligible GK must be blocked');
+  assert.equal(incRes.state.players[gkA.id].clubId, userClubId);
+
+  // C) Unavailable departing GK does NOT artificially reduce eligible GK count
+  const checkInjuredDeparting = canClubReleaseSeniorGoalkeeper(
+    sellerSquadOneFit,
+    buyState.players[sGk2.id],
+    2,
+    1,
+  );
+  assert.equal(checkInjuredDeparting.allowed, true);
+  assert.equal(checkInjuredDeparting.eligibleGksBefore, 1);
+  assert.equal(checkInjuredDeparting.departingWasEligibleGk, false);
+  assert.equal(checkInjuredDeparting.eligibleGksAfter, 1);
+
+  const afterInjuredGkSell = sellUserPlayer(incState, gkB.id);
+  assert.notEqual(
+    afterInjuredGkSell.players[gkB.id].clubId,
+    userClubId,
+    'Selling an already-injured GK must be allowed when 1 eligible GK remains',
+  );
+
+  // D) Preserved loan & swap rules still enforce nominal <= 2 GKs
+  assert.equal(getEligibleLoanDestinations(base, gkA.id).length, 0);
+  const loanRes = evaluateLoanProposal({
+    state: base,
+    playerId: gkA.id,
+    targetClubId: otherClubId,
+    direction: 'out',
+    terms: { type: 'simples', durationSeasons: 1, loanFee: 0, wageSharePct: 0.7 },
+  });
+  assert.equal(loanRes.accepted, false, 'Loan rules must still preserve nominal >= 2 GKs');
+  assert.ok(
+    !getEligibleSwapPlayers(base, base.clubs[otherClubId]).some((p) => p.id === gkA.id),
+    'Swap rules must still preserve nominal >= 2 GKs',
+  );
+});
+
+test('Stage 4.2 - 14. Executive proposals filter ineligible sellers at generation and revalidate at approval time', () => {
+  const base = createNewGameState('flamengo');
+  base.currentRound = 2;
+  const userClubId = base.userClubId;
+  base.clubs[userClubId].balance = 500_000_000;
+  base.clubs[userClubId].transferBudget = 500_000_000;
+
+  // A) Generation must never recommend eligible players from clubs at the 11-eligible-senior floor
+  const genState = structuredClone(base);
+  const otherClubIds = Object.keys(genState.clubs).filter((cid) => cid !== userClubId);
+  for (const cid of otherClubIds) {
+    setClubEligibleCount(genState, cid, 11);
+    // Detach the injured extras so every remaining candidate on the selling club is eligible
+    const sqIds = getSeniorIds(genState, cid);
+    for (let i = 11; i < sqIds.length; i++) {
+      delete genState.players[sqIds[i]];
+    }
+  }
+  const genProposals = generateRoundProposals(genState);
+  const transferRec = genProposals.find((p) => p.type === 'transfer_recommendation');
+  if (transferRec?.playerId) {
+    assert.equal(
+      genState.players[transferRec.playerId].clubId,
+      null,
+      'generateRoundProposals must not recommend contracted players from clubs at the 11-eligible-senior floor',
+    );
+  }
+  // Remove free agents too: with no valid contracted or free-agent target, no recommendation may be generated
+  for (const [pid, pl] of Object.entries(genState.players)) {
+    if (pl.clubId === null && pid !== userClubId) delete genState.players[pid];
+  }
+  const genProposalsNoFreeAgents = generateRoundProposals(genState);
+  assert.equal(
+    genProposalsNoFreeAgents.find((p) => p.type === 'transfer_recommendation'),
+    undefined,
+    'generateRoundProposals must return no transfer_recommendation when all selling clubs are at the 11-eligible floor and no free agents exist',
+  );
+
+  // B) Revalidation at approval time: seller loses eligible players AFTER proposal creation
+  const sellerClubId = otherClubIds[0];
+  const sellerIds = getSeniorIds(base, sellerClubId);
+  const sellerOutfield = sellerIds.map((id) => base.players[id]).find((p) => p.position !== 'GOL')!;
+  const sellerGk = sellerIds.map((id) => base.players[id]).find((p) => p.position === 'GOL')!;
+
+  const propState = structuredClone(base);
+  const propId = 'prop_reval_11';
+  const propCost = Math.min(sellerOutfield.marketValue, 5_000_000);
+  propState.proposals = [
+    {
+      id: propId,
+      round: 2,
+      type: 'transfer_recommendation',
+      senderName: 'Diretor',
+      senderRole: 'Diretor de Futebol',
+      title: `Oportunidade: ${sellerOutfield.name}`,
+      description: 'Teste de revalidação',
+      cost: propCost,
+      playerId: sellerOutfield.id,
+      npcId: 'npc_director',
+      npcApprovalDelta: 5,
+    },
+  ];
+  // Now seller drops to exactly 11 eligible seniors (including sellerOutfield)
+  const sortedSellerIds = [
+    sellerOutfield.id,
+    ...sellerIds.filter((id) => id !== sellerOutfield.id),
+  ];
+  for (let i = 0; i < sortedSellerIds.length; i++) {
+    propState.players[sortedSellerIds[i]] = {
+      ...propState.players[sortedSellerIds[i]],
+      activeInjury: i < 11 ? null : makeIncapacitatingInjury(`inj_prop_${i}`, 1, 1, 4),
+    };
+  }
+  const balanceBefore = propState.clubs[userClubId].balance;
+  const afterBlocked11 = resolveExecutiveProposal(propState, propId, true);
+  assert.equal(
+    afterBlocked11.players[sellerOutfield.id].clubId,
+    sellerClubId,
+    'Approval must be blocked when seller would drop below 11 eligible seniors',
+  );
+  assert.equal(
+    afterBlocked11.clubs[userClubId].balance,
+    balanceBefore,
+    'Blocked executive proposal must not charge club balance',
+  );
+
+  // Also test executive proposal blocked when seller would be left with 0 eligible GKs
+  const gkPropState = structuredClone(base);
+  const gkPropId = 'prop_reval_gk';
+  gkPropState.proposals = [
+    {
+      id: gkPropId,
+      round: 2,
+      type: 'transfer_recommendation',
+      senderName: 'Diretor',
+      senderRole: 'Diretor de Futebol',
+      title: `Goleiro: ${sellerGk.name}`,
+      description: 'Teste de goleiro',
+      cost: Math.min(sellerGk.marketValue, 5_000_000),
+      playerId: sellerGk.id,
+      npcId: 'npc_director',
+      npcApprovalDelta: 5,
+    },
+  ];
+  for (const id of sellerIds) {
+    if (id !== sellerGk.id && gkPropState.players[id].position === 'GOL') {
+      gkPropState.players[id] = {
+        ...gkPropState.players[id],
+        activeInjury: makeIncapacitatingInjury(`inj_gk_prop_${id}`, 1, 1, 4),
+      };
+    }
+  }
+  const balBeforeGk = gkPropState.clubs[userClubId].balance;
+  const afterBlockedGk = resolveExecutiveProposal(gkPropState, gkPropId, true);
+  assert.equal(
+    afterBlockedGk.players[sellerGk.id].clubId,
+    sellerClubId,
+    'Approval must be blocked when seller would be left without an eligible GK',
+  );
+  assert.equal(afterBlockedGk.clubs[userClubId].balance, balBeforeGk);
+});
+
+test('Stage 4.2 - 15. simulateMatch ignores stale starterIds/benchIds referencing transferred or youth players', () => {
+  const state = createNewGameState('sao_paulo');
+  const fx = state.fixtures.find(
+    (f) => f.round === 1 && (f.homeClubId === state.userClubId || f.awayClubId === state.userClubId),
+  )!;
+  assert.ok(fx);
+
+  const userClubId = state.userClubId;
+  const otherClubId = Object.keys(state.clubs).find(
+    (cid) => cid !== userClubId && cid !== fx.homeClubId && cid !== fx.awayClubId,
+  )!;
+
+  const transferredPlayer = Object.values(state.players).find(
+    (p) => p.clubId === otherClubId && isSeniorSquadPlayer(p),
+  )!;
+  const youthPlayer = Object.values(state.players).find(
+    (p) => p.clubId === userClubId && isYouthAcademyPlayer(p),
+  )!;
+  assert.ok(transferredPlayer && youthPlayer);
+
+  // Inject stale transferred player into starterIds and youth player into starterIds & benchIds
+  const tactics = state.clubs[userClubId].tactics;
+  state.clubs[userClubId].tactics = {
+    ...tactics,
+    starterIds: [transferredPlayer.id, youthPlayer.id, ...tactics.starterIds.slice(2)],
+    benchIds: [transferredPlayer.id, youthPlayer.id, ...tactics.benchIds.slice(2)],
+  };
+
+  const sim = simulateMatch(fx, state.clubs, state.players, {
+    season: state.season,
+    worldSeed: 999,
+    includeFullReport: true,
+  });
+  assert.ok(sim.report);
+  const side = fx.homeClubId === userClubId ? 'home' : 'away';
+  const userReportPlayers = Object.values(sim.report!.players).filter((rp) => rp.team === side);
+  assert.ok(
+    !userReportPlayers.some((rp) => rp.playerId === transferredPlayer.id),
+    'Transferred player must never be fielded from stale saved tactics',
+  );
+  assert.ok(
+    !userReportPlayers.some((rp) => rp.playerId === youthPlayer.id),
+    'Youth player must never be fielded from stale saved tactics',
+  );
+  assert.ok(userReportPlayers.length >= 11, 'Valid senior replacements should fill the squad');
 });
