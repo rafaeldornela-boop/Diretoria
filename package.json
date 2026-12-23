@@ -13,6 +13,7 @@
     "lint": "eslint .",
     "test": "node --import tsx --test 'scripts/*.test.ts' 'src/**/*.test.ts'",
     "test:watch": "node --import tsx --test --watch 'scripts/*.test.ts' 'src/**/*.test.ts'",
+    "benchmark:season": "node --import tsx scripts/benchmarkSeason.ts",
     "validate": "npm run typecheck && npm run lint && npm run test && npm run build"
   },
   "dependencies": {

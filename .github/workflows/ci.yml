@@ -46,3 +46,28 @@ jobs:
 
       - name: Production build
         run: npm run build
+
+  benchmark:
+    name: Full Season Benchmark (Isolated)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
+
+      - name: Install dependencies (frozen lockfile)
+        run: bun install --frozen-lockfile
+
+      - name: Isolated full season benchmark
+        run: npm run benchmark:season
