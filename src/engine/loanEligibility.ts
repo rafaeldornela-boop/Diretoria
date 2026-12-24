@@ -1,6 +1,6 @@
 import type { Club, GameState, Player } from '../types/game';
 import { clamp } from './playerIdentityEngine';
-import { canClubReleaseSeniorPlayer } from './tacticsEngine';
+import { canClubReleaseSeniorGoalkeeper, canClubReleaseSeniorPlayer } from './tacticsEngine';
 import { isSeniorSquadPlayer } from './worldPopulationEngine';
 
 export interface EligibleLoanDestination {
@@ -37,7 +37,9 @@ export function getEligibleLoanDestinations(
   }
   if (
     player.position === 'GOL' &&
-    originSquad.filter((p) => p.position === 'GOL').length <= 2
+    (originSquad.filter((p) => p.position === 'GOL').length <= 2 ||
+      !canClubReleaseSeniorGoalkeeper(originSquad, player, state.currentRound, state.season)
+        .allowed)
   ) {
     return [];
   }

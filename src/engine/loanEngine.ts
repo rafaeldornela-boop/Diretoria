@@ -31,7 +31,11 @@ import {
   settleSellOnClauseOnSale,
 } from './negotiationEngine';
 import { createEcosystemNewsArticle, prependNewsArticles } from './newsEngine';
-import { autoPickBestLineup, canClubReleaseSeniorPlayer } from './tacticsEngine';
+import {
+  autoPickBestLineup,
+  canClubReleaseSeniorGoalkeeper,
+  canClubReleaseSeniorPlayer,
+} from './tacticsEngine';
 import { canExecuteMarketOperation } from './transferWindowRules';
 import { isPlayerActive, isSeniorSquadPlayer } from './worldPopulationEngine';
 
@@ -478,6 +482,19 @@ export function evaluateLoanProposal(params: {
       relationshipLabel,
     };
   }
+  const gkReleaseCheck = canClubReleaseSeniorGoalkeeper(
+    originSquad,
+    player,
+    state.currentRound,
+    state.season,
+  );
+  if (!gkReleaseCheck.allowed) {
+    return {
+      accepted: false,
+      reason: `${originClub.shortName} não pode emprestar ${player.name}: o elenco ficaria sem goleiro apto a jogar (mínimo: 1).`,
+      relationshipLabel,
+    };
+  }
   if (targetSquad.length >= 26) {
     return {
       accepted: false,
@@ -893,6 +910,19 @@ export function executeLoanAgreement(params: {
       state: migrated,
       ok: false,
       message: `${originClub.shortName} precisa manter ao menos 2 goleiros no elenco.`,
+    };
+  }
+  const execGkReleaseCheck = canClubReleaseSeniorGoalkeeper(
+    originSquadBefore,
+    player,
+    migrated.currentRound,
+    migrated.season,
+  );
+  if (!execGkReleaseCheck.allowed) {
+    return {
+      state: migrated,
+      ok: false,
+      message: `${originClub.shortName} não pode emprestar ${player.name}: o elenco ficaria sem goleiro apto a jogar.`,
     };
   }
   if (targetSquadBefore.length >= 27) {

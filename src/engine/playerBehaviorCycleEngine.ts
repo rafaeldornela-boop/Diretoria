@@ -249,7 +249,10 @@ export function advanceBehavioralRound(state: GameState, completedRound: number)
 
   // 1. Update each player's coach relationship, promises, personal life cooldown, and personality-driven morale
   const completedLeaveIds = new Set<string>();
-  let nextLeaveRequests = [...(system.leaveRequests || [])];
+  let nextLeaveRequests = (system.leaveRequests || []).filter((r) => {
+    const reqPlayer = nextPlayers[r.playerId];
+    return Boolean(reqPlayer && reqPlayer.clubId === userClub.id && isPlayerActive(reqPlayer));
+  });
   for (const rawPlayer of userActivePlayers) {
     let p = nextPlayers[rawPlayer.id];
     if (!p?.behavior) continue;
@@ -1331,10 +1334,39 @@ export function advanceBehavioralSeason(
     rel.lastUpdatedRound = 1;
     const { status, statusLabel } = deriveCoachRelationStatus(rel);
 
+    const prevEffect = p.behavior.personalLife.activeEffect;
+    const isEffectStillActive = Boolean(
+      prevEffect &&
+        (prevEffect.roundsRemaining > 0 || (prevEffect.unavailableRoundsRemaining ?? 0) > 0),
+    );
+    const isOngoingLegalOrDisciplinary = Boolean(
+      isEffectStillActive &&
+        prevEffect &&
+        ((prevEffect.legalStatus &&
+          prevEffect.legalStatus !== 'nenhum' &&
+          prevEffect.legalStatus !== 'arquivado') ||
+          prevEffect.category === 'disciplinar'),
+    );
+
+    let nextActiveEffect = isOngoingLegalOrDisciplinary ? prevEffect : null;
+    let nextLegalStatus = p.behavior.personalLife.activeLegalStatus;
+    if (prevEffect && !isOngoingLegalOrDisciplinary) {
+      // Only settle legal/disciplinary status when the effect duration has actually ended
+      // (never auto-archive an ongoing suspicion/investigation solely due to season rollover).
+      if (!isEffectStillActive) {
+        if (prevEffect.legalStatus === 'suspeita' || prevEffect.legalStatus === 'investigacao') {
+          nextLegalStatus = 'arquivado';
+        } else if (prevEffect.category === 'disciplinar' && nextLegalStatus !== 'condenacao') {
+          nextLegalStatus = 'nenhum';
+        }
+      }
+      nextActiveEffect = null;
+    }
     const life: PlayerPersonalLife = {
       ...p.behavior.personalLife,
       cityAdaptation: clamp(p.behavior.personalLife.cityAdaptation + 10, 45, 98),
-      activeEffect: null,
+      activeLegalStatus: nextLegalStatus,
+      activeEffect: nextActiveEffect,
     };
 
     // Expire or settle leftover promises from finished season
@@ -1450,6 +1482,9 @@ export function advanceBehavioralSeason(
       ),
       initiativeLastEvaluatedKey: undefined,
       ignoredSituationIds: [],
+      leaveRequests: (system.leaveRequests || []).filter(
+        (r) => r.status === 'pendente' && validIds.has(r.playerId),
+      ),
       initiativeReferrals: system.initiativeReferrals
         ? system.initiativeReferrals.filter(
             (r) => r.status === 'pendente' && validIds.has(r.playerId),

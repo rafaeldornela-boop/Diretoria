@@ -13,6 +13,7 @@ import type {
 import { clamp } from './deterministicRng';
 import {
   hasLeaveStarted,
+  isPlayerActive,
   isPlayerUnavailableBehaviorally,
   isSeniorSquadPlayer,
   isYouthAcademyPlayer,
@@ -334,8 +335,8 @@ export function resolvePersonalLeaveRequest(
   }
 
   const player = migrated.players[req.playerId];
-  if (!player || !player.behavior) {
-    return { state: migrated, resolved: false, error: 'Atleta indisponível.' };
+  if (!player || !player.behavior || !isPlayerActive(player) || player.clubId !== userClub.id) {
+    return { state: migrated, resolved: false, error: 'Atleta indisponível ou fora do clube.' };
   }
 
   const remainingRequests = (system.leaveRequests || []).filter((r) => r.id !== requestId);
@@ -634,6 +635,19 @@ export function processAutonomousDepartmentLeaveRequests(
       (r) => r.id === req.id && r.status === 'pendente',
     );
     if (!currentReq || currentReq.requiresCEODecision || currentReq.recipient === 'ceo') {
+      continue;
+    }
+    const reqPlayer = working.players[currentReq.playerId];
+    if (!reqPlayer || !isPlayerActive(reqPlayer) || reqPlayer.clubId !== userClubId) {
+      working = {
+        ...working,
+        behaviorSystem: {
+          ...working.behaviorSystem!,
+          leaveRequests: (working.behaviorSystem?.leaveRequests || []).filter(
+            (r) => r.id !== currentReq.id,
+          ),
+        },
+      };
       continue;
     }
 
