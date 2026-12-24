@@ -174,7 +174,7 @@ export function isPendingSituationStillValid(
       if (player.activeLoan) {
         return { valid: false, reason: 'O atleta já possui empréstimo ativo.' };
       }
-      if (isStarter && (rel?.consecutiveBenchRounds ?? 0) === 0) {
+      if (isStarter) {
         return { valid: false, reason: 'O atleta passou a atuar como titular no clube.' };
       }
       break;
@@ -958,8 +958,8 @@ export function evaluateCoachTacticalSuggestion(
     };
   }
 
-  const hydratedClub = ensureClubCoach(userClub);
-  const coach = ensureCoachPersonalityTraits(ensureCoachCompetencies(hydratedClub.staff.coach!));
+  const rawCoach = state.owner?.coach ?? ensureClubCoach(userClub, state.worldSeed, state.season);
+  const coach = ensureCoachPersonalityTraits(ensureCoachCompetencies(rawCoach));
   const traits = coach.personalityTraits!;
   const comps = coach.competencies!;
   const playerTraits = getPersonalityTraits(player);
@@ -988,7 +988,7 @@ export function evaluateCoachTacticalSuggestion(
   // 3. Playing system compatibility
   if (coach.style === 'Ofensivo' || coach.style === 'Posse & Base') score += 8;
   else if (coach.style === 'Defesa Sólida') score -= 8;
-  if (userClub.tactics.mentality === 'Ofensiva' || userClub.tactics.mentality === 'Muito Ofensiva') {
+  if (userClub.tactics.mentality === 'ofensiva' || userClub.tactics.mentality === 'pressao_total') {
     score += 4;
   }
 
@@ -1147,9 +1147,8 @@ export function processPendingCoachReferrals(
       continue;
     }
 
-    const coach = ensureCoachPersonalityTraits(
-      ensureCoachCompetencies(ensureClubCoach(userClub).staff.coach!),
-    );
+    const rawCoach = current.owner?.coach ?? ensureClubCoach(userClub, current.worldSeed, current.season);
+    const coach = ensureCoachPersonalityTraits(ensureCoachCompetencies(rawCoach));
     const patience = coach.personalityTraits!.patience;
     const trustGain = patience >= 58 ? 2 : 1;
     const note =

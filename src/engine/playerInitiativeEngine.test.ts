@@ -7,6 +7,7 @@ import {
   advanceBehavioralSeason,
   advanceChainedDialogueTurn,
   computeIgnoredSituationOutcome,
+  evaluateCoachTacticalSuggestion,
   evaluatePlayerInitiativesForRound,
   INITIATIVE_COOLDOWN_ROUNDS,
   isInitiativeOnCooldown,
@@ -15,6 +16,7 @@ import {
   MAX_IGNORED_SITUATION_IDS,
   MAX_INITIATIVE_COOLDOWN_ENTRIES,
   migrateBehavioralSystemState,
+  processPendingCoachReferrals,
   recordInitiativeCooldown,
   startChainedDialogue,
 } from './playerBehaviorEngine';
@@ -814,3 +816,331 @@ test('12. Minimum squad availability and starter count remain intact across init
   assert.equal(getSeniorPlayers(state).length, origActiveCount);
   assert.equal(state.clubs[state.userClubId].tactics.starterIds.length, origStarterCount);
 });
+
+test('13. Expired situation that lost validity (e.g. loan requester won starting spot) closes with ZERO penalty', () => {
+  const state = cloneBase();
+  const reserve = getNonStarters(state)[0];
+  const club = state.clubs[state.userClubId];
+
+  // Player requested loan on round 2 (expires round 4), then won starting spot before round 6 processing
+  const expiredInvalidSit = makePlayerSituation(state, reserve, {
+    id: 'sit_loan_won_starter',
+    kind: 'pedido_emprestimo',
+    createdSeason: state.season,
+    createdRound: 2,
+    expiresRound: 4,
+  });
+  state.currentRound = 6; // strictly expired!
+  state.behaviorSystem!.pendingSituations = [expiredInvalidSit];
+  state.players[reserve.id] = {
+    ...state.players[reserve.id],
+    behavior: {
+      ...state.players[reserve.id].behavior!,
+      coachRelation: {
+        ...state.players[reserve.id].behavior!.coachRelation,
+        trust: 62,
+        fairnessPerception: 60,
+        consecutiveBenchRounds: 4,
+      },
+    },
+  };
+  // Promote player into starterIds (even without a match report yet)
+  state.clubs[club.id] = {
+    ...club,
+    tactics: {
+      ...club.tactics,
+      starterIds: [reserve.id, ...club.tactics.starterIds.slice(1)],
+    },
+  };
+
+  const trustBefore = state.players[reserve.id].behavior!.coachRelation.trust;
+  const moraleBefore = state.players[reserve.id].morale;
+  const after = advanceBehavioralRound(state, 5);
+
+  assert.equal(after.players[reserve.id].behavior!.coachRelation.trust, trustBefore);
+  assert.equal(after.players[reserve.id].morale, moraleBefore);
+  assert.equal(
+    (after.behaviorSystem!.ignoredSituationIds || []).includes('sit_loan_won_starter'),
+    false,
+    'Invalidated expired situation must NOT be recorded in ignoredSituationIds',
+  );
+  assert.equal(
+    after.behaviorSystem!.pendingSituations.some((s) => s.id === 'sit_loan_won_starter'),
+    false,
+  );
+});
+
+test('14. Multi-round initiative distribution does not systematically favor earliest alphabetical IDs and stays deterministic', () => {
+  const buildCrowdedState = (seed: number) => {
+    const s = cloneBase();
+    s.worldSeed = seed;
+    const reserves = getNonStarters(s).slice(0, 8);
+    assert.ok(reserves.length >= 6, 'Expected at least 6 reserves');
+    for (const r of reserves) {
+      s.players[r.id] = {
+        ...s.players[r.id],
+        age: 21,
+        contractYears: 1,
+        personality: {
+          ...s.players[r.id].personality!,
+          ambition: 86,
+          loyalty: 42,
+          professionalism: 72,
+          temperament: 44,
+          sociability: 70,
+        },
+        behavior: {
+          ...s.players[r.id].behavior!,
+          coachRelation: {
+            ...s.players[r.id].behavior!.coachRelation,
+            trust: 38,
+            fairnessPerception: 40,
+            opportunitySatisfaction: 30,
+            consecutiveBenchRounds: 5,
+            status: 'frustrado',
+            statusLabel: 'Frustrado',
+          },
+        },
+      };
+    }
+    return { state: s, reserves };
+  };
+
+  const { state: s1, reserves } = buildCrowdedState(918273);
+  const starters = new Set(s1.clubs[s1.userClubId].tactics.starterIds);
+  const sortedIds = reserves.map((r) => r.id).sort((a, b) => a.localeCompare(b));
+  const firstHalfSet = new Set(sortedIds.slice(0, Math.floor(sortedIds.length / 2)));
+  const secondHalfSet = new Set(sortedIds.slice(Math.floor(sortedIds.length / 2)));
+
+  let firstHalfWins = 0;
+  let secondHalfWins = 0;
+  const runRounds = (baseState: GameState) => {
+    const pickedOrder: string[] = [];
+    for (let r = 2; r <= 25; r++) {
+      const res = evaluatePlayerInitiativesForRound({
+        state: { ...baseState, currentRound: r + 1 },
+        system: {
+          ...baseState.behaviorSystem!,
+          initiativeCooldowns: {},
+          initiativeLastEvaluatedKey: undefined,
+        },
+        players: baseState.players,
+        userClubId: baseState.userClubId,
+        completedRound: r,
+        starterSet: starters,
+        existingOpenSituations: Array.from({ length: MAX_PENDING_SITUATIONS - 1 }, (_, i) =>
+          makePlayerSituation(baseState, getStarters(baseState)[i], {
+            id: `filler_${i}`,
+            kind: 'apoio_relacao_comissao',
+          }),
+        ),
+      });
+      for (const sit of res.situations) {
+        pickedOrder.push(`${r}:${sit.entityId}`);
+        if (firstHalfSet.has(sit.entityId)) firstHalfWins++;
+        if (secondHalfSet.has(sit.entityId)) secondHalfWins++;
+      }
+    }
+    return pickedOrder;
+  };
+
+  const seqA = runRounds(s1);
+  firstHalfWins = 0;
+  secondHalfWins = 0;
+  const { state: s2 } = buildCrowdedState(918273);
+  const seqB = runRounds(s2);
+
+  assert.deepEqual(seqA, seqB, 'Selection order must be 100% deterministic for the same seed');
+  assert.ok(firstHalfWins > 0 && secondHalfWins > 0, `Both halves of IDs must be selected (first=${firstHalfWins}, second=${secondHalfWins})`);
+});
+
+test('15. Administrative initiatives (loan, transfer, renewal) create official referrals without auto-executing deals', () => {
+  const cases: Array<{
+    kind: 'pedido_emprestimo' | 'pedido_transferencia' | 'pedido_renovacao';
+    expectedRefKind: 'loan_evaluation' | 'transfer_evaluation' | 'renewal_negotiation';
+    expectedChannel: 'loan_engine' | 'transfer_negotiation' | 'contract_renewal';
+  }> = [
+    { kind: 'pedido_emprestimo', expectedRefKind: 'loan_evaluation', expectedChannel: 'loan_engine' },
+    { kind: 'pedido_transferencia', expectedRefKind: 'transfer_evaluation', expectedChannel: 'transfer_negotiation' },
+    { kind: 'pedido_renovacao', expectedRefKind: 'renewal_negotiation', expectedChannel: 'contract_renewal' },
+  ];
+
+  for (const c of cases) {
+    const state = cloneBase();
+    const reserve = getNonStarters(state)[0];
+    state.players[reserve.id] = {
+      ...state.players[reserve.id],
+      contractYears: 1,
+      isTransferListed: false,
+      activeLoan: undefined,
+    };
+    const origWage = state.players[reserve.id].wage;
+    const origClubId = state.players[reserve.id].clubId;
+
+    const sit = makePlayerSituation(state, state.players[reserve.id], {
+      id: `sit_ref_${c.kind}`,
+      kind: c.kind,
+    });
+    state.behaviorSystem!.pendingSituations = [sit];
+
+    const opened = startChainedDialogue(state, {
+      targetType: 'player',
+      entityId: reserve.id,
+      situationId: sit.id,
+      situationKind: c.kind,
+    });
+    assert.ok(opened.session);
+    const negChoice = opened.session!.availableChoices.find((ch) => ch.intent === 'negociar_solucao');
+    assert.ok(negChoice, `Expected negociar_solucao choice for ${c.kind}`);
+
+    const after = advanceChainedDialogueTurn(opened.state, reserve.id, negChoice!.id);
+    const refs = after.state.behaviorSystem?.initiativeReferrals || [];
+    const created = refs.find((r) => r.playerId === reserve.id && r.kind === c.expectedRefKind);
+    assert.ok(created, `Expected ${c.expectedRefKind} referral for ${c.kind}`);
+    assert.equal(created!.officialChannel, c.expectedChannel);
+    assert.equal(created!.status, 'pendente');
+    assert.ok(created!.evaluationNote && created!.evaluationNote.length > 10);
+
+    // Strict governance: NO automatic loan, transfer listing, sale, or contract mutation
+    const pAfter = after.state.players[reserve.id];
+    assert.equal(pAfter.clubId, origClubId);
+    assert.equal(pAfter.activeLoan, undefined);
+    assert.equal(pAfter.isTransferListed, false);
+    assert.equal(pAfter.contractYears, 1);
+    assert.equal(pAfter.wage, origWage);
+  }
+});
+
+test('16. Tactical suggestion routes to real club coach who can consider or reject without mutating lineup or tactics', () => {
+  const runScenario = (coachStyle: 'Ofensivo' | 'Defesa Sólida', adaptability: number, secondaryPositions: Player['secondaryPositions']) => {
+    const state = cloneBase();
+    const club = state.clubs[state.userClubId];
+    const starter = getStarters(state)[2];
+    const origStarters = [...club.tactics.starterIds];
+    const origFormation = club.tactics.formation;
+    const origMentality = club.tactics.mentality;
+    const origPosition = starter.position;
+
+    state.owner = {
+      ...state.owner,
+      coach: {
+        ...state.owner.coach,
+        name: coachStyle === 'Ofensivo' ? 'Técnico Flexível' : 'Técnico Conservador',
+        style: coachStyle,
+        personalityTraits: {
+          adaptability,
+          riskAppetite: adaptability,
+          patience: adaptability,
+          demandingness: 100 - adaptability,
+        },
+        competencies: {
+          ...state.owner.coach.competencies!,
+          judgment: 80,
+        },
+      },
+    };
+    state.players[starter.id] = {
+      ...state.players[starter.id],
+      overall: 80,
+      secondaryPositions,
+      personality: { ...state.players[starter.id].personality!, professionalism: 82 },
+    };
+
+    const sit = makePlayerSituation(state, state.players[starter.id], {
+      id: `sit_tac_${coachStyle}`,
+      kind: 'sugestao_funcao_tatica',
+    });
+    state.behaviorSystem!.pendingSituations = [sit];
+
+    const opened = startChainedDialogue(state, {
+      targetType: 'player',
+      entityId: starter.id,
+      situationId: sit.id,
+      situationKind: 'sugestao_funcao_tatica',
+    });
+    const choice = opened.session!.availableChoices.find((ch) => ch.intent === 'compreensao')!;
+    const afterTurn = advanceChainedDialogueTurn(opened.state, starter.id, choice.id);
+
+    const ref = (afterTurn.state.behaviorSystem?.initiativeReferrals || []).find(
+      (r) => r.playerId === starter.id && r.kind === 'coach_tactical_suggestion',
+    );
+    assert.ok(ref, 'Expected coach_tactical_suggestion referral');
+
+    const evaluated = evaluateCoachTacticalSuggestion(afterTurn.state, ref!.id);
+    assert.ok(evaluated.referral?.coachDecision);
+    assert.equal(evaluated.referral!.coachDecision!.coachName, state.owner.coach.name);
+
+    // Strict governance: starterIds, formation, mentality, and player.position MUST NOT change
+    const clubAfter = evaluated.state.clubs[club.id];
+    assert.deepEqual(clubAfter.tactics.starterIds, origStarters);
+    assert.equal(clubAfter.tactics.formation, origFormation);
+    assert.equal(clubAfter.tactics.mentality, origMentality);
+    assert.equal(evaluated.state.players[starter.id].position, origPosition);
+    return evaluated.verdict;
+  };
+
+  const verdictAccept = runScenario('Ofensivo', 85, ['MC', 'PD']);
+  const verdictReject = runScenario('Defesa Sólida', 20, []);
+  assert.equal(verdictAccept, 'considerar');
+  assert.equal(verdictReject, 'rejeitar');
+});
+
+test('17. Staff relationship support produces coherent trust gain and coach followup processed by real coach', () => {
+  const state = cloneBase();
+  const player = getStarters(state)[1];
+  state.players[player.id] = {
+    ...state.players[player.id],
+    behavior: {
+      ...state.players[player.id].behavior!,
+      coachRelation: {
+        ...state.players[player.id].behavior!.coachRelation,
+        trust: 45,
+        status: 'inquieto',
+        statusLabel: 'Inquieto',
+      },
+    },
+  };
+  const sit = makePlayerSituation(state, state.players[player.id], {
+    id: 'sit_staff_support',
+    kind: 'apoio_relacao_comissao',
+  });
+  state.behaviorSystem!.pendingSituations = [sit];
+
+  const opened = startChainedDialogue(state, {
+    targetType: 'player',
+    entityId: player.id,
+    situationId: sit.id,
+    situationKind: 'apoio_relacao_comissao',
+  });
+  const choice = opened.session!.availableChoices.find((ch) => ch.intent === 'compreensao')!;
+  const afterTurn = advanceChainedDialogueTurn(opened.state, player.id, choice.id);
+
+  assert.ok(
+    afterTurn.state.players[player.id].behavior!.coachRelation.trust > 45,
+    'Supportive response must improve player trust',
+  );
+  const pendingFollowup = (afterTurn.state.behaviorSystem?.initiativeReferrals || []).find(
+    (r) => r.playerId === player.id && r.kind === 'coach_relationship_followup',
+  );
+  assert.ok(pendingFollowup, 'Expected coach_relationship_followup referral');
+  assert.equal(pendingFollowup!.status, 'pendente');
+
+  const afterCoach = processPendingCoachReferrals(afterTurn.state, afterTurn.state.currentRound);
+  const resolvedFollowup = (afterCoach.behaviorSystem?.initiativeReferrals || []).find(
+    (r) => r.id === pendingFollowup!.id,
+  );
+  assert.equal(resolvedFollowup?.status, 'avaliada');
+  assert.equal(resolvedFollowup?.coachDecision?.coachName, state.owner.coach.name);
+});
+
+test('18. Legacy saves without initiativeReferrals migrate and process cleanly', () => {
+  const legacy = cloneBase();
+  const beh = legacy.behaviorSystem as unknown as Record<string, unknown>;
+  delete beh.initiativeReferrals;
+
+  const migrated = migrateBehavioralSystemState(legacy);
+  assert.equal(migrated.behaviorSystem!.initiativeReferrals, undefined);
+  const afterRound = advanceBehavioralRound(migrated, migrated.currentRound);
+  assert.ok(afterRound.behaviorSystem);
+});
+
