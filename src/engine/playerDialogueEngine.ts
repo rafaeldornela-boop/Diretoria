@@ -860,6 +860,16 @@ export function startChainedDialogue(
     openingText = `Boa tarde, Presidente. A ${agent.agencyName} (${profile.archetypeLabel.toLowerCase()}) está atenta ao mercado. Em que posso ajudar?`;
   }
 
+  const agentSuggestedMode: ChainedDialogueSession['suggestedNegotiationMode'] = !relatedPlayer
+    ? undefined
+    : outreach?.kind === 'sondar_renovacao'
+      ? 'renewal'
+      : outreach?.kind === 'sugerir_transferencia' ||
+          outreach?.kind === 'apresentar_jogador' ||
+          outreach?.kind === 'interesse_mercado'
+        ? 'transfer'
+        : undefined;
+
   const session: ChainedDialogueSession = {
     id: `dlg_ag_${agent.id}_${migrated.season}_${migrated.currentRound}_${Date.now()}`,
     targetType: 'agent',
@@ -888,15 +898,8 @@ export function startChainedDialogue(
     availableChoices: getAgentChoices(kind, 1, outreach?.kind, Boolean(relatedPlayer), false),
     chosenIntents: [],
     expiresRound: outreach?.expiresRound ?? migrated.currentRound + 3,
-    suggestedNegotiationPlayerId: relatedPlayer?.id,
-    suggestedNegotiationMode:
-      outreach?.kind === 'sondar_renovacao'
-        ? 'renewal'
-        : outreach?.kind === 'sugerir_transferencia' ||
-            outreach?.kind === 'apresentar_jogador' ||
-            outreach?.kind === 'interesse_mercado'
-          ? 'transfer'
-          : undefined,
+    suggestedNegotiationPlayerId: agentSuggestedMode ? relatedPlayer?.id : undefined,
+    suggestedNegotiationMode: agentSuggestedMode,
     infoRevealed: false,
   };
 

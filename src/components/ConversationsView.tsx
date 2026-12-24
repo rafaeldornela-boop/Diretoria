@@ -28,8 +28,8 @@ import {
 import {
   deriveAgentProfile,
   getPlayerBehavioralOverview,
-  hasActiveOfficialNegotiation,
   PERSONAL_LEAVE_LABELS,
+  resolveSuggestedNegotiationAction,
 } from '../engine/playerBehaviorEngine';
 import { getRelationshipQualitativeStatus } from '../engine/negotiationEngine';
 import type { PersonalLeaveRecipient } from '../types/game';
@@ -74,6 +74,7 @@ interface ConversationsViewProps {
   onInspectPlayer: (player: Player) => void;
   onOpenStaffMarket: () => void;
   onOpenNegotiation?: (player: Player) => void;
+  onOpenOutgoingLoan?: (player: Player) => void;
   onResolveLeaveRequest?: (
     requestId: string,
     decision: {
@@ -112,6 +113,7 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
   onInspectPlayer,
   onOpenStaffMarket,
   onOpenNegotiation,
+  onOpenOutgoingLoan,
   onResolveLeaveRequest,
 }) => {
   const [category, setCategory] = useState<ConversationsViewTab>(
@@ -128,6 +130,7 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [forceTraditionalAgentId, setForceTraditionalAgentId] = useState<string | null>(null);
   const [leaveNegotiateMatches, setLeaveNegotiateMatches] = useState<Record<string, number>>({});
+  const executiveActionsRef = useRef<HTMLDivElement | null>(null);
   const [leaveRefusalNotes, setLeaveRefusalNotes] = useState<Record<string, string>>({});
   const feedRef = useRef<HTMLDivElement | null>(null);
 
@@ -346,12 +349,46 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
     () => getRelationshipQualitativeStatus(activeAgentRelRecord?.score ?? 55),
     [activeAgentRelRecord?.score],
   );
-  const suggestedNegPlayer = useMemo(() => {
-    const pid =
-      activeChainedDialogue?.suggestedNegotiationPlayerId ||
-      activeAgentOutreach?.playerId;
-    return pid ? state.players[pid] || null : null;
-  }, [activeChainedDialogue?.suggestedNegotiationPlayerId, activeAgentOutreach?.playerId, state.players]);
+  const suggestedNegAction = useMemo(
+    () =>
+      activeChainedDialogue?.status === 'concluida'
+        ? resolveSuggestedNegotiationAction(state, activeChainedDialogue)
+        : null,
+    [state, activeChainedDialogue],
+  );
+  const canRenderSuggestedNegButton = Boolean(
+    suggestedNegAction &&
+      state.players[suggestedNegAction.playerId] &&
+      (suggestedNegAction.kind === 'external_transfer'
+        ? Boolean(onOpenNegotiation)
+        : suggestedNegAction.kind === 'outgoing_loan'
+          ? Boolean(onOpenOutgoingLoan)
+          : true),
+  );
+  const handleExecuteSuggestedNegotiation = () => {
+    if (!suggestedNegAction) return;
+    const targetPlayer = state.players[suggestedNegAction.playerId];
+    if (!targetPlayer) return;
+    if (suggestedNegAction.kind === 'external_transfer') {
+      onOpenNegotiation?.(targetPlayer);
+      return;
+    }
+    if (suggestedNegAction.kind === 'outgoing_loan') {
+      onOpenOutgoingLoan?.(targetPlayer);
+      return;
+    }
+    // Route own-club renewal / market-listing suggestions to the existing official
+    // executive actions panel so the CEO explicitly confirms (never auto-executes).
+    setCategory('players');
+    setPlayerScope(targetPlayer.squadLevel === 'youth' ? 'youth' : 'senior');
+    setSelectedContactId(targetPlayer.id);
+    setPlayerChatMode('situational');
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        executiveActionsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      });
+    }
+  };
 
   const trustBarColor =
     activeTrust >= 75
@@ -1287,19 +1324,15 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
                         <CheckCircle2 className="w-4 h-4 shrink-0" />
                         <span>{activeChainedDialogue.outcomeSummary || 'Conversa concluída.'}</span>
                       </div>
-                      {onOpenNegotiation &&
-                        suggestedNegPlayer &&
-                        suggestedNegPlayer.clubId !== club.id && (
-                          <button
-                            type="button"
-                            onClick={() => onOpenNegotiation(suggestedNegPlayer)}
-                            className="px-3 py-1 rounded-md bg-[#0F764A] hover:bg-[#0B5E3A] text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap"
-                          >
-                            {hasActiveOfficialNegotiation(state, suggestedNegPlayer.id)
-                              ? 'Retomar Negociação Oficial'
-                              : `Abrir Mesa Oficial · ${suggestedNegPlayer.name}`}
-                          </button>
-                        )}
+                      {canRenderSuggestedNegButton && suggestedNegAction && (
+                        <button
+                          type="button"
+                          onClick={handleExecuteSuggestedNegotiation}
+                          className="px-3 py-1 rounded-md bg-[#0F764A] hover:bg-[#0B5E3A] text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                        >
+                          {suggestedNegAction.label}
+                        </button>
+                      )}
                     </div>
                   ) : (
                     <div className="space-y-2">
@@ -1445,7 +1478,7 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
               )}
 
               {topics.length > 0 && (
-                <div className="p-5 space-y-3">
+                <div ref={executiveActionsRef} className="p-5 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
                       <ClipboardList className="w-4 h-4 text-emerald-700" />

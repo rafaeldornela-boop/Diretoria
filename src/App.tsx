@@ -92,6 +92,8 @@ import {
   updateScoutingMission,
 } from './engine/scoutingEngine';
 import { isSeniorSquadPlayer } from './engine/worldPopulationEngine';
+import { getEligibleLoanDestinations } from './engine/loanEligibility';
+import { canExecuteMarketOperation } from './engine/transferWindowRules';
 import {
   computeClubYouthWeeklyCost,
   getClubYouthPlayers,
@@ -812,6 +814,36 @@ export default function App() {
       player: res.state.players[player.id] || player,
       mode: 'transfer',
       direction: 'in',
+    });
+  };
+
+  const handleOpenOutgoingLoan = (player: Player) => {
+    const current = latestGameStateRef.current;
+    const livePlayer = current.players[player.id];
+    const currentUserClub = current.clubs[current.userClubId];
+    if (
+      !livePlayer ||
+      !currentUserClub ||
+      livePlayer.clubId !== currentUserClub.id ||
+      livePlayer.activeLoan ||
+      !isSeniorSquadPlayer(livePlayer)
+    ) {
+      showToast('Este atleta não está elegível para empréstimo de saída no momento.');
+      return;
+    }
+    const winCheck = canExecuteMarketOperation(current, 'loan');
+    if (!winCheck.allowed) {
+      showToast(winCheck.reason || 'Janela de empréstimos fechada no momento.');
+      return;
+    }
+    if (getEligibleLoanDestinations(current, livePlayer.id).length === 0) {
+      showToast(`Não há clubes elegíveis para receber ${livePlayer.name} por empréstimo no momento.`);
+      return;
+    }
+    setNegotiationTarget({
+      player: livePlayer,
+      mode: 'loan',
+      direction: 'out',
     });
   };
 
@@ -1968,6 +2000,7 @@ export default function App() {
                 onInspectPlayer={setInspectedPlayer}
                 onOpenStaffMarket={handleOpenStaffManagement}
                 onOpenNegotiation={handleOpenNegotiation}
+                onOpenOutgoingLoan={handleOpenOutgoingLoan}
                 onResolveLeaveRequest={(requestId, decision) => {
                   setGameState((prev) => {
                     if (!prev) return prev;

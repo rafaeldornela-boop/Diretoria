@@ -93,6 +93,9 @@ export {
   MAX_RETAINED_OUTREACHES,
   pruneAgentOutreachCooldowns,
   recordAgentOutreachCooldown,
+  resolveSuggestedNegotiationAction,
   type AgentArchetypeId,
   type DerivedAgentProfile,
+  type SuggestedNegotiationAction,
+  type SuggestedNegotiationActionKind,
 } from './agentRelationshipEngine';

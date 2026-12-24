@@ -1150,7 +1150,21 @@ export function advanceBehavioralRound(state: GameState, completedRound: number)
   let agentOutreaches = system.agentOutreaches
     .map((o) => {
       if (o.status !== 'pendente') return o;
-      const isExpired = o.expiresRound < migrated.currentRound && migrated.season >= o.season;
+      // 1. Revalidate context first: invalidated outreaches close with zero penalty,
+      // no relationship mutation, no ignoredOutreachIds entry, and no ignored cooldown.
+      if (
+        !isAgentOutreachStillValid(
+          { ...migrated, players: nextPlayers },
+          o,
+          { ignoreExpiration: true },
+        ).valid
+      ) {
+        return { ...o, status: 'expirada' as const };
+      }
+      // 2. Only still-valid outreaches are penalized once when expired.
+      const isExpired =
+        migrated.season > o.season ||
+        (migrated.season === o.season && migrated.currentRound > o.expiresRound);
       if (isExpired) {
         if (!ignoredOutreachSet.has(o.id) && nextNegotiations) {
           const ag = nextNegotiations.agents?.[o.agentId];
@@ -1180,9 +1194,6 @@ export function advanceBehavioralRound(state: GameState, completedRound: number)
           ignoredOutreachSet.add(o.id);
           nextIgnoredOutreachIds.push(o.id);
         }
-        return { ...o, status: 'expirada' as const };
-      }
-      if (!isAgentOutreachStillValid({ ...migrated, players: nextPlayers }, o).valid) {
         return { ...o, status: 'expirada' as const };
       }
       return o;

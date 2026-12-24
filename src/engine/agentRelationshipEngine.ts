@@ -1,6 +1,7 @@
 import type {
   AgentOutreachItem,
   AgentOutreachKind,
+  ChainedDialogueSession,
   ClubBehavioralSystemState,
   GameState,
   NegotiationSystemState,
@@ -10,11 +11,17 @@ import type {
   RelationshipRecord,
 } from '../types/game';
 import { clamp, createSeededRng } from './deterministicRng';
-import { getAgentForPlayer } from './negotiationEngine';
+import { getEligibleLoanDestinations } from './loanEligibility';
+import {
+  getAgentForPlayer,
+  isPlayerRefusingRenewalDueToPromise,
+  validateNegotiationEligibility,
+} from './negotiationEngine';
 import { createBehavioralNewsArticle } from './newsEngine';
-import { MAX_AGENT_OUTREACHES } from './playerBehaviorCore';
+import { getBehavioralRenewalModifiers, MAX_AGENT_OUTREACHES } from './playerBehaviorCore';
 import { isPlayerActive, isSeniorSquadPlayer } from './playerEligibility';
 import { roundsElapsedAcrossSeasons } from './playerPersonalLeaveEngine';
+import { canExecuteMarketOperation } from './transferWindowRules';
 
 /**
  * Cohesive agent relationship & spontaneous outreach engine (Etapa 7).
@@ -237,6 +244,7 @@ export function pruneAgentOutreachCooldowns(
 export function isAgentOutreachStillValid(
   state: GameState,
   outreach: AgentOutreachItem,
+  options?: { ignoreExpiration?: boolean },
 ): { valid: boolean; reason?: string } {
   if (outreach.status === 'respondida') {
     return { valid: false, reason: 'Este contato do empresário já foi respondido.' };
@@ -244,7 +252,10 @@ export function isAgentOutreachStillValid(
   if (outreach.status === 'expirada') {
     return { valid: false, reason: 'O prazo deste contato já expirou.' };
   }
-  if (state.currentRound > outreach.expiresRound && state.season >= outreach.season) {
+  const isExpired =
+    state.season > outreach.season ||
+    (state.season === outreach.season && state.currentRound > outreach.expiresRound);
+  if (!options?.ignoreExpiration && isExpired) {
     return { valid: false, reason: 'O prazo deste contato já expirou.' };
   }
 
@@ -299,6 +310,115 @@ export function hasActiveOfficialNegotiation(
   if (!playerId) return false;
   const session = state.negotiations?.sessions?.[playerId];
   return Boolean(session && (session.stage === 'clube' || session.stage === 'pessoal'));
+}
+
+export type SuggestedNegotiationActionKind =
+  | 'external_transfer'
+  | 'outgoing_loan'
+  | 'internal_renewal'
+  | 'internal_market_talk';
+
+export interface SuggestedNegotiationAction {
+  kind: SuggestedNegotiationActionKind;
+  playerId: string;
+  playerName: string;
+  mode: 'transfer' | 'loan' | 'renewal';
+  label: string;
+  resuming?: boolean;
+}
+
+/**
+ * Pure resolver that maps a concluded chained dialogue's suggested negotiation
+ * onto the exact existing official mechanism compatible with the player's
+ * current club link, contract state, loan status, and transfer window.
+ * Never mutates state or executes any deal.
+ */
+export function resolveSuggestedNegotiationAction(
+  state: GameState,
+  session: ChainedDialogueSession | null | undefined,
+): SuggestedNegotiationAction | null {
+  if (!session?.suggestedNegotiationPlayerId || !session.suggestedNegotiationMode) {
+    return null;
+  }
+
+  const player = state.players[session.suggestedNegotiationPlayerId];
+  const userClub = state.clubs[state.userClubId];
+  if (!player || !userClub || !isPlayerActive(player)) {
+    return null;
+  }
+
+  const mode = session.suggestedNegotiationMode;
+  const isOwnPlayer = player.clubId === userClub.id;
+
+  if (mode === 'transfer') {
+    if (!isOwnPlayer) {
+      if (!validateNegotiationEligibility(state, player.id).ok) {
+        return null;
+      }
+      const resuming = hasActiveOfficialNegotiation(state, player.id);
+      return {
+        kind: 'external_transfer',
+        playerId: player.id,
+        playerName: player.name,
+        mode: 'transfer',
+        label: resuming ? 'Retomar Negociação Oficial' : `Abrir Mesa Oficial · ${player.name}`,
+        resuming,
+      };
+    }
+
+    if (!isSeniorSquadPlayer(player) || player.activeLoan || player.isTransferListed) {
+      return null;
+    }
+    return {
+      kind: 'internal_market_talk',
+      playerId: player.id,
+      playerName: player.name,
+      mode: 'transfer',
+      label: `Definir Situação no Mercado · ${player.name}`,
+    };
+  }
+
+  if (mode === 'loan') {
+    if (!isOwnPlayer || !isSeniorSquadPlayer(player) || player.activeLoan) {
+      return null;
+    }
+    if (!canExecuteMarketOperation(state, 'loan').allowed) {
+      return null;
+    }
+    if (getEligibleLoanDestinations(state, player.id).length === 0) {
+      return null;
+    }
+    return {
+      kind: 'outgoing_loan',
+      playerId: player.id,
+      playerName: player.name,
+      mode: 'loan',
+      label: `Abrir Empréstimo · ${player.name}`,
+    };
+  }
+
+  // mode === 'renewal'
+  if (!isOwnPlayer || !isSeniorSquadPlayer(player) || player.activeLoan) {
+    return null;
+  }
+  if (player.contractYears >= 3) {
+    return null;
+  }
+  if (!canExecuteMarketOperation(state, 'renewal').allowed) {
+    return null;
+  }
+  const promiseCheck = isPlayerRefusingRenewalDueToPromise(state, player.id);
+  const behavioralRenewal = getBehavioralRenewalModifiers(state, player.id);
+  if (promiseCheck.refusing || behavioralRenewal.refusingRenewal) {
+    return null;
+  }
+  return {
+    kind: 'internal_renewal',
+    playerId: player.id,
+    playerName: player.name,
+    mode: 'renewal',
+    label: `Abrir Renovação Oficial · ${player.name}`,
+  };
 }
 
 /**

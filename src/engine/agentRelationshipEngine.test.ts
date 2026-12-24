@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { AgentOutreachItem, GameState, Player, PlayerAgent } from '../types/game';
+import type {
+  AgentOutreachItem,
+  ChainedDialogueSession,
+  GameState,
+  Player,
+  PlayerAgent,
+} from '../types/game';
 import { createNewGameState } from './seasonEngine';
 import {
   advanceBehavioralRound,
@@ -19,8 +25,10 @@ import {
   MAX_RETAINED_OUTREACHES,
   migrateBehavioralSystemState,
   recordAgentOutreachCooldown,
+  resolveSuggestedNegotiationAction,
   startChainedDialogue,
 } from './playerBehaviorEngine';
+import { getEligibleLoanDestinations } from './loanEligibility';
 import { getAgentForPlayer, openOrResumeNegotiation } from './negotiationEngine';
 import { isPlayerActive, isSeniorSquadPlayer } from './playerEligibility';
 import { migrateParsedSave } from './saveMigration';
@@ -583,4 +591,589 @@ test('14. Squad availability and governance remain intact across agent outreache
   ).length;
   assert.equal(afterActive, origActive);
   assert.deepEqual(state.clubs[state.userClubId].tactics.starterIds, origStarters);
+});
+
+function makeConcludedDialogue(
+  state: GameState,
+  overrides: Partial<ChainedDialogueSession>,
+): ChainedDialogueSession {
+  return {
+    id: 'dlg_test_fwd',
+    targetType: 'agent',
+    entityId: 'ag_test',
+    entityName: 'Empresário Teste',
+    entitySubtitle: 'Agência Teste',
+    situationKind: 'abordagem_empresario',
+    initiatedBy: 'character',
+    title: 'Teste de encaminhamento',
+    season: state.season,
+    round: state.currentRound,
+    turn: 2,
+    maxTurns: 2,
+    status: 'concluida',
+    messages: [],
+    availableChoices: [],
+    chosenIntents: [],
+    ...overrides,
+  };
+}
+
+function getOwnLoanEligiblePlayer(state: GameState): Player {
+  const player = Object.values(state.players)
+    .filter(
+      (p) =>
+        p.clubId === state.userClubId &&
+        isSeniorSquadPlayer(p) &&
+        isPlayerActive(p) &&
+        !p.activeLoan &&
+        getEligibleLoanDestinations(state, p.id).length > 0,
+    )
+    .sort((a, b) => a.id.localeCompare(b.id))[0];
+  assert.ok(player, 'Expected at least one senior player eligible for outgoing loan');
+  return player;
+}
+
+test('15. Expired agent outreach that lost contextual validity closes with zero penalty', () => {
+  const state = cloneBase();
+  const { player, agent } = getSeniorWithAgent(state);
+  // Contract already extended (>= 3 years) invalidates sondar_renovacao
+  state.players[player.id] = { ...player, contractYears: 4 };
+  const initialScore = 62;
+  state.negotiations!.agentRelations[agent.id] = {
+    entityId: agent.id,
+    entityType: 'agent',
+    score: initialScore,
+    completedDeals: 0,
+    failedNegotiations: 0,
+    rejectedOffers: 0,
+    promisesKept: 0,
+    promisesBroken: 0,
+    rivalryLevel: 0,
+    lastInteractionSeason: state.season,
+    lastInteractionRound: 1,
+  };
+  const outreach = makeOutreach(state, agent, {
+    id: 'out_exp_invalid_renew',
+    kind: 'sondar_renovacao',
+    playerId: player.id,
+    playerName: player.name,
+    season: state.season,
+    round: 1,
+    expiresRound: 2,
+    cooldownKey: makeAgentOutreachCooldownKey(agent.id, 'sondar_renovacao', player.id),
+  });
+  state.currentRound = 6;
+  state.behaviorSystem!.agentOutreaches = [outreach];
+  state.behaviorSystem!.ignoredOutreachIds = [];
+  state.behaviorSystem!.agentOutreachCooldowns = {};
+
+  const after = advanceBehavioralRound(state, 5);
+  const resolved = after.behaviorSystem!.agentOutreaches.find((o) => o.id === outreach.id);
+  assert.equal(resolved?.status, 'expirada');
+  assert.equal(after.negotiations!.agentRelations[agent.id].score, initialScore);
+  assert.equal((after.behaviorSystem!.ignoredOutreachIds || []).includes(outreach.id), false);
+  assert.equal(after.behaviorSystem!.agentOutreachCooldowns?.[outreach.cooldownKey!], undefined);
+});
+
+test('16. Agent outreach for a transferred player closes with zero penalty even past expiration', () => {
+  const state = cloneBase();
+  const { player, agent } = getSeniorWithAgent(state);
+  const otherClubId = Object.keys(state.clubs).find((id) => id !== state.userClubId)!;
+  state.players[player.id] = { ...player, clubId: otherClubId };
+  const initialScore = 58;
+  state.negotiations!.agentRelations[agent.id] = {
+    entityId: agent.id,
+    entityType: 'agent',
+    score: initialScore,
+    completedDeals: 0,
+    failedNegotiations: 0,
+    rejectedOffers: 0,
+    promisesKept: 0,
+    promisesBroken: 0,
+    rivalryLevel: 0,
+    lastInteractionSeason: state.season,
+    lastInteractionRound: 1,
+  };
+  const outreach = makeOutreach(state, agent, {
+    id: 'out_moved_before_exp',
+    kind: 'questionar_situacao',
+    playerId: player.id,
+    playerName: player.name,
+    season: state.season,
+    round: 1,
+    expiresRound: 2,
+    cooldownKey: makeAgentOutreachCooldownKey(agent.id, 'questionar_situacao', player.id),
+  });
+  state.currentRound = 6;
+  state.behaviorSystem!.agentOutreaches = [outreach];
+  state.behaviorSystem!.ignoredOutreachIds = [];
+  state.behaviorSystem!.agentOutreachCooldowns = {};
+
+  const after = advanceBehavioralRound(state, 5);
+  const resolved = after.behaviorSystem!.agentOutreaches.find((o) => o.id === outreach.id);
+  assert.equal(resolved?.status, 'expirada');
+  assert.equal(after.negotiations!.agentRelations[agent.id].score, initialScore);
+  assert.equal((after.behaviorSystem!.ignoredOutreachIds || []).includes(outreach.id), false);
+  assert.equal(after.behaviorSystem!.agentOutreachCooldowns?.[outreach.cooldownKey!], undefined);
+});
+
+test('17. Valid expired agent outreach applies consequence once (including cross-season rollover)', () => {
+  const state = cloneBase();
+  const { player, agent } = getSeniorWithAgent(state);
+  state.players[player.id] = { ...player, contractYears: 1, isTransferListed: false };
+  const initialScore = 65;
+  state.negotiations!.agentRelations[agent.id] = {
+    entityId: agent.id,
+    entityType: 'agent',
+    score: initialScore,
+    completedDeals: 0,
+    failedNegotiations: 0,
+    rejectedOffers: 0,
+    promisesKept: 0,
+    promisesBroken: 0,
+    rivalryLevel: 0,
+    lastInteractionSeason: state.season,
+    lastInteractionRound: 1,
+  };
+  const cdKey = makeAgentOutreachCooldownKey(agent.id, 'sondar_renovacao', player.id);
+  const outreach = makeOutreach(state, agent, {
+    id: 'out_valid_exp',
+    kind: 'sondar_renovacao',
+    playerId: player.id,
+    playerName: player.name,
+    season: state.season,
+    round: 1,
+    expiresRound: 3,
+    cooldownKey: cdKey,
+  });
+  state.currentRound = 5;
+  state.behaviorSystem!.agentOutreaches = [outreach];
+  state.behaviorSystem!.ignoredOutreachIds = [];
+  state.behaviorSystem!.agentOutreachCooldowns = {};
+
+  const after = advanceBehavioralRound(state, 4);
+  const resolved = after.behaviorSystem!.agentOutreaches.find((o) => o.id === outreach.id);
+  assert.equal(resolved?.status, 'expirada');
+  const afterScore = after.negotiations!.agentRelations[agent.id].score;
+  assert.ok(afterScore < initialScore, `Expected score drop from ${initialScore}, got ${afterScore}`);
+  assert.deepEqual(
+    (after.behaviorSystem!.ignoredOutreachIds || []).filter((id) => id === outreach.id),
+    [outreach.id],
+  );
+  assert.ok(after.behaviorSystem!.agentOutreachCooldowns?.[cdKey]);
+
+  // Cross-season expiration check: season + 1 with smaller currentRound is expired
+  const crossSeasonState = cloneBase();
+  crossSeasonState.players[player.id] = { ...player, contractYears: 1, isTransferListed: false };
+  crossSeasonState.season = state.season + 1;
+  crossSeasonState.currentRound = 1;
+  const crossOutreach = makeOutreach(state, agent, {
+    id: 'out_cross_exp',
+    kind: 'sondar_renovacao',
+    playerId: player.id,
+    playerName: player.name,
+    season: state.season,
+    round: 30,
+    expiresRound: 32,
+  });
+  assert.equal(isAgentOutreachStillValid(crossSeasonState, crossOutreach).valid, false);
+  assert.equal(
+    isAgentOutreachStillValid(crossSeasonState, crossOutreach, { ignoreExpiration: true }).valid,
+    true,
+  );
+});
+
+test('18. Reprocessing expired agent outreach is strictly idempotent with zero duplicated penalty', () => {
+  const state = cloneBase();
+  const { player, agent } = getSeniorWithAgent(state);
+  state.players[player.id] = { ...player, contractYears: 1, isTransferListed: false };
+  const initialScore = 65;
+  state.negotiations!.agentRelations[agent.id] = {
+    entityId: agent.id,
+    entityType: 'agent',
+    score: initialScore,
+    completedDeals: 0,
+    failedNegotiations: 0,
+    rejectedOffers: 0,
+    promisesKept: 0,
+    promisesBroken: 0,
+    rivalryLevel: 0,
+    lastInteractionSeason: state.season,
+    lastInteractionRound: 1,
+  };
+  const outreach = makeOutreach(state, agent, {
+    id: 'out_idem_1',
+    kind: 'sondar_renovacao',
+    playerId: player.id,
+    playerName: player.name,
+    season: state.season,
+    round: 1,
+    expiresRound: 2,
+  });
+  state.currentRound = 4;
+  state.behaviorSystem!.agentOutreaches = [outreach];
+  state.behaviorSystem!.ignoredOutreachIds = [];
+
+  const firstPass = advanceBehavioralRound(state, 3);
+  const scoreAfterFirst = firstPass.negotiations!.agentRelations[agent.id].score;
+  assert.ok(scoreAfterFirst < initialScore);
+
+  // Re-inject the same outreach ID as pendente to verify ignoredOutreachIds idempotency guard
+  const replayedInput: GameState = {
+    ...firstPass,
+    behaviorSystem: {
+      ...firstPass.behaviorSystem!,
+      agentOutreaches: [outreach],
+    },
+  };
+  const secondPass = advanceBehavioralRound(replayedInput, 3);
+  assert.equal(secondPass.negotiations!.agentRelations[agent.id].score, scoreAfterFirst);
+  assert.equal(
+    (secondPass.behaviorSystem!.ignoredOutreachIds || []).filter((id) => id === outreach.id).length,
+    1,
+  );
+});
+
+test('19. Valid unexpired agent outreach remains pending with zero penalty', () => {
+  const state = cloneBase();
+  const { player, agent } = getSeniorWithAgent(state);
+  state.players[player.id] = { ...player, contractYears: 1, isTransferListed: false };
+  const initialScore = 60;
+  state.negotiations!.agentRelations[agent.id] = {
+    entityId: agent.id,
+    entityType: 'agent',
+    score: initialScore,
+    completedDeals: 0,
+    failedNegotiations: 0,
+    rejectedOffers: 0,
+    promisesKept: 0,
+    promisesBroken: 0,
+    rivalryLevel: 0,
+    lastInteractionSeason: state.season,
+    lastInteractionRound: 1,
+  };
+  const outreach = makeOutreach(state, agent, {
+    id: 'out_active_pending',
+    kind: 'sondar_renovacao',
+    playerId: player.id,
+    playerName: player.name,
+    season: state.season,
+    round: 2,
+    expiresRound: 8,
+  });
+  state.currentRound = 4;
+  state.behaviorSystem!.agentOutreaches = [outreach];
+  state.behaviorSystem!.ignoredOutreachIds = [];
+
+  const after = advanceBehavioralRound(state, 3);
+  const resolved = after.behaviorSystem!.agentOutreaches.find((o) => o.id === outreach.id);
+  assert.equal(resolved?.status, 'pendente');
+  assert.equal(after.negotiations!.agentRelations[agent.id].score, initialScore);
+  assert.equal((after.behaviorSystem!.ignoredOutreachIds || []).includes(outreach.id), false);
+});
+
+test('20. Concluded dialogue routes external transfer to official mesa and never treats own player as external buy', () => {
+  const state = cloneBase();
+  state.currentRound = 1; // Transfer window open
+  const { player: extPlayer } = getExternalPlayerWithAgent(state);
+  const extSession = makeConcludedDialogue(state, {
+    suggestedNegotiationPlayerId: extPlayer.id,
+    suggestedNegotiationMode: 'transfer',
+  });
+  const extAction = resolveSuggestedNegotiationAction(state, extSession);
+  assert.ok(extAction);
+  assert.equal(extAction!.kind, 'external_transfer');
+  assert.equal(extAction!.playerId, extPlayer.id);
+  assert.equal(extAction!.resuming, false);
+
+  // When an official negotiation already exists, label switches to resume
+  const openedOfficial = openOrResumeNegotiation(state, extPlayer.id);
+  assert.ok(openedOfficial.session);
+  const resumedAction = resolveSuggestedNegotiationAction(openedOfficial.state, extSession);
+  assert.equal(resumedAction?.kind, 'external_transfer');
+  assert.equal(resumedAction?.resuming, true);
+  assert.equal(resumedAction?.label, 'Retomar Negociação Oficial');
+
+  // Own-club player with transfer mode must NEVER route to external buyer modal
+  const { player: ownPlayer } = getSeniorWithAgent(state);
+  state.players[ownPlayer.id] = { ...ownPlayer, isTransferListed: false };
+  const ownSession = makeConcludedDialogue(state, {
+    suggestedNegotiationPlayerId: ownPlayer.id,
+    suggestedNegotiationMode: 'transfer',
+  });
+  const ownAction = resolveSuggestedNegotiationAction(state, ownSession);
+  assert.equal(ownAction?.kind, 'internal_market_talk');
+
+  // Already transfer-listed own-club player produces no redundant listing action
+  state.players[ownPlayer.id] = { ...ownPlayer, isTransferListed: true };
+  assert.equal(resolveSuggestedNegotiationAction(state, ownSession), null);
+});
+
+test('21. Concluded dialogue routes own-club loan suggestion to outgoing loan flow', () => {
+  const state = cloneBase();
+  state.currentRound = 1; // Transfer window open
+  const loanPlayer = getOwnLoanEligiblePlayer(state);
+  const loanSession = makeConcludedDialogue(state, {
+    targetType: 'player',
+    entityId: loanPlayer.id,
+    situationKind: 'pedido_emprestimo',
+    suggestedNegotiationPlayerId: loanPlayer.id,
+    suggestedNegotiationMode: 'loan',
+  });
+  const action = resolveSuggestedNegotiationAction(state, loanSession);
+  assert.ok(action);
+  assert.equal(action!.kind, 'outgoing_loan');
+  assert.equal(action!.playerId, loanPlayer.id);
+  assert.equal(action!.mode, 'loan');
+});
+
+test('22. Concluded dialogue routes own-club renewal (including agent sondar_renovacao) to official renewal flow', () => {
+  const state = cloneBase();
+  const { player, agent } = getSeniorWithAgent(state);
+  state.players[player.id] = { ...player, contractYears: 1, isTransferListed: false };
+  const outreach = makeOutreach(state, agent, {
+    kind: 'sondar_renovacao',
+    playerId: player.id,
+    playerName: player.name,
+  });
+  state.behaviorSystem!.agentOutreaches = [outreach];
+
+  const opened = startChainedDialogue(state, {
+    targetType: 'agent',
+    entityId: agent.id,
+    situationId: outreach.id,
+  });
+  assert.ok(opened.session);
+  const routeChoice = opened.session!.availableChoices.find(
+    (c) => c.intent === 'encaminhar_negociacao',
+  )!;
+  const closed = advanceChainedDialogueTurn(opened.state, agent.id, routeChoice.id);
+  assert.equal(closed.session!.status, 'concluida');
+
+  const action = resolveSuggestedNegotiationAction(closed.state, closed.session);
+  assert.ok(action);
+  assert.equal(action!.kind, 'internal_renewal');
+  assert.equal(action!.playerId, player.id);
+  assert.equal(action!.mode, 'renewal');
+});
+
+test('23. Forwarding hides incompatible actions for ineligible players and closed windows', () => {
+  const state = cloneBase();
+  const { player: ownPlayer } = getSeniorWithAgent(state);
+  const { player: extPlayer } = getExternalPlayerWithAgent(state);
+
+  // External player cannot receive outgoing loan or internal renewal
+  assert.equal(
+    resolveSuggestedNegotiationAction(
+      state,
+      makeConcludedDialogue(state, {
+        suggestedNegotiationPlayerId: extPlayer.id,
+        suggestedNegotiationMode: 'loan',
+      }),
+    ),
+    null,
+  );
+  assert.equal(
+    resolveSuggestedNegotiationAction(
+      state,
+      makeConcludedDialogue(state, {
+        suggestedNegotiationPlayerId: extPlayer.id,
+        suggestedNegotiationMode: 'renewal',
+      }),
+    ),
+    null,
+  );
+
+  // Already extended own-club player (>= 3 years) is ineligible for renewal shortcut
+  state.players[ownPlayer.id] = { ...ownPlayer, contractYears: 3 };
+  assert.equal(
+    resolveSuggestedNegotiationAction(
+      state,
+      makeConcludedDialogue(state, {
+        suggestedNegotiationPlayerId: ownPlayer.id,
+        suggestedNegotiationMode: 'renewal',
+      }),
+    ),
+    null,
+  );
+
+  // Loaned-out own player is ineligible for loan and renewal
+  const otherClubId = Object.keys(state.clubs).find((id) => id !== state.userClubId)!;
+  state.players[ownPlayer.id] = {
+    ...ownPlayer,
+    contractYears: 1,
+    activeLoan: {
+      originClubId: state.userClubId,
+      originClubName: state.clubs[state.userClubId].name,
+      loanClubId: otherClubId,
+      loanClubName: state.clubs[otherClubId].name,
+      startSeason: state.season,
+      endSeason: state.season,
+      wageSharePct: 0.7,
+    },
+  };
+  assert.equal(
+    resolveSuggestedNegotiationAction(
+      state,
+      makeConcludedDialogue(state, {
+        suggestedNegotiationPlayerId: ownPlayer.id,
+        suggestedNegotiationMode: 'loan',
+      }),
+    ),
+    null,
+  );
+  assert.equal(
+    resolveSuggestedNegotiationAction(
+      state,
+      makeConcludedDialogue(state, {
+        suggestedNegotiationPlayerId: ownPlayer.id,
+        suggestedNegotiationMode: 'renewal',
+      }),
+    ),
+    null,
+  );
+
+  // Closed transfer window suppresses outgoing loan and non-free external transfer
+  const closedState = cloneBase();
+  closedState.currentRound = 12; // Mid-season closed window
+  const loanPlayer = getOwnLoanEligiblePlayer(closedState);
+  assert.equal(
+    resolveSuggestedNegotiationAction(
+      closedState,
+      makeConcludedDialogue(closedState, {
+        suggestedNegotiationPlayerId: loanPlayer.id,
+        suggestedNegotiationMode: 'loan',
+      }),
+    ),
+    null,
+  );
+  assert.equal(
+    resolveSuggestedNegotiationAction(
+      closedState,
+      makeConcludedDialogue(closedState, {
+        suggestedNegotiationPlayerId: extPlayer.id,
+        suggestedNegotiationMode: 'transfer',
+      }),
+    ),
+    null,
+  );
+
+  // Player refusing renewal due to broken promise suppresses renewal shortcut
+  const refusedState = cloneBase();
+  const refPlayer = getSeniorWithAgent(refusedState).player;
+  refusedState.players[refPlayer.id] = {
+    ...refPlayer,
+    contractYears: 1,
+    behavior: {
+      ...refPlayer.behavior!,
+      coachRelation: {
+        ...refPlayer.behavior!.coachRelation,
+        trust: 18,
+        statusLabel: 'Tenso',
+      },
+      activePromises: [
+        {
+          id: 'prom_broken_test',
+          kind: 'mais_minutos',
+          description: 'Mais minutos em campo',
+          madeSeason: refusedState.season,
+          madeRound: 1,
+          deadlineSeason: refusedState.season,
+          deadlineRound: 4,
+          status: 'quebrada',
+        },
+      ],
+    },
+  };
+  assert.equal(
+    resolveSuggestedNegotiationAction(
+      refusedState,
+      makeConcludedDialogue(refusedState, {
+        suggestedNegotiationPlayerId: refPlayer.id,
+        suggestedNegotiationMode: 'renewal',
+      }),
+    ),
+    null,
+  );
+});
+
+test('24. Dialogue without suggested negotiation never exposes a forwarding button', () => {
+  const state = cloneBase();
+  const { player, agent } = getSeniorWithAgent(state);
+  assert.equal(
+    resolveSuggestedNegotiationAction(
+      state,
+      makeConcludedDialogue(state, {
+        suggestedNegotiationPlayerId: undefined,
+        suggestedNegotiationMode: undefined,
+      }),
+    ),
+    null,
+  );
+  assert.equal(
+    resolveSuggestedNegotiationAction(
+      state,
+      makeConcludedDialogue(state, {
+        suggestedNegotiationPlayerId: player.id,
+        suggestedNegotiationMode: undefined,
+      }),
+    ),
+    null,
+  );
+
+  // Agent questionar_situacao outreach does not attach suggested negotiation fields
+  const infoOutreach = makeOutreach(state, agent, {
+    id: 'out_q_sit',
+    kind: 'questionar_situacao',
+    playerId: player.id,
+    playerName: player.name,
+  });
+  state.behaviorSystem!.agentOutreaches = [infoOutreach];
+  const opened = startChainedDialogue(state, {
+    targetType: 'agent',
+    entityId: agent.id,
+    situationId: infoOutreach.id,
+  });
+  assert.ok(opened.session);
+  assert.equal(opened.session!.suggestedNegotiationPlayerId, undefined);
+  assert.equal(opened.session!.suggestedNegotiationMode, undefined);
+  assert.equal(resolveSuggestedNegotiationAction(opened.state, opened.session), null);
+});
+
+test('25. Resolving suggested negotiation actions never mutates state or auto-executes operations', () => {
+  const state = cloneBase();
+  state.currentRound = 1;
+  const { player: extPlayer } = getExternalPlayerWithAgent(state);
+  const loanPlayer = getOwnLoanEligiblePlayer(state);
+  const { player: renewPlayer } = getSeniorWithAgent(state);
+  state.players[renewPlayer.id] = { ...renewPlayer, contractYears: 1, isTransferListed: false };
+
+  const snapshot = structuredClone(state);
+  resolveSuggestedNegotiationAction(
+    state,
+    makeConcludedDialogue(state, {
+      suggestedNegotiationPlayerId: extPlayer.id,
+      suggestedNegotiationMode: 'transfer',
+    }),
+  );
+  resolveSuggestedNegotiationAction(
+    state,
+    makeConcludedDialogue(state, {
+      suggestedNegotiationPlayerId: loanPlayer.id,
+      suggestedNegotiationMode: 'loan',
+    }),
+  );
+  resolveSuggestedNegotiationAction(
+    state,
+    makeConcludedDialogue(state, {
+      suggestedNegotiationPlayerId: renewPlayer.id,
+      suggestedNegotiationMode: 'renewal',
+    }),
+  );
+
+  assert.deepEqual(state.clubs[state.userClubId], snapshot.clubs[state.userClubId]);
+  assert.deepEqual(state.players[extPlayer.id], snapshot.players[extPlayer.id]);
+  assert.deepEqual(state.players[loanPlayer.id], snapshot.players[loanPlayer.id]);
+  assert.deepEqual(state.players[renewPlayer.id], snapshot.players[renewPlayer.id]);
+  assert.equal(hasActiveOfficialNegotiation(state, extPlayer.id), false);
 });
