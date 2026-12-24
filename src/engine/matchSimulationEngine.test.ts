@@ -36,6 +36,51 @@ test('single source of truth: simulateMatch and simulateMatchInstant are determi
   assert.deepEqual(resA.report?.teamStats, resB.report?.teamStats);
 });
 
+test('characterization: repeated simulateMatch calls with identical inputs and seed produce equivalent full results', () => {
+  const state = createNewGameState('flamengo', undefined, { worldSeed: 4242 });
+  const fx = state.fixtures.find(
+    (f) => f.round === 1 && (f.homeClubId === 'flamengo' || f.awayClubId === 'flamengo'),
+  )!;
+  assert.ok(fx, 'Expected round 1 fixture for Flamengo');
+
+  const clubsA = structuredClone(state.clubs);
+  const clubsB = structuredClone(state.clubs);
+  const playersA = structuredClone(state.players);
+  const playersB = structuredClone(state.players);
+  const fxA = structuredClone(fx);
+  const fxB = structuredClone(fx);
+
+  const ctx = {
+    season: state.season,
+    worldSeed: state.worldSeed,
+    includeFullReport: true,
+  };
+
+  const runA = simulateMatch(fxA, clubsA, playersA, ctx);
+  const runB = simulateMatch(fxB, clubsB, playersB, ctx);
+
+  assert.ok(runA.report, 'Expected full MatchReport on first run');
+  assert.ok(runB.report, 'Expected full MatchReport on second run');
+
+  assert.strictEqual(runA.seed, runB.seed);
+  assert.strictEqual(runA.homeGoals, runB.homeGoals);
+  assert.strictEqual(runA.awayGoals, runB.awayGoals);
+  assert.strictEqual(runA.homeXg, runB.homeXg);
+  assert.strictEqual(runA.awayXg, runB.awayXg);
+  assert.strictEqual(runA.winnerClubId, runB.winnerClubId);
+  assert.strictEqual(runA.penaltiesScore, runB.penaltiesScore);
+  assert.deepStrictEqual(runA.events, runB.events);
+  assert.deepStrictEqual(runA.playerMatchStats, runB.playerMatchStats);
+  assert.deepStrictEqual(runA.report.teamStats, runB.report.teamStats);
+  assert.deepStrictEqual(runA.report.players, runB.report.players);
+  assert.deepStrictEqual(runA.report.spatial, runB.report.spatial);
+  assert.deepStrictEqual(runA.report.highlights, runB.report.highlights);
+  assert.deepStrictEqual(runA.report.controversies, runB.report.controversies);
+  assert.deepStrictEqual(runA.report.reactions, runB.report.reactions);
+  assert.deepStrictEqual(runA.report, runB.report);
+  assert.deepStrictEqual(runA, runB);
+});
+
 test('tactical settings genuinely change spatial telemetry, corridors, passes, and average height', () => {
   const baseState = createNewGameState('flamengo', undefined, { worldSeed: 777 });
   const fx: Fixture = {
