@@ -16,6 +16,7 @@ import {
   calculateWeeklyWage,
   emptySeasonStats,
 } from '../data/worldDatabase';
+import { generatePersonNameForNationality } from '../data/nameDatabase';
 import {
   computeHiddenOverallFromAttributes,
   createSeededRng,
@@ -1019,7 +1020,7 @@ export function resolveExecutiveProposal(
     const youthPlayer: Player = {
       id: newId,
       name: yc.name,
-      nationality: 'Brasil',
+      nationality: yc.nationality || 'Brasil',
       region: 'América do Sul',
       age: yc.age,
       position: yc.position,

@@ -459,7 +459,14 @@ function pickFrom<T>(arr: T[], rng: () => number): T {
 }
 
 function getPoolForNationality(nationality: string): NationalityNamePool {
-  return NAME_POOLS_BY_NATIONALITY[nationality] ?? NAME_POOLS_BY_NATIONALITY['Brasil'];
+  const trimmed = typeof nationality === 'string' ? nationality.trim() : '';
+  const pool = NAME_POOLS_BY_NATIONALITY[trimmed];
+  if (!trimmed || !pool) {
+    throw new Error(
+      `Unsupported or missing nationality for name generation: "${nationality}"`,
+    );
+  }
+  return pool;
 }
 
 function buildSingleCandidateName(

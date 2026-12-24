@@ -6,22 +6,46 @@ import {
   NAME_POOLS_BY_NATIONALITY,
 } from './nameDatabase';
 import { NATIONALITIES_BY_REGION } from '../data/worldDatabase';
+import { BRAZILIAN_CLUB_SEEDS } from '../data/brazilianClubsData';
 import { createSeededRng } from '../engine/playerIdentityEngine';
 import { generateProceduralPlayer } from '../engine/worldPopulationEngine';
 import { createNewGameState } from '../engine/seasonEngine';
+import { resolveExecutiveProposal } from '../engine/hometownEngine';
+import { ExecutiveProposal } from '../types/game';
 
-test('1. Every nationality in NATIONALITIES_BY_REGION has a dedicated name pool', () => {
+test('1. All 33 nationalities in NATIONALITIES_BY_REGION have dedicated name pools', () => {
+  let count = 0;
   for (const [region, nats] of Object.entries(NATIONALITIES_BY_REGION)) {
     for (const nat of nats) {
+      count++;
       const pool = NAME_POOLS_BY_NATIONALITY[nat];
       assert.ok(pool, `Missing name pool for nationality "${nat}" (${region})`);
       assert.ok(pool.firstNames.length >= 10, `Too few firstNames for "${nat}"`);
       assert.ok(pool.lastNames.length >= 10, `Too few lastNames for "${nat}"`);
     }
   }
+  assert.equal(count, 33, `Expected 33 nationalities, got ${count}`);
 });
 
-test('2. Brazilian players never receive Argentine/Spanish-only names', () => {
+test('2. Invalid or missing nationality throws explicitly instead of silently falling back to Brasil', () => {
+  const rng = createSeededRng('invalid_nat_test');
+  assert.throws(
+    () => generatePersonNameForNationality('', rng),
+    /Unsupported or missing nationality/,
+  );
+  assert.throws(
+    () => generatePersonNameForNationality('   ', rng),
+    /Unsupported or missing nationality/,
+  );
+  assert.throws(
+    () => generatePersonNameForNationality('Nárnia', rng),
+    /Unsupported or missing nationality/,
+  );
+  assert.equal(isNameCoherentWithNationality('Lucas Silva', 'Nárnia'), false);
+  assert.equal(isNameCoherentWithNationality('', 'Brasil'), false);
+});
+
+test('3. Brazilian players never receive Argentine/Spanish-only names', () => {
   const rng = createSeededRng('br_name_coherence_check_v1');
   const forbiddenForBrazil = ['Julián', 'Santiago', 'Lautaro', 'Fernández', 'González', 'Gómez', 'Ríos', 'Díaz'];
 
@@ -53,7 +77,7 @@ test('2. Brazilian players never receive Argentine/Spanish-only names', () => {
   }
 });
 
-test('3. Brazilian nicknames appear naturally without excess, and compound names exist', () => {
+test('4. Brazilian nicknames appear naturally without excess, and compound names exist', () => {
   const rng = createSeededRng('br_nickname_rate_v1');
   const brPool = NAME_POOLS_BY_NATIONALITY['Brasil'];
   const nicknamesSet = new Set(brPool.nicknames ?? []);
@@ -74,55 +98,40 @@ test('3. Brazilian nicknames appear naturally without excess, and compound names
     }
   }
 
-  // Expect roughly 8% nicknames (allow natural variance between 3% and 15%)
   const nicknameRate = nicknameCount / sampleSize;
   assert.ok(
     nicknameRate >= 0.03 && nicknameRate <= 0.15,
     `Unexpected Brazilian nickname rate: ${(nicknameRate * 100).toFixed(1)}%`,
   );
-
-  // Expect compound names to appear naturally
   assert.ok(compoundCount > 50, `Expected natural Brazilian compound names, got ${compoundCount}`);
-
-  // High diversity
   assert.ok(uniqueNames.size >= 800, `Low name diversity: only ${uniqueNames.size} unique out of ${sampleSize}`);
 });
 
-test('4. Foreign players receive names strictly compatible with their own nationality', () => {
-  const rng = createSeededRng('foreign_name_coherence_v1');
-  const sampleNationalities = [
-    'Argentina',
-    'Uruguai',
-    'Colômbia',
-    'Portugal',
-    'Espanha',
-    'França',
-    'Inglaterra',
-    'Itália',
-    'Alemanha',
-    'Holanda',
-    'Croácia',
-    'Sérvia',
-    'Japão',
-    'Coreia do Sul',
-    'Senegal',
-    'Nigéria',
-    'Estados Unidos',
-    'México',
-  ];
+test('5. All 33 nationalities produce strictly coherent names', () => {
+  const rng = createSeededRng('all_33_nat_coherence_v1');
+  const allNationalities = Object.values(NATIONALITIES_BY_REGION).flat();
 
-  for (const nat of sampleNationalities) {
-    for (let i = 0; i < 40; i++) {
+  for (const nat of allNationalities) {
+    const pool = NAME_POOLS_BY_NATIONALITY[nat];
+    for (let i = 0; i < 30; i++) {
       const name = generatePersonNameForNationality(nat, rng, { allowNickname: true });
       assert.ok(
         isNameCoherentWithNationality(name, nat),
-        `Foreign name "${name}" is not coherent with nationality "${nat}"`,
+        `Name "${name}" is not coherent with nationality "${nat}"`,
+      );
+      // Independent check against pool tokens
+      const matchesFirst = pool.firstNames.some((f) => name.startsWith(`${f} `));
+      const matchesCompound = (pool.compoundFirstNames ?? []).some((c) => name.startsWith(`${c} `));
+      const matchesNick = (pool.nicknames ?? []).includes(name);
+      assert.ok(
+        matchesFirst || matchesCompound || matchesNick,
+        `Independent check failed for "${name}" (${nat})`,
       );
     }
   }
 });
 
-test('5. Determinism: identical seeds produce identical names', () => {
+test('6. Determinism: identical seeds produce identical names', () => {
   const rngA = createSeededRng('name_determinism_seed_42');
   const rngB = createSeededRng('name_determinism_seed_42');
 
@@ -133,21 +142,84 @@ test('5. Determinism: identical seeds produce identical names', () => {
   }
 });
 
-test('6. Real players in Brazilian clubs preserve their exact names in createNewGameState', () => {
+test('7. Every registered real player in BRAZILIAN_CLUB_SEEDS preserves exact name, club, and nationality', () => {
   const world = createNewGameState('flamengo', undefined, { worldSeed: 2026 });
-  const realNamesToVerify = [
-    'Giorgian De Arrascaeta',
-    'Pedro',
-    'Estêvão',
-    'Hulk',
-    'Rodrigo Garro',
-  ];
-  const allNames = new Set(Object.values(world.players).map((p) => p.name));
-  // Verify Flamengo's squad exists and contains real players intact
-  const flamengoPlayers = Object.values(world.players).filter((p) => p.clubId === 'flamengo');
-  assert.ok(flamengoPlayers.length >= 20, 'Flamengo squad should be populated');
-  assert.ok(
-    realNamesToVerify.some((n) => allNames.has(n)),
-    'Expected real Brazilian club star names to be preserved in createNewGameState',
+  const playersByClub = new Map<string, Array<{ name: string; nationality: string }>>();
+  for (const p of Object.values(world.players)) {
+    if (!p.clubId) continue;
+    const list = playersByClub.get(p.clubId) ?? [];
+    list.push({ name: p.name, nationality: p.nationality });
+    playersByClub.set(p.clubId, list);
+  }
+
+  let verifiedCount = 0;
+  for (const clubSeed of BRAZILIAN_CLUB_SEEDS) {
+    const roster = playersByClub.get(clubSeed.id) ?? [];
+    for (const star of clubSeed.stars) {
+      const expectedNat = star.nat ?? clubSeed.country;
+      const found = roster.find(
+        (p) => p.name === star.name && p.nationality === expectedNat,
+      );
+      assert.ok(
+        found,
+        `Registered player "${star.name}" (${expectedNat}) missing or altered in club "${clubSeed.id}"`,
+      );
+      verifiedCount++;
+    }
+  }
+  assert.ok(verifiedCount > 0, 'Expected at least one registered player to verify');
+});
+
+test('8. Repetition control avoids duplicate names within generated Brazilian club squads', () => {
+  const world = createNewGameState('flamengo', undefined, { worldSeed: 2026 });
+  const byClub = new Map<string, string[]>();
+  for (const p of Object.values(world.players)) {
+    if (!p.clubId) continue;
+    const list = byClub.get(p.clubId) ?? [];
+    list.push(p.name);
+    byClub.set(p.clubId, list);
+  }
+
+  for (const clubSeed of BRAZILIAN_CLUB_SEEDS) {
+    const names = byClub.get(clubSeed.id) ?? [];
+    const unique = new Set(names);
+    const duplicates = names.length - unique.size;
+    assert.ok(
+      duplicates <= 1,
+      `Club "${clubSeed.id}" has too many duplicate names: ${duplicates} out of ${names.length}`,
+    );
+  }
+});
+
+test('9. Legacy youth_promotion proposal without nationality falls back to Brasil cleanly', () => {
+  const state = createNewGameState('flamengo', undefined, { worldSeed: 2026 });
+  const legacyProposal: ExecutiveProposal = {
+    id: 'prop_legacy_youth_test',
+    round: state.currentRound,
+    type: 'youth_promotion',
+    senderName: state.owner.coach.name,
+    senderRole: 'Treinador Principal',
+    title: 'Promover legado',
+    description: 'Teste de compatibilidade com proposta antiga sem nacionalidade.',
+    cost: 0,
+    youthCandidate: {
+      name: 'Gabriel Silva',
+      position: 'MC',
+      age: 17,
+      overall: 60,
+      potential: 78,
+    },
+  };
+
+  const stateWithProposal = {
+    ...state,
+    proposals: [...state.proposals, legacyProposal],
+  };
+
+  const nextState = resolveExecutiveProposal(stateWithProposal, legacyProposal.id, true);
+  const promoted = Object.values(nextState.players).find(
+    (p) => p.name === 'Gabriel Silva' && p.clubId === state.userClubId && p.age === 17,
   );
+  assert.ok(promoted, 'Legacy youth proposal should still promote the player');
+  assert.equal(promoted.nationality, 'Brasil', 'Legacy youth proposal should default to Brasil');
 });

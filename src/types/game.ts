@@ -1871,6 +1871,7 @@ export interface ExecutiveProposal {
   playerId?: string;
   youthCandidate?: {
     name: string;
+    nationality?: string;
     position: Position;
     age: number;
     overall: number;
