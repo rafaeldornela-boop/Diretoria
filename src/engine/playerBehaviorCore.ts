@@ -978,22 +978,296 @@ export function computeMatchBehavioralModifiers(
   };
 }
 
+export interface PersonalLifeContractModifiers {
+  hasPersonalLifeData: boolean;
+  /** Modest, bounded multiplier on desired weekly wage (0.94..1.08). */
+  wageExpectationMultiplier: number;
+  /** Preferred contract duration bias in years (-1..+1). */
+  preferredYearsDelta: number;
+  /** Adjustment to contract-length evaluation when offer is >= 3 years (-0.04..+0.06). */
+  longContractPreferenceAdj: number;
+  /** Modest shift in sporting interest / openness to relocate (-14..+14). */
+  sportingInterestDelta: number;
+  /** Shift in willingness to accept a transfer AWAY from current club (-18..+18). */
+  transferOutWillingnessDelta: number;
+  /** Additional resistance when relocating abroad while rooted (-12..0). */
+  abroadRelocationPenalty: number;
+  /** Modest shift in renewal trust/willingness with current club (-10..+10). */
+  renewalTrustDelta: number;
+  /** Renewal wage tolerance delta (-0.06..+0.07); negative = willing to accept less to stay. */
+  renewalWageToleranceDelta: number;
+  /** Optional concise human-readable note grounded in real recorded state/events. */
+  contextualNote?: string;
+  /** Distinct active personal-life signal identifiers. */
+  signals: string[];
+}
+
+function getPersonalEventRecencyWeight(
+  currentSeason: number,
+  currentRound: number,
+  eventSeason: number,
+  eventRound: number,
+): number {
+  const currentAbs = currentSeason * 32 + currentRound;
+  const eventAbs = eventSeason * 32 + eventRound;
+  const elapsed = Math.max(0, currentAbs - eventAbs);
+  if (elapsed <= 6) return 1.0;
+  if (elapsed <= 16) return 0.65;
+  if (elapsed <= 32) return 0.35;
+  if (elapsed <= 64) return 0.15;
+  return 0;
+}
+
+const NEUTRAL_PERSONAL_LIFE_MODIFIERS: PersonalLifeContractModifiers = {
+  hasPersonalLifeData: false,
+  wageExpectationMultiplier: 1.0,
+  preferredYearsDelta: 0,
+  longContractPreferenceAdj: 0,
+  sportingInterestDelta: 0,
+  transferOutWillingnessDelta: 0,
+  abroadRelocationPenalty: 0,
+  renewalTrustDelta: 0,
+  renewalWageToleranceDelta: 0,
+  signals: [],
+};
+
 /**
- * Behavioral modifiers for contract renewals & negotiation engine (loyalty, trust, broken promises).
+ * Evaluates gradual, strictly bounded contractual modifiers derived from real
+ * player personal-life state and recorded eventHistory.
+ *
+ * - Players without behavior/personalLife (or with neutral baseline and no events)
+ *   receive exact neutral modifiers (1.0 / 0) preserving prior behavior.
+ * - Recorded events decay temporally so historical occurrences are never
+ *   re-applied each round as if newly happened.
+ */
+export function computePersonalLifeContractModifiers(
+  state: GameState,
+  player: Player | undefined,
+): PersonalLifeContractModifiers {
+  const life = player?.behavior?.personalLife;
+  if (!player || !life) return { ...NEUTRAL_PERSONAL_LIFE_MODIFIERS, signals: [] };
+
+  let wageDelta = 0;
+  let longContractAdj = 0;
+  let sportingInterestDelta = 0;
+  let transferOutDelta = 0;
+  let abroadPenalty = 0;
+  let renewalTrustDelta = 0;
+  let renewalWageTolDelta = 0;
+  const signals: string[] = [];
+  const notes: string[] = [];
+
+  const pushSignal = (sig: string) => {
+    if (!signals.includes(sig)) signals.push(sig);
+  };
+
+  // 1. Durable family & rootedness state (steady traits, not event-looped)
+  if (life.maritalStatus === 'casado') {
+    longContractAdj += 0.015;
+    transferOutDelta -= 3;
+    abroadPenalty -= 2;
+    renewalTrustDelta += 1;
+    renewalWageTolDelta -= 0.01;
+    pushSignal('casado');
+  } else if (life.maritalStatus === 'separado' || life.maritalStatus === 'divorciado') {
+    transferOutDelta += 3;
+    wageDelta += 0.01;
+    pushSignal('separacao_divorcio');
+  }
+
+  if (life.hasChildren && (life.childrenCount ?? 0) > 0) {
+    longContractAdj += 0.025;
+    transferOutDelta -= 5;
+    abroadPenalty -= 4;
+    renewalWageTolDelta -= 0.015;
+    renewalTrustDelta += 2;
+    pushSignal('filhos');
+    notes.push('busca estabilidade contratual para a família');
+  }
+
+  if (life.ownsProperty) {
+    longContractAdj += 0.01;
+    transferOutDelta -= 4;
+    abroadPenalty -= 3;
+    renewalWageTolDelta -= 0.01;
+    renewalTrustDelta += 1;
+    pushSignal('imovel_proprio');
+  }
+
+  // 2. Continuous satisfaction & family stability with neutral dead-zone (58..74)
+  const cityAdapt = Number.isFinite(life.cityAdaptation) ? life.cityAdaptation : 66;
+  if (cityAdapt < 58) {
+    const dissat = clamp((58 - cityAdapt) / 58, 0, 1);
+    transferOutDelta += Math.round(dissat * 12);
+    renewalTrustDelta -= Math.round(dissat * 6);
+    renewalWageTolDelta += dissat * 0.04;
+    sportingInterestDelta -= Math.round(dissat * 4);
+    pushSignal('baixa_adaptacao_cidade');
+    if (cityAdapt <= 45) {
+      notes.push('demonstra insatisfação com a adaptação à cidade');
+    }
+  } else if (cityAdapt > 74) {
+    const sat = clamp((cityAdapt - 74) / 26, 0, 1);
+    transferOutDelta -= Math.round(sat * 10);
+    renewalTrustDelta += Math.round(sat * 5);
+    renewalWageTolDelta -= sat * 0.03;
+    pushSignal('alta_adaptacao_cidade');
+    if (cityAdapt >= 82 && notes.length === 0) {
+      notes.push('está muito bem adaptado à cidade e ao clube');
+    }
+  }
+
+  const famStab = Number.isFinite(life.familyStability) ? life.familyStability : 66;
+  if (famStab > 74) {
+    const stab = clamp((famStab - 74) / 26, 0, 1);
+    longContractAdj += stab * 0.025;
+    transferOutDelta -= Math.round(stab * 6);
+    abroadPenalty -= Math.round(stab * 5);
+    renewalWageTolDelta -= stab * 0.02;
+    pushSignal('estabilidade_familiar');
+    if (famStab >= 84 && !notes.some((n) => n.includes('estabilidade'))) {
+      notes.unshift('valoriza estabilidade familiar e contratos mais seguros');
+    }
+  } else if (famStab < 50) {
+    const instab = clamp((50 - famStab) / 50, 0, 1);
+    transferOutDelta += Math.round(instab * 6);
+    longContractAdj -= instab * 0.015;
+    renewalTrustDelta -= Math.round(instab * 3);
+    pushSignal('instabilidade_familiar');
+  }
+
+  // 3. Recorded personal life events with deduplication and temporal decay
+  const seenEventIds = new Set<string>();
+  const strongestWeightByKind = new Map<string, number>();
+  for (const ev of life.eventHistory || []) {
+    if (!ev || !ev.id || seenEventIds.has(ev.id)) continue;
+    seenEventIds.add(ev.id);
+    if (!Number.isFinite(ev.season) || !Number.isFinite(ev.round)) continue;
+    const w = getPersonalEventRecencyWeight(state.season, state.currentRound, ev.season, ev.round);
+    if (w <= 0) continue;
+    const prev = strongestWeightByKind.get(ev.kind) ?? 0;
+    if (w > prev) strongestWeightByKind.set(ev.kind, w);
+  }
+
+  for (const [kind, w] of strongestWeightByKind.entries()) {
+    switch (kind) {
+      case 'casamento':
+        longContractAdj += 0.015 * w;
+        transferOutDelta -= 4 * w;
+        abroadPenalty -= 3 * w;
+        renewalWageTolDelta -= 0.01 * w;
+        pushSignal('evento_casamento');
+        break;
+      case 'nascimento_filho':
+        longContractAdj += 0.025 * w;
+        wageDelta += 0.02 * w;
+        transferOutDelta -= 6 * w;
+        abroadPenalty -= 4 * w;
+        renewalTrustDelta += 2 * w;
+        pushSignal('evento_nascimento_filho');
+        break;
+      case 'compra_imovel':
+        transferOutDelta -= 5 * w;
+        abroadPenalty -= 4 * w;
+        renewalWageTolDelta -= 0.015 * w;
+        renewalTrustDelta += 2 * w;
+        pushSignal('evento_compra_imovel');
+        break;
+      case 'separacao':
+      case 'divorcio':
+        wageDelta += 0.025 * w;
+        transferOutDelta += 6 * w;
+        renewalTrustDelta -= 3 * w;
+        pushSignal('evento_separacao');
+        break;
+      case 'problema_familiar':
+      case 'falecimento_familiar':
+        longContractAdj += 0.01 * w;
+        transferOutDelta -= 2 * w;
+        pushSignal('evento_familiar_sensivel');
+        break;
+      case 'dificuldade_financeira':
+        wageDelta += 0.04 * w;
+        transferOutDelta += 4 * w;
+        renewalWageTolDelta += 0.025 * w;
+        pushSignal('evento_dificuldade_financeira');
+        if (w >= 0.65 && notes.length < 2) {
+          notes.push('busca maior segurança financeira no próximo vínculo');
+        }
+        break;
+      case 'conquista_pessoal':
+        renewalTrustDelta += 2 * w;
+        renewalWageTolDelta -= 0.01 * w;
+        pushSignal('evento_conquista_pessoal');
+        break;
+      case 'mudanca_residencia':
+        transferOutDelta -= 2 * w;
+        break;
+      case 'troca_empresario':
+        wageDelta += 0.02 * w;
+        transferOutDelta += 3 * w;
+        renewalWageTolDelta += 0.015 * w;
+        pushSignal('evento_troca_empresario');
+        break;
+      default:
+        break;
+    }
+  }
+
+  // Confirmed legal stress moderates financial demands rather than inflating them
+  if (life.activeLegalStatus === 'acusacao' || life.activeLegalStatus === 'condenacao') {
+    wageDelta -= 0.02;
+    longContractAdj += 0.01;
+    pushSignal('situacao_juridica_ativa');
+  }
+
+  const clampedLongAdj = Number(clamp(longContractAdj, -0.04, 0.06).toFixed(4));
+  const preferredYearsDelta =
+    clampedLongAdj >= 0.025 && player.age <= 32
+      ? 1
+      : clampedLongAdj <= -0.025
+        ? -1
+        : 0;
+
+  const hasPersonalLifeData = signals.length > 0;
+  if (!hasPersonalLifeData) {
+    return { ...NEUTRAL_PERSONAL_LIFE_MODIFIERS, signals: [] };
+  }
+
+  return {
+    hasPersonalLifeData: true,
+    wageExpectationMultiplier: Number(clamp(1 + wageDelta, 0.94, 1.08).toFixed(4)),
+    preferredYearsDelta,
+    longContractPreferenceAdj: clampedLongAdj,
+    sportingInterestDelta: clamp(Math.round(sportingInterestDelta), -14, 14),
+    transferOutWillingnessDelta: clamp(Math.round(transferOutDelta), -18, 18),
+    abroadRelocationPenalty: clamp(Math.round(abroadPenalty), -12, 0),
+    renewalTrustDelta: clamp(Math.round(renewalTrustDelta), -10, 10),
+    renewalWageToleranceDelta: Number(clamp(renewalWageTolDelta, -0.06, 0.07).toFixed(4)),
+    contextualNote: notes.length > 0 ? notes[0] : undefined,
+    signals,
+  };
+}
+
+/**
+ * Behavioral modifiers for contract renewals & negotiation engine
+ * (loyalty, trust, broken promises, and personal-life stability/adaptation).
  */
 export function getBehavioralRenewalModifiers(
   state: GameState,
   playerId: string,
 ): {
-  wageToleranceMultiplier: number; // < 1.0 means willing to accept lower raise/wage (loyal)
+  wageToleranceMultiplier: number; // < 1.0 means willing to accept lower raise/wage (loyal/rooted)
   refusingRenewal: boolean;
   refusalReason?: string;
+  personalLife?: PersonalLifeContractModifiers;
 } {
   const player = state.players[playerId];
   if (!player) return { wageToleranceMultiplier: 1.0, refusingRenewal: false };
 
   const traits = getPersonalityTraits(player);
   const beh = player.behavior;
+  const personalLife = computePersonalLifeContractModifiers(state, player);
   let mult = 1.0;
 
   if (traits.loyalty >= 76 && (beh?.coachRelation.trust ?? 65) >= 65) {
@@ -1010,6 +1284,9 @@ export function getBehavioralRenewalModifiers(
     mult += 0.12;
   }
 
+  // Fold bounded personal-life tolerance gently (0 if neutral/missing)
+  mult += personalLife.renewalWageToleranceDelta;
+
   const brokenMemories = (beh?.memories || []).filter((m) => m.kind === 'promessa_quebrada').length;
   const brokenPromises = (beh?.activePromises || []).filter((pr) => pr.status === 'quebrada').length;
 
@@ -1018,11 +1295,27 @@ export function getBehavioralRenewalModifiers(
     (beh.coachRelation.status === 'rompido' || (brokenPromises > 0 && beh.coachRelation.trust < 40))
   ) {
     return {
-      wageToleranceMultiplier: clamp(mult, 0.85, 1.25),
+      wageToleranceMultiplier: clamp(mult, 0.84, 1.25),
       refusingRenewal: true,
       refusalReason: `${player.name} não confia no projeto atual após promessas descumpridas e pediu para reavaliar sua permanência antes de discutir renovação.`,
+      personalLife,
     };
   }
+
+  // Strong city dissatisfaction paired with fragile trust may lead the player to pause renewal
+  if (
+    beh &&
+    beh.personalLife.cityAdaptation < 35 &&
+    beh.coachRelation.trust + personalLife.renewalTrustDelta < 45
+  ) {
+    return {
+      wageToleranceMultiplier: clamp(mult, 0.84, 1.25),
+      refusingRenewal: true,
+      refusalReason: `${player.name} relatou dificuldade de adaptação à cidade e questões pessoais que o fazem hesitar antes de assumir um novo vínculo longo.`,
+      personalLife,
+    };
+  }
+
   if (brokenMemories > 0) {
     mult += 0.05 * Math.min(2, brokenMemories);
   }
@@ -1030,6 +1323,7 @@ export function getBehavioralRenewalModifiers(
   return {
     wageToleranceMultiplier: clamp(mult, 0.84, 1.25),
     refusingRenewal: false,
+    personalLife,
   };
 }
 

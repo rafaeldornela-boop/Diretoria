@@ -8,6 +8,7 @@ export {
   BEHAVIOR_SYSTEM_VERSION,
   computeDressingRoomAtmosphere,
   computeMatchBehavioralModifiers,
+  computePersonalLifeContractModifiers,
   countUrgentBehavioralAlerts,
   deriveCoachRelationStatus,
   derivePlayerSituationTag,
@@ -20,6 +21,7 @@ export {
   onPlayerJoinedUserClub,
   recordPlayerMemory,
   type MatchBehavioralModifiers,
+  type PersonalLifeContractModifiers,
 } from './playerBehaviorCore';
 
 export {

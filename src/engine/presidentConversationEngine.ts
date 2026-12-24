@@ -661,6 +661,7 @@ export function executePresidentConversation(
     } else if (topicId === 'player_renew') {
       const renewalCheck = isPlayerRefusingRenewalDueToPromise(state, player.id);
       const behavioralRenewal = getBehavioralRenewalModifiers(state, player.id);
+      const personalLifeMods = behavioralRenewal.personalLife;
       if (renewalCheck.refusing || behavioralRenewal.refusingRenewal) {
         presidentLine = `Queremos construir história com você aqui no ${club.name} e propor uma renovação de contrato.`;
         contactReply =
@@ -668,7 +669,9 @@ export function executePresidentConversation(
           behavioralRenewal.refusalReason ||
           `Com todo respeito, Presidente, não me sinto seguro para renovar enquanto a confiança não for reconstruída.`;
         nextPlayerTrust[player.id] = clamp(prevTrust - 2, 10, 100);
-        impactSummary = `${player.name} recusou renovar devido ao desgaste e promessas pendentes.`;
+        impactSummary = renewalCheck.refusing
+          ? `${player.name} recusou renovar devido ao desgaste e promessas pendentes.`
+          : `${player.name} recusou renovar: ${behavioralRenewal.refusalReason}`;
       } else {
         const isLoyal =
           player.specialTraits?.includes('Leal ao clube') ||
@@ -677,11 +680,19 @@ export function executePresidentConversation(
         const baseMult = isLoyal ? 1.04 : wantsRaise ? 1.18 : 1.1;
         const wageMultiplier = Math.max(0.98, baseMult * behavioralRenewal.wageToleranceMultiplier);
         const newWage = Math.round((player.wage * wageMultiplier) / 500) * 500;
-        const newYears = Math.min(5, player.contractYears + 2);
+        const prefersLongerDeal = Boolean(
+          personalLifeMods && personalLifeMods.preferredYearsDelta > 0 && player.age <= 31,
+        );
+        const newYears = prefersLongerDeal
+          ? Math.min(5, Math.max(player.contractYears + 2, 4))
+          : Math.min(5, player.contractYears + 2);
+        const personalNote = personalLifeMods?.contextualNote;
         presidentLine = `Queremos construir história com você aqui no ${club.name}. Proponho renovar seu vínculo para ${newYears} anos com reajuste salarial para ${formatMoney(newWage, false)}/sem.`;
         contactReply = isLoyal
           ? `Nem precisa insistir, Presidente! Sou leal a este escudo e aceito condições equilibradas para permanecer em ${state.town.cityName}. Contrato assinado!`
-          : `Negócio fechado, Presidente! Estou muito feliz no clube e em ${state.town.cityName}. Vamos conquistar títulos juntos!`;
+          : prefersLongerDeal
+            ? `Negócio fechado, Presidente! Este vínculo de ${newYears} anos dá a segurança que minha família valoriza em ${state.town.cityName}. Vamos conquistar títulos juntos!`
+            : `Negócio fechado, Presidente! Estou muito feliz no clube e em ${state.town.cityName}. Vamos conquistar títulos juntos!`;
         const renewedPlayer: Player = {
           ...player,
           contractYears: newYears,
@@ -710,15 +721,20 @@ export function executePresidentConversation(
         });
         nextPlayerTrust[player.id] = clamp(prevTrust + 12, 10, 100);
         impactSummary = `Contrato renovado (${newYears} anos · ${formatMoney(newWage, false)}/sem) · Moral +12`;
+        const newsSummary = personalNote
+          ? `A diretoria agiu rápido no gabinete para valorizar o ${player.playingProfile} (${player.position}), que ${personalNote}, afastando o assédio de rivais na janela.`
+          : `A diretoria agiu rápido no gabinete para valorizar o ${player.playingProfile} (${player.position}), afastando o assédio de rivais na janela.`;
         generatedNews = createConversationNewsArticle(
           state,
           `Contrato renovado! ${club.name} estende vínculo com ${player.name} por ${newYears} temporadas`,
-          `A diretoria agiu rápido no gabinete para valorizar o ${player.playingProfile} (${player.position}), afastando o assédio de rivais na janela.`,
+          newsSummary,
           'mercado',
           {
             speaker: player.name,
             role: `${player.position} do ${club.shortName}`,
-            text: `Estou muito feliz no clube e em ${state.town.cityName}. Vamos conquistar títulos importantes juntos!`,
+            text: prefersLongerDeal
+              ? `Ter essa estabilidade em ${state.town.cityName} pesou muito na minha decisão. Estou muito feliz por seguir no clube!`
+              : `Estou muito feliz no clube e em ${state.town.cityName}. Vamos conquistar títulos importantes juntos!`,
           },
         );
       }

@@ -36,6 +36,7 @@ import {
   canClubReleaseSeniorGoalkeeper,
   canClubReleaseSeniorPlayer,
 } from './tacticsEngine';
+import { computePersonalLifeContractModifiers } from './playerBehaviorCore';
 
 export const NEGOTIATION_SYSTEM_VERSION = 1;
 
@@ -671,6 +672,19 @@ function computeHiddenLimits(
   }
   // Relationship with player shifts sporting openness by up to +/-12
   sportingInterest += clamp(Math.round((playerRel.score - 50) * 0.24), -12, 12);
+
+  // Personal life & family stability influence relocation openness modestly (0 when neutral/missing)
+  const personalMods = computePersonalLifeContractModifiers(state, player);
+  if (personalMods.hasPersonalLifeData) {
+    if (sellingClub) {
+      sportingInterest += clamp(Math.round(personalMods.transferOutWillingnessDelta * 0.65), -10, 10);
+      if (buyingClub.country !== sellingClub.country) {
+        sportingInterest += Math.round(personalMods.abroadRelocationPenalty * 0.75);
+      }
+    } else {
+      sportingInterest += clamp(Math.round(personalMods.sportingInterestDelta * 0.5), -6, 6);
+    }
+  }
   sportingInterest = clamp(sportingInterest, 12, 96);
 
   // Expected minimum squad role rank (1..5)
@@ -694,6 +708,8 @@ function computeHiddenLimits(
   else if (sportingInterest >= 75) wageMult -= 0.06;
   // Player & agent relationship shifts wage expectation modestly (max +/- 9%)
   wageMult += clamp((50 - playerRel.score) * 0.0014 + (50 - agentRel.score) * 0.0008, -0.09, 0.09);
+  // Bounded personal life wage expectation multiplier (1.0 when neutral/missing)
+  wageMult *= personalMods.wageExpectationMultiplier;
 
   const playerMinWage = roundWageStep(Math.max(4_000, player.wage * clamp(wageMult, 0.88, 1.48) * jitter));
   const playerTargetWage = roundWageStep(playerMinWage * 1.15);
@@ -794,9 +810,16 @@ export function getDefaultPersonalOffer(state: GameState, player: Player): Perso
     ? roundMoneyStep(weeklyWage * 3, 5_000)
     : 0;
 
+  const personalMods = computePersonalLifeContractModifiers(state, player);
+  const baseYears = player.age >= 32 ? 2 : 3;
+  const suggestedYears =
+    personalMods.preferredYearsDelta > 0 && player.age <= 31
+      ? clamp(baseYears + 1, 1, 4)
+      : baseYears;
+
   return {
     weeklyWage,
-    contractYears: player.age >= 32 ? 2 : 3,
+    contractYears: suggestedYears,
     signingBonus,
     agentCommission,
     appearanceBonus: roundMoneyStep(weeklyWage * 2, 5_000),
@@ -1449,11 +1472,19 @@ function evaluatePersonalOfferParties(
     roleDiff <= 0 &&
     playerRel.score < 70;
 
-  // Contract length preference
+  // Contract length preference (age, promotion protection & personal/family stability)
+  const personalMods = computePersonalLifeContractModifiers(state, player);
   let lengthAdj = 0;
   if (player.age >= 32 && offer.contractYears >= 3) lengthAdj += 0.04;
   if (player.age <= 23 && offer.contractYears === 5 && offer.releaseClause === 0) lengthAdj -= 0.04;
   if (offer.promotionWageRisePct >= 10) lengthAdj += 0.03;
+  if (personalMods.hasPersonalLifeData) {
+    if (offer.contractYears >= 3) {
+      lengthAdj += personalMods.longContractPreferenceAdj;
+    } else if (offer.contractYears === 1 && personalMods.longContractPreferenceAdj >= 0.025) {
+      lengthAdj -= 0.025;
+    }
+  }
 
   const sportingAdj = clamp((limits.playerSportingInterest - 55) * 0.0035, -0.14, 0.12);
   const playerRatio = wageRatio - rolePenalty + sportingAdj + lengthAdj;
@@ -1490,12 +1521,23 @@ function evaluatePersonalOfferParties(
   } else if (roleBlocked) {
     playerNote = `${player.name} não aceita o papel de "${roleMeta.label}" — exige uma função de maior protagonismo no elenco.`;
   } else if (!playerAccepted) {
-    playerNote =
-      wageRatio < 0.85
-        ? `${player.name} considera o salário e os prêmios abaixo do patamar que busca neste momento da carreira.`
-        : `${player.name} gostou do projeto, mas pede um ajuste salarial ou nos bônus por rendimento.`;
+    if (
+      offer.contractYears <= 2 &&
+      personalMods.preferredYearsDelta > 0 &&
+      personalMods.contextualNote
+    ) {
+      playerNote = `${player.name} ${personalMods.contextualNote} e gostaria de um vínculo mais longo além do ajuste nas condições.`;
+    } else {
+      playerNote =
+        wageRatio < 0.85
+          ? `${player.name} considera o salário e os prêmios abaixo do patamar que busca neste momento da carreira.`
+          : `${player.name} gostou do projeto, mas pede um ajuste salarial ou nos bônus por rendimento.`;
+    }
   } else {
-    playerNote = `${player.name} aprovou o projeto esportivo, a função de ${roleMeta.label} e as condições salariais.`;
+    playerNote =
+      personalMods.contextualNote && offer.contractYears >= 3 && personalMods.longContractPreferenceAdj > 0
+        ? `${player.name} aprovou o projeto esportivo, a função de ${roleMeta.label} e a segurança contratual (${personalMods.contextualNote}).`
+        : `${player.name} aprovou o projeto esportivo, a função de ${roleMeta.label} e as condições salariais.`;
   }
 
   let agentNote: string;

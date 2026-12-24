@@ -50,7 +50,10 @@ import {
   settleSellOnClauseOnSale,
 } from './negotiationEngine';
 import { createBehavioralNewsArticle, prependNewsArticles } from './newsEngine';
-import { recordPlayerMemory } from './playerBehaviorEngine';
+import {
+  computePersonalLifeContractModifiers,
+  recordPlayerMemory,
+} from './playerBehaviorEngine';
 import { clamp, createSeededRng } from './playerIdentityEngine';
 import { autoPickBestLineup } from './tacticsEngine';
 import {
@@ -496,6 +499,7 @@ export function evaluatePlayerTransferWillingness(params: {
   const professionalism = pers.professionalism ?? 65;
   const vanity = pers.vanity ?? 50;
   const coachRel = player.behavior?.coachRelation;
+  const personalMods = computePersonalLifeContractModifiers(state, player);
 
   // Free agents evaluate pragmatically (still refuse terrible prestige/wage mismatches)
   if (!currentClub) {
@@ -506,6 +510,13 @@ export function evaluatePlayerTransferWillingness(params: {
     if (expectedStarter) score += 12;
     else score -= ambition >= 72 ? 12 : 4;
     if (contractYears >= 2 && contractYears <= 4) score += 4;
+    if (personalMods.hasPersonalLifeData) {
+      if (contractYears >= 3 && personalMods.longContractPreferenceAdj > 0) {
+        score += Math.round(personalMods.longContractPreferenceAdj * 80);
+      } else if (contractYears === 1 && personalMods.preferredYearsDelta > 0) {
+        score -= 3;
+      }
+    }
     if (destinationClub.country === player.nationality || destinationClub.country === 'Brasil') {
       score += 5;
     } else if (loyalty >= 70 && ambition < 65) {
@@ -553,6 +564,21 @@ export function evaluatePlayerTransferWillingness(params: {
   if (nativeCountry) score += 7;
   else if (!sameCountry && ambition < 62) score -= 8;
 
+  // Personal life, family stability & city adaptation (0 when neutral/missing)
+  if (personalMods.hasPersonalLifeData) {
+    score += personalMods.transferOutWillingnessDelta;
+    if (!sameCountry) {
+      score += personalMods.abroadRelocationPenalty;
+    }
+    if (!isLoan) {
+      if (contractYears >= 3 && personalMods.longContractPreferenceAdj > 0) {
+        score += Math.round(personalMods.longContractPreferenceAdj * 80);
+      } else if (contractYears === 1 && personalMods.preferredYearsDelta > 0) {
+        score -= 3;
+      }
+    }
+  }
+
   // Personality & relationship with current club/coach
   if (player.transferRequested) {
     score += 22;
@@ -589,9 +615,14 @@ export function evaluatePlayerTransferWillingness(params: {
   const threshold = player.transferRequested ? 44 : 56;
   const willing = score >= threshold && wageRatio >= (isLoan ? 0.9 : 0.85);
 
-  let reason = `${player.name} aceitou o projeto do ${destinationClub.shortName} e fechou contrato.`;
+  let reason =
+    personalMods.transferOutWillingnessDelta >= 6 && personalMods.contextualNote
+      ? `${player.name} aceitou o projeto do ${destinationClub.shortName} (${personalMods.contextualNote}).`
+      : `${player.name} aceitou o projeto do ${destinationClub.shortName} e fechou contrato.`;
   if (!willing) {
-    if (loyalty >= 72 && player.morale >= 65 && !player.transferRequested) {
+    if (personalMods.transferOutWillingnessDelta <= -6 && personalMods.contextualNote) {
+      reason = `${player.name} preferiu seguir no ${currentClub.shortName} por fatores pessoais (${personalMods.contextualNote}).`;
+    } else if (loyalty >= 72 && player.morale >= 65 && !player.transferRequested) {
       reason = `${player.name} demonstrou forte identificação com o ${currentClub.shortName} e recusou se transferir ao ${destinationClub.shortName}.`;
     } else if (repDelta < -3 || tierDelta < 0) {
       reason = `${player.name} recusou a transferência por considerar o ${destinationClub.shortName} um passo atrás para sua ambição esportiva.`;
