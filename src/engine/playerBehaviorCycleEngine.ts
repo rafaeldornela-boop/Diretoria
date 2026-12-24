@@ -1,7 +1,9 @@
 import type {
+  ActivePersonalLifeEffect,
   CoachRelationshipState,
   DressingRoomState,
   GameState,
+  LegalStatus,
   NewsArticle,
   PendingBehavioralSituation,
   PersonalLeaveReason,
@@ -69,6 +71,39 @@ import {
 /**
  * Round-by-round and season-rollover behavioral simulation processors.
  */
+
+/**
+ * Single source of truth for settling `activeLegalStatus` ONLY after an
+ * effect's duration has genuinely expired:
+ * - 'nenhum' / 'arquivado': preserved.
+ * - 'suspeita' / 'investigacao': archived neutrally ('arquivado').
+ * - 'acusacao' / 'condenacao': always preserved (never downgraded or cleared).
+ * - disciplinary without formal legal status: cleared to 'nenhum'.
+ */
+function settleExpiredEffectLegalStatus(
+  currentLegalStatus: LegalStatus | undefined,
+  expiredEffect: ActivePersonalLifeEffect,
+): LegalStatus | undefined {
+  if (currentLegalStatus === 'condenacao' || expiredEffect.legalStatus === 'condenacao') {
+    return 'condenacao';
+  }
+  if (currentLegalStatus === 'acusacao' || expiredEffect.legalStatus === 'acusacao') {
+    return 'acusacao';
+  }
+  if (currentLegalStatus === 'arquivado' || expiredEffect.legalStatus === 'arquivado') {
+    return 'arquivado';
+  }
+  if (expiredEffect.legalStatus === 'suspeita' || expiredEffect.legalStatus === 'investigacao') {
+    return 'arquivado';
+  }
+  if (expiredEffect.category === 'disciplinar') {
+    if (currentLegalStatus === 'suspeita' || currentLegalStatus === 'investigacao') {
+      return currentLegalStatus;
+    }
+    return 'nenhum';
+  }
+  return currentLegalStatus;
+}
 
 /**
  * Weekly/Round behavioral processor called once per completed round in seasonEngine.ts.
@@ -291,18 +326,12 @@ export function advanceBehavioralRound(state: GameState, completedRound: number)
           unavailableRoundsRemaining: nextUnavailable > 0 ? nextUnavailable : undefined,
         };
       } else {
-        // Expired unconfirmed suspicion/investigation resolves neutrally (never auto-escalates to conviction)
-        if (
-          life.activeEffect.legalStatus === 'suspeita' ||
-          life.activeEffect.legalStatus === 'investigacao'
-        ) {
-          life.activeLegalStatus = 'arquivado';
-        } else if (
-          life.activeEffect.category === 'disciplinar' &&
-          life.activeLegalStatus !== 'condenacao'
-        ) {
-          life.activeLegalStatus = 'nenhum';
-        }
+        // Expired unconfirmed suspicion/investigation archives neutrally; formal charges
+        // ('acusacao', 'condenacao') and 'arquivado' are strictly preserved.
+        life.activeLegalStatus = settleExpiredEffectLegalStatus(
+          life.activeLegalStatus,
+          life.activeEffect,
+        );
         life.activeEffect = null;
       }
     }
@@ -1354,11 +1383,7 @@ export function advanceBehavioralSeason(
       // Only settle legal/disciplinary status when the effect duration has actually ended
       // (never auto-archive an ongoing suspicion/investigation solely due to season rollover).
       if (!isEffectStillActive) {
-        if (prevEffect.legalStatus === 'suspeita' || prevEffect.legalStatus === 'investigacao') {
-          nextLegalStatus = 'arquivado';
-        } else if (prevEffect.category === 'disciplinar' && nextLegalStatus !== 'condenacao') {
-          nextLegalStatus = 'nenhum';
-        }
+        nextLegalStatus = settleExpiredEffectLegalStatus(nextLegalStatus, prevEffect);
       }
       nextActiveEffect = null;
     }

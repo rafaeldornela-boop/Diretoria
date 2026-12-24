@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type {
+  ActivePersonalLifeEffect,
   ActivePlayerInjury,
   GameState,
+  LegalStatus,
   PersonalLeaveRequest,
   Player,
 } from '../types/game';
@@ -14,7 +16,6 @@ import {
 import {
   advanceBehavioralRound,
   advanceBehavioralSeason,
-  applyPersonalLifeEvent,
   processAutonomousDepartmentLeaveRequests,
   resolvePersonalLeaveRequest,
 } from './playerBehaviorEngine';
@@ -85,149 +86,178 @@ function makeLeaveRequest(
   };
 }
 
-test('1. Season rollover preserves in-progress legal/disciplinary cases, settles expired ones, and preserves convictions', () => {
-  const base = freshState();
-  const seniors = Object.values(base.players)
-    .filter((p) => p.clubId === base.userClubId && isSeniorSquadPlayer(p) && isPlayerActive(p))
-    .sort((a, b) => a.id.localeCompare(b.id));
-  const [pInvestActive, pSuspActive, pDiscActive, pInvestExpired, pDiscExpired, pConv] = seniors;
-  assert.ok(pInvestActive && pSuspActive && pDiscActive && pInvestExpired && pDiscExpired && pConv);
-
-  let state = base;
-  state = applyPersonalLifeEvent(state, pInvestActive.id, 'ocorrencia_criminal', {
-    legalStatus: 'investigacao',
-    privacy: 'privado',
-  }).state;
-  state = applyPersonalLifeEvent(state, pSuspActive.id, 'ocorrencia_criminal', {
-    legalStatus: 'suspeita',
-    privacy: 'imprensa',
-  }).state;
-  state = applyPersonalLifeEvent(state, pDiscActive.id, 'problema_alcool_indisciplina', {
-    privacy: 'clube',
-  }).state;
-
-  // Already-expired investigation & disciplinary effects (roundsRemaining === 0)
-  state = {
+function withPersonalLifeEffect(
+  state: GameState,
+  playerId: string,
+  activeLegalStatus: LegalStatus,
+  activeEffect: ActivePersonalLifeEffect | null,
+): GameState {
+  const player = state.players[playerId];
+  return {
     ...state,
     players: {
       ...state.players,
-      [pInvestExpired.id]: {
-        ...state.players[pInvestExpired.id],
+      [playerId]: {
+        ...player,
         behavior: {
-          ...state.players[pInvestExpired.id].behavior!,
+          ...player.behavior!,
           personalLife: {
-            ...state.players[pInvestExpired.id].behavior!.personalLife,
-            activeLegalStatus: 'investigacao',
-            activeEffect: {
-              kind: 'ocorrencia_criminal',
-              label: 'Investigação encerrando',
-              summary: 'Prazo encerrado.',
-              sentiment: 'negativo',
-              focusModifier: -0.02,
-              moraleModifier: -2,
-              roundsRemaining: 0,
-              startedSeason: state.season,
-              startedRound: 1,
-              category: 'disciplinar',
-              legalStatus: 'investigacao',
-            },
-          },
-        },
-      },
-      [pDiscExpired.id]: {
-        ...state.players[pDiscExpired.id],
-        behavior: {
-          ...state.players[pDiscExpired.id].behavior!,
-          personalLife: {
-            ...state.players[pDiscExpired.id].behavior!.personalLife,
-            activeLegalStatus: 'nenhum',
-            activeEffect: {
-              kind: 'problema_alcool_indisciplina',
-              label: 'Punição disciplinar encerrada',
-              summary: 'Prazo encerrado.',
-              sentiment: 'negativo',
-              focusModifier: -0.02,
-              moraleModifier: -2,
-              roundsRemaining: 0,
-              startedSeason: state.season,
-              startedRound: 1,
-              category: 'disciplinar',
-            },
-          },
-        },
-      },
-      [pConv.id]: {
-        ...state.players[pConv.id],
-        behavior: {
-          ...state.players[pConv.id].behavior!,
-          personalLife: {
-            ...state.players[pConv.id].behavior!.personalLife,
-            activeLegalStatus: 'condenacao',
-            activeEffect: {
-              kind: 'ocorrencia_criminal',
-              label: 'Condenação confirmada',
-              summary: 'Registro jurídico confirmado.',
-              sentiment: 'negativo',
-              focusModifier: -0.02,
-              moraleModifier: -2,
-              roundsRemaining: 2,
-              startedSeason: state.season,
-              startedRound: state.currentRound,
-              category: 'disciplinar',
-              legalStatus: 'condenacao',
-            },
+            ...player.behavior!.personalLife,
+            activeLegalStatus,
+            activeEffect,
           },
         },
       },
     },
   };
+}
+
+test('1. Season rollover preserves active legal/disciplinary cases, archives expired suspicion/investigation, preserves acusacao/condenacao, and settles plain disciplinary', () => {
+  const base = freshState();
+  const seniors = Object.values(base.players)
+    .filter((p) => p.clubId === base.userClubId && isSeniorSquadPlayer(p) && isPlayerActive(p))
+    .sort((a, b) => a.id.localeCompare(b.id));
+  const [
+    pInvestActive,
+    pSuspActive,
+    pInvestExpired,
+    pSuspExpired,
+    pAcusActive,
+    pAcusExpired,
+    pConvActive,
+    pConvExpired,
+    pDiscActive,
+    pDiscExpired,
+  ] = seniors;
+  assert.ok(
+    pInvestActive &&
+      pSuspActive &&
+      pInvestExpired &&
+      pSuspExpired &&
+      pAcusActive &&
+      pAcusExpired &&
+      pConvActive &&
+      pConvExpired &&
+      pDiscActive &&
+      pDiscExpired,
+  );
+
+  const mkEffect = (
+    overrides: Partial<ActivePersonalLifeEffect>,
+  ): ActivePersonalLifeEffect => ({
+    kind: 'ocorrencia_criminal',
+    label: 'Ocorrência de teste',
+    summary: 'Registro de teste.',
+    sentiment: 'negativo',
+    focusModifier: -0.02,
+    moraleModifier: -2,
+    roundsRemaining: 2,
+    startedSeason: base.season,
+    startedRound: base.currentRound,
+    category: 'disciplinar',
+    ...overrides,
+  });
+
+  let state = base;
+  // 1. Investigação ativa
+  state = withPersonalLifeEffect(
+    state,
+    pInvestActive.id,
+    'investigacao',
+    mkEffect({ legalStatus: 'investigacao', roundsRemaining: 2 }),
+  );
+  // 2. Suspeita ativa
+  state = withPersonalLifeEffect(
+    state,
+    pSuspActive.id,
+    'suspeita',
+    mkEffect({ legalStatus: 'suspeita', roundsRemaining: 2 }),
+  );
+  // 3. Investigação expirada
+  state = withPersonalLifeEffect(
+    state,
+    pInvestExpired.id,
+    'investigacao',
+    mkEffect({ legalStatus: 'investigacao', roundsRemaining: 0 }),
+  );
+  // 4. Suspeita expirada
+  state = withPersonalLifeEffect(
+    state,
+    pSuspExpired.id,
+    'suspeita',
+    mkEffect({ legalStatus: 'suspeita', roundsRemaining: 0 }),
+  );
+  // 5. Acusação formal ativa
+  state = withPersonalLifeEffect(
+    state,
+    pAcusActive.id,
+    'acusacao',
+    mkEffect({ legalStatus: 'acusacao', roundsRemaining: 2 }),
+  );
+  // 6. Acusação formal expirada
+  state = withPersonalLifeEffect(
+    state,
+    pAcusExpired.id,
+    'acusacao',
+    mkEffect({ legalStatus: 'acusacao', roundsRemaining: 0 }),
+  );
+  // 7. Condenação ativa
+  state = withPersonalLifeEffect(
+    state,
+    pConvActive.id,
+    'condenacao',
+    mkEffect({ legalStatus: 'condenacao', roundsRemaining: 2 }),
+  );
+  // 8. Condenação expirada
+  state = withPersonalLifeEffect(
+    state,
+    pConvExpired.id,
+    'condenacao',
+    mkEffect({ legalStatus: 'condenacao', roundsRemaining: 0 }),
+  );
+  // 9a & 9b. Indisciplina sem acusação formal (ativa e expirada)
+  state = withPersonalLifeEffect(
+    state,
+    pDiscActive.id,
+    'nenhum',
+    mkEffect({ kind: 'problema_alcool_indisciplina', legalStatus: undefined, roundsRemaining: 2 }),
+  );
+  state = withPersonalLifeEffect(
+    state,
+    pDiscExpired.id,
+    'nenhum',
+    mkEffect({ kind: 'problema_alcool_indisciplina', legalStatus: undefined, roundsRemaining: 0 }),
+  );
 
   const rolled = advanceBehavioralSeason(state, state.season, state.season + 1);
 
-  // In-progress cases must NOT be archived/cleared simply because the season changed
-  assert.ok(rolled.players[pInvestActive.id].behavior!.personalLife.activeEffect);
+  // Active cases keep BOTH activeLegalStatus and activeEffect
   assert.equal(rolled.players[pInvestActive.id].behavior!.personalLife.activeLegalStatus, 'investigacao');
-  assert.ok(rolled.players[pSuspActive.id].behavior!.personalLife.activeEffect);
+  assert.ok(rolled.players[pInvestActive.id].behavior!.personalLife.activeEffect);
   assert.equal(rolled.players[pSuspActive.id].behavior!.personalLife.activeLegalStatus, 'suspeita');
+  assert.ok(rolled.players[pSuspActive.id].behavior!.personalLife.activeEffect);
+  assert.equal(rolled.players[pAcusActive.id].behavior!.personalLife.activeLegalStatus, 'acusacao');
+  assert.ok(rolled.players[pAcusActive.id].behavior!.personalLife.activeEffect);
+  assert.equal(rolled.players[pConvActive.id].behavior!.personalLife.activeLegalStatus, 'condenacao');
+  assert.ok(rolled.players[pConvActive.id].behavior!.personalLife.activeEffect);
+  assert.equal(rolled.players[pDiscActive.id].behavior!.personalLife.activeLegalStatus, 'nenhum');
   assert.ok(rolled.players[pDiscActive.id].behavior!.personalLife.activeEffect);
 
-  // Already-expired effects settle cleanly on rollover
-  assert.equal(rolled.players[pInvestExpired.id].behavior!.personalLife.activeEffect, null);
+  // Expired suspicion/investigation archive neutrally and clear activeEffect
   assert.equal(rolled.players[pInvestExpired.id].behavior!.personalLife.activeLegalStatus, 'arquivado');
-  assert.equal(rolled.players[pDiscExpired.id].behavior!.personalLife.activeEffect, null);
+  assert.equal(rolled.players[pInvestExpired.id].behavior!.personalLife.activeEffect, null);
+  assert.equal(rolled.players[pSuspExpired.id].behavior!.personalLife.activeLegalStatus, 'arquivado');
+  assert.equal(rolled.players[pSuspExpired.id].behavior!.personalLife.activeEffect, null);
+
+  // Expired formal charges ('acusacao', 'condenacao') clear activeEffect but KEEP legal status
+  assert.equal(rolled.players[pAcusExpired.id].behavior!.personalLife.activeLegalStatus, 'acusacao');
+  assert.equal(rolled.players[pAcusExpired.id].behavior!.personalLife.activeEffect, null);
+  assert.equal(rolled.players[pConvExpired.id].behavior!.personalLife.activeLegalStatus, 'condenacao');
+  assert.equal(rolled.players[pConvExpired.id].behavior!.personalLife.activeEffect, null);
+
+  // Expired plain disciplinary clears activeEffect and keeps 'nenhum'
   assert.equal(rolled.players[pDiscExpired.id].behavior!.personalLife.activeLegalStatus, 'nenhum');
-
-  // Conviction is ALWAYS preserved (never downgraded to 'nenhum' or 'arquivado')
-  assert.equal(rolled.players[pConv.id].behavior!.personalLife.activeLegalStatus, 'condenacao');
-  assert.ok(rolled.players[pConv.id].behavior!.personalLife.activeEffect);
-
-  // Once the conviction's activeEffect expires, status remains 'condenacao'
-  const convExpired = advanceBehavioralSeason(
-    {
-      ...rolled,
-      players: {
-        ...rolled.players,
-        [pConv.id]: {
-          ...rolled.players[pConv.id],
-          behavior: {
-            ...rolled.players[pConv.id].behavior!,
-            personalLife: {
-              ...rolled.players[pConv.id].behavior!.personalLife,
-              activeEffect: {
-                ...rolled.players[pConv.id].behavior!.personalLife.activeEffect!,
-                roundsRemaining: 0,
-                unavailableRoundsRemaining: 0,
-              },
-            },
-          },
-        },
-      },
-    },
-    rolled.season + 1,
-    rolled.season + 2,
-  );
-  assert.equal(convExpired.players[pConv.id].behavior!.personalLife.activeEffect, null);
-  assert.equal(convExpired.players[pConv.id].behavior!.personalLife.activeLegalStatus, 'condenacao');
+  assert.equal(rolled.players[pDiscExpired.id].behavior!.personalLife.activeEffect, null);
 });
 
 test('2. Stale pending leaveRequests for departed/retired players are rejected and pruned', () => {
@@ -593,4 +623,94 @@ test('6. Three consecutive full seasons preserve governance, squad uniqueness, l
       );
     }
   }
+});
+
+test('7. advanceBehavioralRound preserves active legal/disciplinary cases, archives expired suspicion/investigation, preserves acusacao/condenacao, and settles plain disciplinary', () => {
+  const base = freshState();
+  const seniors = Object.values(base.players)
+    .filter((p) => p.clubId === base.userClubId && isSeniorSquadPlayer(p) && isPlayerActive(p))
+    .sort((a, b) => a.id.localeCompare(b.id));
+  const [
+    pInvestActive,
+    pSuspActive,
+    pInvestExp,
+    pSuspExp,
+    pAcusActive,
+    pAcusExp,
+    pConvActive,
+    pConvExp,
+    pDiscActive,
+    pDiscExp,
+  ] = seniors;
+  assert.ok(
+    pInvestActive &&
+      pSuspActive &&
+      pInvestExp &&
+      pSuspExp &&
+      pAcusActive &&
+      pAcusExp &&
+      pConvActive &&
+      pConvExp &&
+      pDiscActive &&
+      pDiscExp,
+  );
+
+  const mkEffect = (
+    overrides: Partial<ActivePersonalLifeEffect>,
+  ): ActivePersonalLifeEffect => ({
+    kind: 'ocorrencia_criminal',
+    label: 'Ocorrência de rodada',
+    summary: 'Registro de rodada.',
+    sentiment: 'negativo',
+    focusModifier: -0.02,
+    moraleModifier: -2,
+    roundsRemaining: 1,
+    startedSeason: base.season,
+    startedRound: base.currentRound,
+    category: 'disciplinar',
+    ...overrides,
+  });
+
+  // roundsRemaining: 2 stays active after 1 round tick; roundsRemaining: 1 expires on this tick.
+  let state: GameState = { ...base, fixtures: [] };
+  state = withPersonalLifeEffect(state, pInvestActive.id, 'investigacao', mkEffect({ legalStatus: 'investigacao', roundsRemaining: 2 }));
+  state = withPersonalLifeEffect(state, pSuspActive.id, 'suspeita', mkEffect({ legalStatus: 'suspeita', roundsRemaining: 2 }));
+  state = withPersonalLifeEffect(state, pInvestExp.id, 'investigacao', mkEffect({ legalStatus: 'investigacao', roundsRemaining: 1 }));
+  state = withPersonalLifeEffect(state, pSuspExp.id, 'suspeita', mkEffect({ legalStatus: 'suspeita', roundsRemaining: 1 }));
+  state = withPersonalLifeEffect(state, pAcusActive.id, 'acusacao', mkEffect({ legalStatus: 'acusacao', roundsRemaining: 2 }));
+  state = withPersonalLifeEffect(state, pAcusExp.id, 'acusacao', mkEffect({ legalStatus: 'acusacao', roundsRemaining: 1 }));
+  state = withPersonalLifeEffect(state, pConvActive.id, 'condenacao', mkEffect({ legalStatus: 'condenacao', roundsRemaining: 2 }));
+  state = withPersonalLifeEffect(state, pConvExp.id, 'condenacao', mkEffect({ legalStatus: 'condenacao', roundsRemaining: 1 }));
+  state = withPersonalLifeEffect(state, pDiscActive.id, 'nenhum', mkEffect({ kind: 'problema_alcool_indisciplina', legalStatus: undefined, roundsRemaining: 2 }));
+  state = withPersonalLifeEffect(state, pDiscExp.id, 'nenhum', mkEffect({ kind: 'problema_alcool_indisciplina', legalStatus: undefined, roundsRemaining: 1 }));
+
+  const after = advanceBehavioralRound(state, state.currentRound);
+
+  // Active cases stay intact with decremented roundsRemaining
+  assert.equal(after.players[pInvestActive.id].behavior!.personalLife.activeLegalStatus, 'investigacao');
+  assert.equal(after.players[pInvestActive.id].behavior!.personalLife.activeEffect?.roundsRemaining, 1);
+  assert.equal(after.players[pSuspActive.id].behavior!.personalLife.activeLegalStatus, 'suspeita');
+  assert.equal(after.players[pSuspActive.id].behavior!.personalLife.activeEffect?.roundsRemaining, 1);
+  assert.equal(after.players[pAcusActive.id].behavior!.personalLife.activeLegalStatus, 'acusacao');
+  assert.equal(after.players[pAcusActive.id].behavior!.personalLife.activeEffect?.roundsRemaining, 1);
+  assert.equal(after.players[pConvActive.id].behavior!.personalLife.activeLegalStatus, 'condenacao');
+  assert.equal(after.players[pConvActive.id].behavior!.personalLife.activeEffect?.roundsRemaining, 1);
+  assert.equal(after.players[pDiscActive.id].behavior!.personalLife.activeLegalStatus, 'nenhum');
+  assert.equal(after.players[pDiscActive.id].behavior!.personalLife.activeEffect?.roundsRemaining, 1);
+
+  // Expired suspicion/investigation archive neutrally and clear activeEffect
+  assert.equal(after.players[pInvestExp.id].behavior!.personalLife.activeLegalStatus, 'arquivado');
+  assert.equal(after.players[pInvestExp.id].behavior!.personalLife.activeEffect, null);
+  assert.equal(after.players[pSuspExp.id].behavior!.personalLife.activeLegalStatus, 'arquivado');
+  assert.equal(after.players[pSuspExp.id].behavior!.personalLife.activeEffect, null);
+
+  // Expired formal charges ('acusacao', 'condenacao') clear activeEffect but NEVER downgrade status
+  assert.equal(after.players[pAcusExp.id].behavior!.personalLife.activeLegalStatus, 'acusacao');
+  assert.equal(after.players[pAcusExp.id].behavior!.personalLife.activeEffect, null);
+  assert.equal(after.players[pConvExp.id].behavior!.personalLife.activeLegalStatus, 'condenacao');
+  assert.equal(after.players[pConvExp.id].behavior!.personalLife.activeEffect, null);
+
+  // Expired plain disciplinary clears activeEffect and keeps 'nenhum'
+  assert.equal(after.players[pDiscExp.id].behavior!.personalLife.activeLegalStatus, 'nenhum');
+  assert.equal(after.players[pDiscExp.id].behavior!.personalLife.activeEffect, null);
 });
