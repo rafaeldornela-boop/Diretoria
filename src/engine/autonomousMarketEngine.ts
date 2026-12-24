@@ -2101,8 +2101,8 @@ export function advanceAutonomousMarketRound(
 
               // Publish press news for notable autonomous transfers
               if (agreedFee >= 6_000_000 || target.overall >= 79) {
-                newNews.push(
-                  createBehavioralNewsArticle({
+                newNews.push({
+                  ...createBehavioralNewsArticle({
                     id: `news_mkt_${moveRecord.id}`,
                     season: working.season,
                     round: currentRound,
@@ -2113,7 +2113,8 @@ export function advanceAutonomousMarketRound(
                     relatedPlayerId: target.id,
                     outlet: 'Portal Mercado FC',
                   }),
-                );
+                  verifiedEventRef: moveRecord.id,
+                });
               }
               continue;
             }

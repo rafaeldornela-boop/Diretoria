@@ -1131,82 +1131,326 @@ export function advanceLivingUniverseRound(
     }
   }
 
-  // 1. Ingest notable autonomous market moves across all 92 clubs
+  // 1. Ingest notable autonomous market moves across all 92 clubs, explicitly by move.kind
   const moves: AutonomousMarketMove[] = state.autonomousMarket?.moves || [];
   for (const move of moves) {
     if (move.season !== season || move.round !== completedRound) continue;
-    const evId = `lu_mkt_${move.id}`;
-    if (processedSet.has(evId)) continue;
 
     const toClub = move.toClubId ? nextClubs[move.toClubId] : undefined;
     const fromClub = move.fromClubId ? nextClubs[move.fromClubId] : undefined;
     const fee = move.agreedFee || move.estimatedValue || 0;
     const repRef = Math.max(toClub?.reputation ?? 0, fromClub?.reputation ?? 0);
     const feeThreshold = repRef >= 80 ? 3_500_000 : repRef >= 68 ? 1_200_000 : 450_000;
-    if (fee < feeThreshold && !move.involvesUser) continue;
 
-    const primaryClub = toClub || fromClub;
-    if (!primaryClub) continue;
-    const isSaleFocus = Boolean(fromClub && !toClub);
-    const severity: 1 | 2 | 3 | 4 | 5 =
-      fee >= 12_000_000 ? 5 : fee >= 5_000_000 ? 4 : fee >= 1_500_000 ? 3 : 2;
-    const leagueName = leagueById.get(primaryClub.leagueId)?.name || 'Liga';
-    const cs = living.clubStates[primaryClub.id];
-    const consequences: LivingUniverseConsequence[] = [];
-    if (cs && severity >= 3) {
-      const moodDelta = isSaleFocus ? -3 : 4;
-      cs.fanMood = clamp(cs.fanMood + moodDelta, 10, 100);
-      consequences.push({
-        target: 'humor_torcida',
-        delta: moodDelta,
-        reason: isSaleFocus
-          ? `Saída de ${move.playerName} reduziu otimismo da torcida`
-          : `Chegada de ${move.playerName} animou a torcida`,
-      });
-    }
-    if (primaryClub.id === state.userClubId && severity >= 4) {
-      const approvalDelta = isSaleFocus ? -1 : 1;
-      nextTown = {
-        ...nextTown,
-        happiness: clamp(nextTown.happiness + approvalDelta, 5, 100),
-      };
-      consequences.push({
-        target: 'aprovacao_torcida_usuario',
-        delta: approvalDelta,
-        reason: `Repercussão nacional da transferência de ${move.playerName}`,
-      });
+    if (move.kind === 'compra') {
+      if (fee < feeThreshold && !move.involvesUser) continue;
+      if (!toClub && !fromClub) continue;
+
+      const severity: 1 | 2 | 3 | 4 | 5 =
+        fee >= 12_000_000 ? 5 : fee >= 5_000_000 ? 4 : fee >= 1_500_000 ? 3 : 2;
+      const isClubToClub = Boolean(fromClub && toClub && fromClub.id !== toClub.id);
+
+      // Buyer side event (contratacao_relevante)
+      if (toClub) {
+        const buyEvId = `lu_mkt_${move.id}`;
+        if (!processedSet.has(buyEvId)) {
+          const buyerLeague = leagueById.get(toClub.leagueId)?.name || 'Liga';
+          const buyerCs = living.clubStates[toClub.id];
+          const buyerConsequences: LivingUniverseConsequence[] = [];
+          if (buyerCs && severity >= 3) {
+            buyerCs.fanMood = clamp(buyerCs.fanMood + 4, 10, 100);
+            buyerConsequences.push({
+              target: 'humor_torcida',
+              delta: 4,
+              reason: `Chegada de ${move.playerName} animou a torcida`,
+            });
+          }
+          if (toClub.id === state.userClubId && severity >= 4) {
+            nextTown = {
+              ...nextTown,
+              happiness: clamp(nextTown.happiness + 1, 5, 100),
+            };
+            buyerConsequences.push({
+              target: 'aprovacao_torcida_usuario',
+              delta: 1,
+              reason: `Repercussão nacional da chegada de ${move.playerName}`,
+            });
+          }
+
+          pushEvent({
+            id: buyEvId,
+            season,
+            round: completedRound,
+            clubId: toClub.id,
+            clubName: toClub.name,
+            leagueId: toClub.leagueId,
+            leagueName: buyerLeague,
+            kind: 'contratacao_relevante',
+            severity,
+            isRumor: false,
+            verified: true,
+            relatedPlayerId: move.playerId,
+            relatedPlayerName: move.playerName,
+            ...(fromClub ? { secondaryClubId: fromClub.id } : {}),
+            secondaryClubName: move.fromClubName,
+            headlineFact: `${toClub.name} acerta chegada de ${move.playerName} (${formatMoney(fee)})`,
+            details: `${move.playerName} (${move.playerPosition}, ${move.playerAge}a) deixou o ${move.fromClubName} rumo ao ${toClub.name} em operação avaliada em ${formatMoney(fee)}.`,
+            metrics: { fee, playerAge: move.playerAge, moveId: move.id, moveKind: move.kind },
+            historicalTag: 'transfer_signing',
+            consequences: buyerConsequences,
+          });
+        }
+      }
+
+      // Seller side event (venda_relevante) for club-to-club transfers or seller-only records
+      if (fromClub && (!toClub || isClubToClub)) {
+        const sellEvId = isClubToClub ? `lu_mkt_sell_${move.id}` : `lu_mkt_${move.id}`;
+        if (!processedSet.has(sellEvId)) {
+          const sellerLeague = leagueById.get(fromClub.leagueId)?.name || 'Liga';
+          const sellerCs = living.clubStates[fromClub.id];
+          const sellerConsequences: LivingUniverseConsequence[] = [];
+          if (sellerCs && severity >= 3) {
+            sellerCs.fanMood = clamp(sellerCs.fanMood - 3, 10, 100);
+            sellerConsequences.push({
+              target: 'humor_torcida',
+              delta: -3,
+              reason: `Saída de ${move.playerName} reduziu otimismo da torcida`,
+            });
+          }
+          if (fromClub.id === state.userClubId && severity >= 4) {
+            nextTown = {
+              ...nextTown,
+              happiness: clamp(nextTown.happiness - 1, 5, 100),
+            };
+            sellerConsequences.push({
+              target: 'aprovacao_torcida_usuario',
+              delta: -1,
+              reason: `Repercussão nacional da venda de ${move.playerName}`,
+            });
+          }
+
+          const saleEvent: LivingUniverseEvent = {
+            id: sellEvId,
+            season,
+            round: completedRound,
+            clubId: fromClub.id,
+            clubName: fromClub.name,
+            leagueId: fromClub.leagueId,
+            leagueName: sellerLeague,
+            kind: 'venda_relevante',
+            severity: isClubToClub && fromClub.id !== state.userClubId ? Math.max(1, severity - 1) as 1 | 2 | 3 | 4 | 5 : severity,
+            isRumor: false,
+            verified: true,
+            relatedPlayerId: move.playerId,
+            relatedPlayerName: move.playerName,
+            ...(toClub ? { secondaryClubId: toClub.id } : {}),
+            secondaryClubName: move.toClubName,
+            headlineFact: `${fromClub.name} confirma venda de ${move.playerName} por ${formatMoney(fee)}`,
+            details: `${move.playerName} (${move.playerPosition}, ${move.playerAge}a) deixou o ${fromClub.name} rumo ao ${move.toClubName} em operação avaliada em ${formatMoney(fee)}.`,
+            metrics: { fee, playerAge: move.playerAge, moveId: move.id, moveKind: move.kind },
+            historicalTag: 'transfer_sale',
+            consequences: sellerConsequences,
+          };
+          pushEvent(saleEvent);
+          // For club-to-club transfers, keep editorial feed single-source by letting the primary event drive press coverage
+          if (isClubToClub && toClub) {
+            publishedSet.add(sellEvId);
+          }
+        }
+      }
+      continue;
     }
 
-    pushEvent({
-      id: evId,
-      season,
-      round: completedRound,
-      clubId: primaryClub.id,
-      clubName: primaryClub.name,
-      leagueId: primaryClub.leagueId,
-      leagueName,
-      kind: isSaleFocus ? 'venda_relevante' : 'contratacao_relevante',
-      severity,
-      isRumor: false,
-      verified: true,
-      relatedPlayerId: move.playerId,
-      relatedPlayerName: move.playerName,
-      ...(isSaleFocus
-        ? move.toClubId
-          ? { secondaryClubId: move.toClubId }
-          : {}
-        : move.fromClubId
-          ? { secondaryClubId: move.fromClubId }
+    const evId = `lu_mkt_${move.id}`;
+    if (processedSet.has(evId)) continue;
+
+    if (move.kind === 'livre') {
+      if (!toClub) continue;
+      if (fee < feeThreshold && !move.involvesUser) continue;
+      const severity: 1 | 2 | 3 | 4 | 5 =
+        fee >= 10_000_000 ? 4 : fee >= 4_000_000 ? 3 : 2;
+      const leagueName = leagueById.get(toClub.leagueId)?.name || 'Liga';
+      const cs = living.clubStates[toClub.id];
+      const consequences: LivingUniverseConsequence[] = [];
+      if (cs && severity >= 3) {
+        cs.fanMood = clamp(cs.fanMood + 3, 10, 100);
+        consequences.push({
+          target: 'humor_torcida',
+          delta: 3,
+          reason: `Chegada sem custos de ${move.playerName} reforça o elenco`,
+        });
+      }
+      pushEvent({
+        id: evId,
+        season,
+        round: completedRound,
+        clubId: toClub.id,
+        clubName: toClub.name,
+        leagueId: toClub.leagueId,
+        leagueName,
+        kind: 'contratacao_relevante',
+        severity,
+        isRumor: false,
+        verified: true,
+        relatedPlayerId: move.playerId,
+        relatedPlayerName: move.playerName,
+        secondaryClubName: move.fromClubName,
+        headlineFact: `${toClub.name} contrata ${move.playerName} sem custos`,
+        details: `Agente livre, ${move.playerName} (${move.playerPosition}, ${move.playerAge}a) acertou vínculo de ${move.contractYears} temporada(s) com o ${toClub.name}.`,
+        metrics: { fee, playerAge: move.playerAge, moveId: move.id, moveKind: move.kind },
+        historicalTag: 'free_signing',
+        consequences,
+      });
+      continue;
+    }
+
+    if (move.kind === 'emprestimo') {
+      const targetClub = toClub || fromClub;
+      if (!targetClub) continue;
+      if (!move.involvesUser && fee < feeThreshold * 0.6) continue;
+      const leagueName = leagueById.get(targetClub.leagueId)?.name || 'Liga';
+      pushEvent({
+        id: evId,
+        season,
+        round: completedRound,
+        clubId: targetClub.id,
+        clubName: targetClub.name,
+        leagueId: targetClub.leagueId,
+        leagueName,
+        kind: 'mudanca_planejamento',
+        severity: move.involvesUser ? 3 : 2,
+        isRumor: false,
+        verified: true,
+        relatedPlayerId: move.playerId,
+        relatedPlayerName: move.playerName,
+        ...(fromClub && toClub && fromClub.id !== toClub.id
+          ? { secondaryClubId: fromClub.id }
           : {}),
-      secondaryClubName: isSaleFocus ? move.toClubName : move.fromClubName,
-      headlineFact: isSaleFocus
-        ? `${primaryClub.name} confirma venda de ${move.playerName} por ${formatMoney(fee)}`
-        : `${primaryClub.name} acerta chegada de ${move.playerName} (${formatMoney(fee)})`,
-      details: `${move.playerName} (${move.playerPosition}, ${move.playerAge}a) deixou o ${move.fromClubName} rumo ao ${move.toClubName} em operação avaliada em ${formatMoney(fee)}.`,
-      metrics: { fee, playerAge: move.playerAge },
-      historicalTag: isSaleFocus ? 'transfer_sale' : 'transfer_signing',
-      consequences,
-    });
+        secondaryClubName: move.fromClubName,
+        headlineFact: `${targetClub.name} fecha empréstimo de ${move.playerName}`,
+        details: `${move.playerName} (${move.playerPosition}, ${move.playerAge}a) foi cedido por empréstimo do ${move.fromClubName} ao ${move.toClubName}.`,
+        metrics: { playerAge: move.playerAge, moveId: move.id, moveKind: move.kind },
+        historicalTag: 'loan_move',
+        consequences: [],
+      });
+      // Record departure milestone for lender club without duplicating press articles
+      if (fromClub && toClub && fromClub.id !== toClub.id) {
+        recordEventInClubHistory(clubHistories, {
+          id: `lu_mkt_loanout_${move.id}`,
+          season,
+          round: completedRound,
+          clubId: fromClub.id,
+          clubName: fromClub.name,
+          leagueId: fromClub.leagueId,
+          leagueName: leagueById.get(fromClub.leagueId)?.name || 'Liga',
+          kind: 'mudanca_planejamento',
+          severity: move.involvesUser ? 3 : 2,
+          isRumor: false,
+          verified: true,
+          relatedPlayerId: move.playerId,
+          relatedPlayerName: move.playerName,
+          secondaryClubId: toClub.id,
+          secondaryClubName: toClub.name,
+          headlineFact: `${fromClub.name} empresta ${move.playerName} ao ${toClub.name}`,
+          details: `Empréstimo de ${move.playerName} (${move.playerPosition}, ${move.playerAge}a) para ganho de rodagem.`,
+          historicalTag: 'loan_out',
+          consequences: [],
+        });
+      }
+      continue;
+    }
+
+    if (move.kind === 'renovacao') {
+      const club = toClub || fromClub;
+      if (!club) continue;
+      if (!move.involvesUser && fee < feeThreshold) continue;
+      const leagueName = leagueById.get(club.leagueId)?.name || 'Liga';
+      pushEvent({
+        id: evId,
+        season,
+        round: completedRound,
+        clubId: club.id,
+        clubName: club.name,
+        leagueId: club.leagueId,
+        leagueName,
+        kind: 'mudanca_planejamento',
+        severity: move.involvesUser ? 3 : 2,
+        isRumor: false,
+        verified: true,
+        relatedPlayerId: move.playerId,
+        relatedPlayerName: move.playerName,
+        headlineFact: `${club.name} renova contrato de ${move.playerName}`,
+        details: `${move.playerName} (${move.playerPosition}, ${move.playerAge}a) estendeu vínculo por ${move.contractYears} temporada(s) no ${club.name}.`,
+        metrics: { contractYears: move.contractYears, moveId: move.id, moveKind: move.kind },
+        historicalTag: 'contract_renewal',
+        consequences: [],
+      });
+      continue;
+    }
+
+    if (move.kind === 'liberacao') {
+      const club = fromClub || toClub;
+      if (!club) continue;
+      if (!move.involvesUser && fee < feeThreshold * 0.5) continue;
+      const leagueName = leagueById.get(club.leagueId)?.name || 'Liga';
+      pushEvent({
+        id: evId,
+        season,
+        round: completedRound,
+        clubId: club.id,
+        clubName: club.name,
+        leagueId: club.leagueId,
+        leagueName,
+        kind: 'mudanca_planejamento',
+        severity: move.involvesUser ? 3 : 2,
+        isRumor: false,
+        verified: true,
+        relatedPlayerId: move.playerId,
+        relatedPlayerName: move.playerName,
+        headlineFact: `${club.name} libera ${move.playerName} do elenco`,
+        details: `${move.playerName} (${move.playerPosition}, ${move.playerAge}a) encerrou ciclo contratual e ficou livre no mercado.`,
+        metrics: { playerAge: move.playerAge, moveId: move.id, moveKind: move.kind },
+        historicalTag: 'player_release',
+        consequences: [],
+      });
+      continue;
+    }
+
+    if (move.kind === 'promocao_base') {
+      const club = toClub || fromClub;
+      if (!club) continue;
+      const leagueName = leagueById.get(club.leagueId)?.name || 'Liga';
+      const cs = living.clubStates[club.id];
+      const consequences: LivingUniverseConsequence[] = [];
+      if (cs) {
+        cs.fanMood = clamp(cs.fanMood + 2, 10, 100);
+        consequences.push({
+          target: 'humor_torcida',
+          delta: 2,
+          reason: `Promoção de ${move.playerName} valoriza a base do clube`,
+        });
+      }
+      pushEvent({
+        id: evId,
+        season,
+        round: completedRound,
+        clubId: club.id,
+        clubName: club.name,
+        leagueId: club.leagueId,
+        leagueName,
+        kind: 'revelacao_base',
+        severity: move.involvesUser ? 3 : 2,
+        isRumor: false,
+        verified: true,
+        relatedPlayerId: move.playerId,
+        relatedPlayerName: move.playerName,
+        headlineFact: `${club.name} promove ${move.playerName} da base ao profissional`,
+        details: `Jovem ${move.playerName} (${move.playerPosition}, ${move.playerAge}a) passa a integrar o grupo principal do ${club.name}.`,
+        metrics: { playerAge: move.playerAge, moveId: move.id, moveKind: move.kind },
+        historicalTag: 'youth_promotion',
+        consequences,
+      });
+    }
   }
 
   // 2. Evaluate all 92 clubs in O(92) for sporting, financial, and managerial events
@@ -1558,7 +1802,27 @@ export function advanceLivingUniverseRound(
     }
   }
 
-  // 4. Dynamic editorial selection: publish ONLY top-value events (avoid spam & duplicates)
+  // 4. Dynamic editorial selection: publish ONLY top-value events (avoid spam & cross-engine duplicates)
+  const existingRoundFeed = (state.newsFeed || []).filter(
+    (a) => a.season === season && a.round === completedRound,
+  );
+  const hasExistingPrimaryMarketArticle = (ev: LivingUniverseEvent, primaryOutlet: NewsOutlet): boolean => {
+    if (ev.kind !== 'contratacao_relevante' && ev.kind !== 'venda_relevante') return false;
+    const moveId = typeof ev.metrics?.moveId === 'string' ? ev.metrics.moveId : undefined;
+    return existingRoundFeed.some((a) => {
+      if (a.category !== 'mercado') return false;
+      if (moveId && (a.verifiedEventRef === moveId || a.id === `news_mkt_${moveId}`)) {
+        return true;
+      }
+      return Boolean(
+        ev.relatedPlayerId &&
+          a.relatedPlayerId === ev.relatedPlayerId &&
+          a.outlet === primaryOutlet &&
+          (a.id.startsWith('news_mkt_') || a.id.startsWith('lu_art_')),
+      );
+    });
+  };
+
   const userClub = nextClubs[state.userClubId];
   const userLeagueId = userClub?.leagueId || '';
   const rankedEvents = [...newEvents]
@@ -1577,11 +1841,16 @@ export function advanceLivingUniverseRound(
   for (const ev of rankedEvents) {
     if (articlesBudget <= 0) break;
     const primaryOutlet = choosePrimaryOutletForEvent(ev);
-    generatedArticles.push(composeArticleByOutlet(ev, primaryOutlet, false, dayOffset++));
+    const alreadyCoveredByPrimary = hasExistingPrimaryMarketArticle(ev, primaryOutlet);
+
+    if (!alreadyCoveredByPrimary) {
+      generatedArticles.push(composeArticleByOutlet(ev, primaryOutlet, false, dayOffset++));
+      articlesBudget -= 1;
+    }
     publishedSet.add(ev.id);
-    articlesBudget -= 1;
 
     // For major breaking facts, allow a second outlet with a distinct/divergent editorial angle
+    // (preserving complementary coverage even when autonomousMarketEngine already published the primary note).
     if (articlesBudget > 0 && ev.severity >= 4 && !ev.isRumor) {
       const secondaryOutlet = chooseSecondaryDivergentOutlet(primaryOutlet, ev);
       if (secondaryOutlet) {

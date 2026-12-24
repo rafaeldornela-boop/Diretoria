@@ -377,4 +377,311 @@ describe('livingUniverseEngine (Etapa 3.3 + 5.1)', () => {
     assert.ok(nextSeason.newsFeed.length <= 60, 'News feed must stay bounded');
     assert.ok(elapsedMs < 60_000, `Full season took too long: ${elapsedMs}ms`);
   });
+
+  it('8. handles AI-to-AI and user compra/venda with dual-club history and proportional consequences', () => {
+    const state = buildState();
+    const userClubId = state.userClubId;
+    const aiClubs = Object.keys(state.clubs).filter(
+      (id) => id !== userClubId && state.clubs[id].reputation >= 76,
+    );
+    const aiBuyerId = aiClubs[0];
+    const aiSellerId = aiClubs[1];
+
+    const initialHappiness = state.town.happiness;
+    state.autonomousMarket = {
+      ...(state.autonomousMarket || {
+        version: 1,
+        incomingOffers: [],
+        agentPitches: [],
+        moves: [],
+        clubStrategies: {},
+        pendingReplacements: [],
+        transferRequestedPlayerIds: [],
+        clubOfferCooldowns: {},
+        processedMarketEventIds: [],
+        lastProcessedSeason: 0,
+        lastProcessedRound: 0,
+      }),
+      moves: [
+        // AI-to-AI transfer
+        {
+          id: 'mv_ai_pair',
+          season: state.season,
+          round: 2,
+          windowId: 'janela_1',
+          kind: 'compra',
+          playerId: 'p_pair',
+          playerName: 'Meia Clássico',
+          playerPosition: 'MEI',
+          playerAge: 25,
+          fromClubId: aiSellerId,
+          fromClubName: state.clubs[aiSellerId].name,
+          toClubId: aiBuyerId,
+          toClubName: state.clubs[aiBuyerId].name,
+          estimatedValue: 8_000_000,
+          askingPrice: 8_500_000,
+          agreedFee: 8_000_000,
+          wageWeekly: 80_000,
+          contractYears: 3,
+          rationale: 'Reforço de criação',
+          involvesUser: false,
+        },
+        // User sells a player to an AI club
+        {
+          id: 'mv_user_sell',
+          season: state.season,
+          round: 2,
+          windowId: 'janela_1',
+          kind: 'compra',
+          playerId: 'p_usell',
+          playerName: 'Ídolo Negociado',
+          playerPosition: 'ATA',
+          playerAge: 23,
+          fromClubId: userClubId,
+          fromClubName: state.clubs[userClubId].name,
+          toClubId: aiBuyerId,
+          toClubName: state.clubs[aiBuyerId].name,
+          estimatedValue: 13_000_000,
+          askingPrice: 13_000_000,
+          agreedFee: 13_000_000,
+          wageWeekly: 110_000,
+          contractYears: 4,
+          rationale: 'Venda estratégica',
+          involvesUser: true,
+        },
+      ],
+    };
+
+    const next = advanceLivingUniverseRound(state, 2);
+    const events = next.livingUniverse!.events;
+    const histories = next.livingUniverse!.clubHistories!;
+
+    // AI-to-AI: buyer gets contratacao_relevante (+fanMood), seller gets venda_relevante (-fanMood)
+    const aiBuyEv = events.find((e) => e.id === 'lu_mkt_mv_ai_pair');
+    const aiSellEv = events.find((e) => e.id === 'lu_mkt_sell_mv_ai_pair');
+    assert.ok(aiBuyEv && aiBuyEv.kind === 'contratacao_relevante' && aiBuyEv.clubId === aiBuyerId);
+    assert.ok(aiSellEv && aiSellEv.kind === 'venda_relevante' && aiSellEv.clubId === aiSellerId);
+    assert.ok(aiBuyEv.consequences.some((c) => c.target === 'humor_torcida' && Number(c.delta) > 0));
+    assert.ok(aiSellEv.consequences.some((c) => c.target === 'humor_torcida' && Number(c.delta) < 0));
+
+    // User sale: seller gets venda_relevante and user town happiness drops slightly (-1)
+    const userSellEv = events.find((e) => e.id === 'lu_mkt_sell_mv_user_sell');
+    assert.ok(userSellEv && userSellEv.kind === 'venda_relevante' && userSellEv.clubId === userClubId);
+    assert.ok(userSellEv.consequences.some((c) => c.target === 'aprovacao_torcida_usuario' && Number(c.delta) === -1));
+    assert.equal(next.town.happiness, initialHappiness - 1);
+
+    // Both buyer and seller histories updated with no duplication
+    assert.equal(histories[aiBuyerId].majorTransfers, 2);
+    assert.equal(histories[aiSellerId].majorTransfers, 1);
+    assert.equal(histories[userClubId].majorTransfers, 1);
+  });
+
+  it('9. classifies emprestimo, liberacao, renovacao, and promocao_base cleanly without confusing them with sales', () => {
+    const state = buildState();
+    const userClubId = state.userClubId;
+    const otherId = Object.keys(state.clubs).find((id) => id !== userClubId)!;
+
+    state.autonomousMarket = {
+      ...(state.autonomousMarket || {
+        version: 1,
+        incomingOffers: [],
+        agentPitches: [],
+        moves: [],
+        clubStrategies: {},
+        pendingReplacements: [],
+        transferRequestedPlayerIds: [],
+        clubOfferCooldowns: {},
+        processedMarketEventIds: [],
+        lastProcessedSeason: 0,
+        lastProcessedRound: 0,
+      }),
+      moves: [
+        {
+          id: 'mv_loan',
+          season: state.season,
+          round: 3,
+          windowId: 'janela_1',
+          kind: 'emprestimo',
+          playerId: 'p_loan',
+          playerName: 'Jovem Emprestado',
+          playerPosition: 'VOL',
+          playerAge: 20,
+          fromClubId: otherId,
+          fromClubName: state.clubs[otherId].name,
+          toClubId: userClubId,
+          toClubName: state.clubs[userClubId].name,
+          estimatedValue: 3_000_000,
+          askingPrice: 3_000_000,
+          agreedFee: 300_000,
+          wageWeekly: 25_000,
+          contractYears: 1,
+          rationale: 'Ganho de minutos',
+          involvesUser: true,
+        },
+        {
+          id: 'mv_rel',
+          season: state.season,
+          round: 3,
+          windowId: 'janela_1',
+          kind: 'liberacao',
+          playerId: 'p_rel',
+          playerName: 'Veterano Liberado',
+          playerPosition: 'ZAG',
+          playerAge: 34,
+          fromClubId: userClubId,
+          fromClubName: state.clubs[userClubId].name,
+          toClubId: null,
+          toClubName: 'Sem clube',
+          estimatedValue: 800_000,
+          askingPrice: 0,
+          agreedFee: 0,
+          wageWeekly: 35_000,
+          contractYears: 0,
+          rationale: 'Fim de ciclo',
+          involvesUser: true,
+        },
+        {
+          id: 'mv_ren',
+          season: state.season,
+          round: 3,
+          windowId: 'janela_1',
+          kind: 'renovacao',
+          playerId: 'p_ren',
+          playerName: 'Pilar Renovado',
+          playerPosition: 'GOL',
+          playerAge: 27,
+          fromClubId: userClubId,
+          fromClubName: state.clubs[userClubId].name,
+          toClubId: userClubId,
+          toClubName: state.clubs[userClubId].name,
+          estimatedValue: 6_000_000,
+          askingPrice: 0,
+          agreedFee: 0,
+          wageWeekly: 70_000,
+          contractYears: 3,
+          rationale: 'Continuidade',
+          involvesUser: true,
+        },
+        {
+          id: 'mv_ypr',
+          season: state.season,
+          round: 3,
+          windowId: 'janela_1',
+          kind: 'promocao_base',
+          playerId: 'p_ypr',
+          playerName: 'Joia da Base',
+          playerPosition: 'ATA',
+          playerAge: 18,
+          fromClubId: userClubId,
+          fromClubName: state.clubs[userClubId].name,
+          toClubId: userClubId,
+          toClubName: state.clubs[userClubId].name,
+          estimatedValue: 2_500_000,
+          askingPrice: 0,
+          agreedFee: 0,
+          wageWeekly: 12_000,
+          contractYears: 4,
+          rationale: 'Transição para o profissional',
+          involvesUser: true,
+        },
+      ],
+    };
+
+    const next = advanceLivingUniverseRound(state, 3);
+    const events = next.livingUniverse!.events;
+    const histories = next.livingUniverse!.clubHistories!;
+
+    assert.equal(events.find((e) => e.id === 'lu_mkt_mv_loan')?.historicalTag, 'loan_move');
+    assert.equal(events.find((e) => e.id === 'lu_mkt_mv_rel')?.historicalTag, 'player_release');
+    assert.equal(events.find((e) => e.id === 'lu_mkt_mv_ren')?.historicalTag, 'contract_renewal');
+    const youthEv = events.find((e) => e.id === 'lu_mkt_mv_ypr');
+    assert.equal(youthEv?.kind, 'revelacao_base');
+    assert.equal(youthEv?.historicalTag, 'youth_promotion');
+
+    // None of these should be miscounted as permanent transfer sales/purchases
+    assert.equal(histories[userClubId].majorTransfers, 0);
+    // Lender club receives historical loan_out milestone
+    assert.ok(
+      histories[otherId].milestones.some((m) => m.historicalTag === 'loan_out'),
+      'Lender club should record loan_out milestone in its history',
+    );
+  });
+
+  it('10. deduplicates primary market news published by autonomousMarketEngine while preserving complementary divergent analysis', () => {
+    const state = buildState();
+    const aiClubs = Object.keys(state.clubs).filter(
+      (id) => id !== state.userClubId && state.clubs[id].reputation >= 78,
+    );
+    const buyerId = aiClubs[0];
+    const sellerId = aiClubs[1];
+    const moveId = `mv_ai_${state.season}_4_p_dup_${buyerId}`;
+
+    state.autonomousMarket = {
+      ...(state.autonomousMarket || {
+        version: 1,
+        incomingOffers: [],
+        agentPitches: [],
+        moves: [],
+        clubStrategies: {},
+        pendingReplacements: [],
+        transferRequestedPlayerIds: [],
+        clubOfferCooldowns: {},
+        processedMarketEventIds: [],
+        lastProcessedSeason: 0,
+        lastProcessedRound: 0,
+      }),
+      moves: [
+        {
+          id: moveId,
+          season: state.season,
+          round: 4,
+          windowId: 'janela_1',
+          kind: 'compra',
+          playerId: 'p_dup',
+          playerName: 'Astro Disputado',
+          playerPosition: 'ATA',
+          playerAge: 24,
+          fromClubId: sellerId,
+          fromClubName: state.clubs[sellerId].name,
+          toClubId: buyerId,
+          toClubName: state.clubs[buyerId].name,
+          estimatedValue: 10_000_000,
+          askingPrice: 10_000_000,
+          agreedFee: 10_000_000,
+          wageWeekly: 100_000,
+          contractYears: 4,
+          rationale: 'Reforço de impacto',
+          involvesUser: false,
+        },
+      ],
+    };
+
+    // Simulate autonomousMarketEngine having already published the primary Portal Mercado FC news
+    state.newsFeed = [
+      {
+        id: `news_mkt_${moveId}`,
+        season: state.season,
+        round: 4,
+        dayLabel: 'T1 · Sem. 4 · Ter',
+        category: 'mercado',
+        outlet: 'Portal Mercado FC',
+        headline: `Mercado fechado: ${state.clubs[buyerId].shortName} contrata Astro Disputado`,
+        summary: 'Operação concluída.',
+        relatedClubId: buyerId,
+        relatedPlayerId: 'p_dup',
+        verifiedEventRef: moveId,
+      },
+      ...state.newsFeed,
+    ];
+
+    const next = advanceLivingUniverseRound(state, 4);
+    const articlesForPlayer = next.newsFeed.filter((a) => a.relatedPlayerId === 'p_dup');
+
+    // Only ONE Portal Mercado FC primary article (no duplicate), PLUS one complementary Diário da Bola BR analysis
+    const portalPrimary = articlesForPlayer.filter((a) => a.outlet === 'Portal Mercado FC');
+    const secondaryAnalysis = articlesForPlayer.filter((a) => a.outlet === 'Diário da Bola BR');
+    assert.equal(portalPrimary.length, 1, 'Must NOT duplicate primary Portal Mercado FC article');
+    assert.equal(secondaryAnalysis.length, 1, 'Must preserve complementary divergent outlet analysis');
+    assert.equal(secondaryAnalysis[0].editorialKind, 'analise');
+  });
 });
