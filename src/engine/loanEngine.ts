@@ -19,9 +19,9 @@ import {
   appendCareerMilestone,
   appendTransferEvent,
   applyPermanentTransferWithEcosystem,
-  getEligibleLoanDestinations,
   migrateFootballEcosystemState,
 } from './footballEcosystemEngine';
+import { getEligibleLoanDestinations } from './loanEligibility';
 import {
   adjustNegotiationRelationship,
   getClubRelationship,
