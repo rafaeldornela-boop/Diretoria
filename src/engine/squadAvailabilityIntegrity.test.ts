@@ -621,6 +621,22 @@ test('Stage 4.2 - 13. Permanent GK release allows selling when another eligible 
   assert.ok(userGks.length >= 2, 'Fixture club should have at least 2 GKs');
   const gkA = userGks[0];
   const gkB = userGks[1];
+  // Isolate exactly 2 nominal GKs (Etapa 2.1 generates 3) and keep >= 33 total seniors (Etapa 2.2 floor is 32)
+  for (let i = 2; i < userGks.length; i++) {
+    base.players[userGks[i].id] = { ...base.players[userGks[i].id], clubId: null };
+  }
+  const userOutfieldTemplate = Object.values(base.players).find(
+    (p) => p.clubId === userClubId && isSeniorSquadPlayer(p) && p.position !== 'GOL',
+  )!;
+  let userCount = Object.values(base.players).filter(
+    (p) => p.clubId === userClubId && isSeniorSquadPlayer(p),
+  ).length;
+  let extraIdx = 0;
+  while (userCount <= 32) {
+    const id = `gk_test_user_depth_${extraIdx++}`;
+    base.players[id] = { ...userOutfieldTemplate, id, clubId: userClubId, activeInjury: null, activeLoan: null };
+    userCount += 1;
+  }
 
   // Ensure both GKs are healthy and club has plenty of eligible players
   base.players[gkA.id] = { ...base.players[gkA.id], activeInjury: null };
@@ -651,6 +667,22 @@ test('Stage 4.2 - 13. Permanent GK release allows selling when another eligible 
   const sGk1 = sellerGks[0];
   const sGk2 = sellerGks[1];
   const buyState = structuredClone(base);
+  // Isolate exactly 2 nominal GKs and keep >= 33 total seniors on seller
+  for (let i = 2; i < sellerGks.length; i++) {
+    buyState.players[sellerGks[i].id] = { ...buyState.players[sellerGks[i].id], clubId: null };
+  }
+  const sellerOutfieldTemplate = Object.values(buyState.players).find(
+    (p) => p.clubId === otherClubId && isSeniorSquadPlayer(p) && p.position !== 'GOL',
+  )!;
+  let sellerCount = Object.values(buyState.players).filter(
+    (p) => p.clubId === otherClubId && isSeniorSquadPlayer(p),
+  ).length;
+  let sExtraIdx = 0;
+  while (sellerCount <= 32) {
+    const id = `gk_test_seller_depth_${sExtraIdx++}`;
+    buyState.players[id] = { ...sellerOutfieldTemplate, id, clubId: otherClubId, activeInjury: null, activeLoan: null };
+    sellerCount += 1;
+  }
   buyState.players[sGk1.id] = { ...buyState.players[sGk1.id], activeInjury: null };
   buyState.players[sGk2.id] = { ...buyState.players[sGk2.id], activeInjury: null };
 

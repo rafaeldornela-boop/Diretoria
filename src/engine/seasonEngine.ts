@@ -53,6 +53,7 @@ import {
 import {
   DEFAULT_WORLD_SEED,
   deriveCareerWorldSeed,
+  ensureMinimumProfessionalSquads,
   isUnattachedYouth,
   runAnnualWorldPopulationCycle,
 } from './worldPopulationEngine';
@@ -1247,12 +1248,33 @@ export function startNextSeason(state: GameState): GameState {
     nextSeason: nextSeasonNum,
     relegatedClubIds,
   });
+  const postLoanMinSquad = ensureMinimumProfessionalSquads({
+    season: nextSeasonNum,
+    worldSeed,
+    populationSequence: afterLoans.populationSequence ?? youthPost.populationSequence,
+    clubs: afterLoans.clubs,
+    players: afterLoans.players,
+    leagues: afterLoans.leagues,
+    rngSeedTag: 'post_loan_season_start',
+    originType: 'club_youth_intake',
+    rebuildInvalidLineups: true,
+  });
+  const afterPostLoanSquads: GameState =
+    postLoanMinSquad.generatedPlayerIds.length === 0
+      ? afterLoans
+      : {
+          ...afterLoans,
+          clubs: postLoanMinSquad.clubs,
+          players: postLoanMinSquad.players,
+          populationSequence: postLoanMinSquad.populationSequence,
+        };
   const afterEcosystem = runAnnualFootballEcosystemCycle({
-    state: afterLoans,
+    state: afterPostLoanSquads,
     finishedSeason: state.season,
     nextSeason: nextSeasonNum,
     championClubIds,
     finishedAwards: [userLeagueAward],
+    newlyPromotedPlayerIds: youthPre.promotedToSeniorIds,
   });
   const afterNegs = processAnnualNegotiationCommitments(afterEcosystem, {
     finishedSeason: state.season,

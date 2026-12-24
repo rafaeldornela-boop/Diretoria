@@ -24,6 +24,10 @@ import { migrateStaffAIState } from '../ai/staffAI';
 import { migratePressAIState } from '../ai/pressAI';
 import { migrateGovernanceState } from './governanceEngine';
 import { ensureFinancialGovernanceFields } from './financialGovernanceEngine';
+import {
+  DEFAULT_WORLD_SEED,
+  ensureMinimumProfessionalSquads,
+} from './worldPopulationEngine';
 
 function isStructurallyValidSave(
   parsed: GameState | null | undefined,
@@ -85,6 +89,43 @@ export function migrateParsedSave(
       parsed.newsFeed = createInitialNewsFeed(parsed);
     }
 
+    const afterLoanMigration = migrateLoanSystemState(
+      migrateNegotiationState(
+        migrateScoutingState(
+          migrateFootballEcosystemState(
+            migrateYouthDevelopmentState(
+              migrateCaptureNetworkState(
+                migrateYouthAcademyState(
+                  migrateInjurySystemState(migrateGameStateIdentity(parsed)),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    const minSquadResult = ensureMinimumProfessionalSquads({
+      season: afterLoanMigration.season ?? 1,
+      worldSeed: afterLoanMigration.worldSeed ?? DEFAULT_WORLD_SEED,
+      populationSequence: afterLoanMigration.populationSequence ?? 1,
+      clubs: afterLoanMigration.clubs,
+      players: afterLoanMigration.players,
+      leagues: afterLoanMigration.leagues,
+      rngSeedTag: 'save_migration',
+      originType: 'club_youth_intake',
+      rebuildInvalidLineups: true,
+      initializeInjuryDefaults: true,
+    });
+    const withMinSquads: GameState =
+      minSquadResult.generatedPlayerIds.length === 0
+        ? afterLoanMigration
+        : {
+            ...afterLoanMigration,
+            clubs: minSquadResult.clubs,
+            players: minSquadResult.players,
+            populationSequence: minSquadResult.populationSequence,
+          };
+
     const migrated = ensureStaffMarketState(
       ensureFinancialGovernanceFields(
         migrateGovernanceState(
@@ -93,23 +134,7 @@ export function migrateParsedSave(
               migratePlayerAIDialoguesState(
                 migrateClubPresidentState(
                   migrateAutonomousMarketState(
-                    migrateBehavioralSystemState(
-                      migrateLoanSystemState(
-                        migrateNegotiationState(
-                          migrateScoutingState(
-                            migrateFootballEcosystemState(
-                              migrateYouthDevelopmentState(
-                                migrateCaptureNetworkState(
-                                  migrateYouthAcademyState(
-                                    migrateInjurySystemState(migrateGameStateIdentity(parsed)),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
+                    migrateBehavioralSystemState(withMinSquads),
                   ),
                 ),
               ),

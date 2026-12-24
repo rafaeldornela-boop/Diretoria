@@ -906,6 +906,25 @@ describe('AI GameState Integrity — Regression Suite (Tests A–F + Character/S
       careerSessionId: sid,
     });
 
+    // Add a 33rd senior player so selling playerId respects the Etapa 2.2 minimum of 32
+    store.mutate((prev) => {
+      const template = prev.players[playerId];
+      const extraId = 'p_test_p6_depth_33';
+      return {
+        ...prev,
+        players: {
+          ...prev.players,
+          [extraId]: {
+            ...template,
+            id: extraId,
+            name: 'Reserva Profundidade P6',
+            activeLoan: undefined,
+            squadLevel: 'senior',
+            isTransferListed: false,
+          },
+        },
+      };
+    });
     // Sell the player AND replace the head coach BEFORE either AI reply resolves
     store.mutate((prev) => sellUserPlayer(prev, playerId));
     const currentCoachName = store.getState().owner.coach.name;

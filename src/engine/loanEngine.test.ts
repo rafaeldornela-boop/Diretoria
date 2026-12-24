@@ -22,7 +22,33 @@ import {
 import { computeClubEffectiveWeeklyWages } from './footballEcosystemEngine';
 import { adjustNegotiationRelationship } from './negotiationEngine';
 import { isSeniorSquadPlayer } from './worldPopulationEngine';
+import { MIN_PROFESSIONAL_SQUAD_SIZE } from './squadMinimumRule';
 import type { GameState, LoanOfferTerms, Player } from '../types/game';
+
+function ensureClubCanLoanOut(state: GameState, clubId: string, tag: string): GameState {
+  const squad = Object.values(state.players).filter(
+    (p) => p.clubId === clubId && isSeniorSquadPlayer(p),
+  );
+  if (squad.length > MIN_PROFESSIONAL_SQUAD_SIZE) return state;
+  const template = squad.find((p) => p.position !== 'GOL') || squad[0];
+  const nextPlayers = { ...state.players };
+  let idx = 0;
+  while (squad.length + idx <= MIN_PROFESSIONAL_SQUAD_SIZE) {
+    const id = `loan_fixture_depth_${tag}_${clubId}_${idx}`;
+    nextPlayers[id] = {
+      ...template,
+      id,
+      name: `Reserva ${idx + 1}`,
+      clubId,
+      activeLoan: null,
+      activeInjury: null,
+      isTransferListed: false,
+      overall: Math.max(50, template.overall - 8),
+    };
+    idx += 1;
+  }
+  return { ...state, players: nextPlayers };
+}
 
 function pickBorrowableExternalPlayer(state: GameState): Player {
   const userClubId = state.userClubId;
@@ -58,9 +84,10 @@ function makeFreshRichState(seed = 3030): GameState {
 }
 
 test('1. Empréstimo simples: taxa, divisão salarial, integridade de elenco e retorno automático', () => {
-  const state = makeFreshRichState(3001);
-  const target = pickBorrowableExternalPlayer(state);
+  const rawState = makeFreshRichState(3001);
+  const target = pickBorrowableExternalPlayer(rawState);
   const originClubId = target.clubId!;
+  const state = ensureClubCanLoanOut(rawState, originClubId, 't1');
   const userClubId = state.userClubId;
   const loanFee = 250_000;
   const wageSharePct = 0.7;
@@ -140,9 +167,10 @@ test('1. Empréstimo simples: taxa, divisão salarial, integridade de elenco e r
 });
 
 test('2. Empréstimo com opção de compra: sem débito antecipado, exercício converte em definitivo com parcelas e revenda', () => {
-  const state = makeFreshRichState(3002);
-  const target = pickBorrowableExternalPlayer(state);
+  const rawState = makeFreshRichState(3002);
+  const target = pickBorrowableExternalPlayer(rawState);
   const originClubId = target.clubId!;
+  const state = ensureClubCanLoanOut(rawState, originClubId, 't2');
   const userClubId = state.userClubId;
   const loanFee = 300_000;
   const buyFee = 9_000_000;
@@ -208,9 +236,10 @@ test('2. Empréstimo com opção de compra: sem débito antecipado, exercício c
 });
 
 test('3. Empréstimo com opção de compra recusada ou expirada retorna sem cobrar valor de compra', () => {
-  const state = makeFreshRichState(3003);
-  const target = pickBorrowableExternalPlayer(state);
+  const rawState = makeFreshRichState(3003);
+  const target = pickBorrowableExternalPlayer(rawState);
   const originClubId = target.clubId!;
+  const state = ensureClubCanLoanOut(rawState, originClubId, 't3');
   const userClubId = state.userClubId;
 
   const exec = executeLoanAgreement({
@@ -259,8 +288,9 @@ test('3. Empréstimo com opção de compra recusada ou expirada retorna sem cobr
 });
 
 test('4. Empréstimo com obrigação de compra (jogos): ativa e converte estritamente uma vez', () => {
-  const state = makeFreshRichState(3004);
-  const target = pickBorrowableExternalPlayer(state);
+  const rawState = makeFreshRichState(3004);
+  const target = pickBorrowableExternalPlayer(rawState);
+  const state = ensureClubCanLoanOut(rawState, target.clubId!, 't4');
   const userClubId = state.userClubId;
   const buyFee = 5_000_000;
 
@@ -343,9 +373,10 @@ test('4. Empréstimo com obrigação de compra (jogos): ativa e converte estrita
 
 test('5. Empréstimo com obrigação de compra (participacao_pct e permanencia_divisao): ativa vs não ativa', () => {
   // Case A: permanencia_divisao NOT met (relegated) -> returns without purchase
-  const stateA = makeFreshRichState(3005);
-  const targetA = pickBorrowableExternalPlayer(stateA);
+  const rawStateA = makeFreshRichState(3005);
+  const targetA = pickBorrowableExternalPlayer(rawStateA);
   const originA = targetA.clubId!;
+  const stateA = ensureClubCanLoanOut(rawStateA, originA, 't5');
   const execA = executeLoanAgreement({
     state: stateA,
     playerId: targetA.id,
@@ -425,9 +456,10 @@ test('5. Empréstimo com obrigação de compra (participacao_pct e permanencia_d
 });
 
 test('6. Avaliação de proposta: respeita vínculo contratual e relacionamento entre clubes (sem expor notas)', () => {
-  const state = makeFreshRichState(3006);
-  const target = pickBorrowableExternalPlayer(state);
+  const rawState = makeFreshRichState(3006);
+  const target = pickBorrowableExternalPlayer(rawState);
   const originClubId = target.clubId!;
+  const state = ensureClubCanLoanOut(rawState, originClubId, 't6');
 
   // Contract violation: 2-season loan on 1-year contract must be rejected
   const shortContractState: GameState = {
@@ -485,17 +517,27 @@ test('6. Avaliação de proposta: respeita vínculo contratual e relacionamento 
 
   assert.equal(friendlyEval.relationshipLabel, 'Excelente');
   assert.equal(hostileEval.relationshipLabel, 'Ruim');
-  assert.ok(friendlyEval.counterTerms && hostileEval.counterTerms);
-  assert.ok(
-    (hostileEval.counterTerms!.buyFee ?? 0) > (friendlyEval.counterTerms!.buyFee ?? 0),
-    `Hostile club (${hostileEval.counterTerms!.buyFee}) should demand higher buy fee than friendly club (${friendlyEval.counterTerms!.buyFee})`,
-  );
+  assert.ok(hostileEval.counterTerms, 'Hostile club must reject or demand higher terms');
+  if (friendlyEval.accepted) {
+    assert.equal(hostileEval.accepted, false, 'Hostile club should not accept terms accepted by friendly club');
+    assert.ok(
+      (hostileEval.counterTerms!.buyFee ?? 0) > lowballTerms.buyFee,
+      `Hostile club (${hostileEval.counterTerms!.buyFee}) should demand higher buy fee than accepted offer (${lowballTerms.buyFee})`,
+    );
+  } else {
+    assert.ok(friendlyEval.counterTerms);
+    assert.ok(
+      (hostileEval.counterTerms!.buyFee ?? 0) > (friendlyEval.counterTerms!.buyFee ?? 0),
+      `Hostile club (${hostileEval.counterTerms!.buyFee}) should demand higher buy fee than friendly club (${friendlyEval.counterTerms!.buyFee})`,
+    );
+  }
 });
 
 test('7. Avanço real de calendário, transição de temporada (2 temporadas) e evolução preservada', () => {
-  const state = makeFreshRichState(3007);
-  const target = pickBorrowableExternalPlayer(state);
+  const rawState = makeFreshRichState(3007);
+  const target = pickBorrowableExternalPlayer(rawState);
   const originClubId = target.clubId!;
+  const state = ensureClubCanLoanOut(rawState, originClubId, 't7');
   const ageAtStart = target.age;
 
   const exec = executeLoanAgreement({
@@ -538,9 +580,10 @@ test('7. Avanço real de calendário, transição de temporada (2 temporadas) e 
 });
 
 test('8. Persistência de save, migração retroativa e prevenção de eventos duplicados', () => {
-  const state = makeFreshRichState(3008);
-  const target = pickBorrowableExternalPlayer(state);
+  const rawState = makeFreshRichState(3008);
+  const target = pickBorrowableExternalPlayer(rawState);
   const originClubId = target.clubId!;
+  const state = ensureClubCanLoanOut(rawState, originClubId, 't8');
 
   // Simulate legacy Etapa 1/2 save with minimal PlayerLoanState fields
   const legacySave: GameState = {

@@ -522,7 +522,7 @@ test('7. Simulação de 10, 20 e 50 temporadas: equilíbrio populacional, capta�
       // Invariantes rigorosas de longo prazo em T10, T20 e T50
       assert.equal(overflowCategories, 0, `T${s}: Nenhuma categoria pode exceder maxCapacity`);
       assert.ok(
-        activeSeniors.length >= 1350 && activeSeniors.length <= 2400,
+        activeSeniors.length >= 2850 && activeSeniors.length <= 3500,
         `T${s}: População sênior em equilíbrio (atual: ${activeSeniors.length})`,
       );
       assert.ok(

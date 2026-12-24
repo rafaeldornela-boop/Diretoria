@@ -29,7 +29,31 @@ import {
 import { computeClubEffectiveWeeklyWages } from './footballEcosystemEngine';
 import { executePresidentConversation } from './presidentConversationEngine';
 import { isSeniorSquadPlayer } from './worldPopulationEngine';
+import { MIN_PROFESSIONAL_SQUAD_SIZE } from './squadMinimumRule';
 import { ClubTransferOffer, GameState, PersonalContractOffer, Player } from '../types/game';
+
+function ensureClubHasSurplus(state: GameState, clubId: string, tag: string): GameState {
+  const squad = Object.values(state.players).filter(
+    (p) => p.clubId === clubId && isSeniorSquadPlayer(p),
+  );
+  if (squad.length > MIN_PROFESSIONAL_SQUAD_SIZE) return state;
+  const template = squad.find((p) => p.position !== 'GOL') || squad[0];
+  return {
+    ...state,
+    players: {
+      ...state.players,
+      [`neg_depth_${tag}_${clubId}`]: {
+        ...template,
+        id: `neg_depth_${tag}_${clubId}`,
+        name: 'Reserva Negociação',
+        clubId,
+        activeLoan: null,
+        activeInjury: null,
+        overall: Math.max(50, template.overall - 8),
+      },
+    },
+  };
+}
 
 function createRichState(clubId = 'flamengo', seed = 202604): GameState {
   const base = createNewGameState(clubId, undefined, { worldSeed: seed });
@@ -208,9 +232,10 @@ describe('Etapa 2: Motor Profissional de Negociações', () => {
   });
 
   it('2. Negociação salarial: expectativas de jogador/agente e dinheiro alto sem função não garante aceite', () => {
-    const state = createRichState('flamengo', 102);
+    const baseState = createRichState('flamengo', 102);
     // Pick a high-overall external player who expects a major role
-    const star = findContractedTarget(state, (p) => p.overall >= 76 && p.age <= 29);
+    const star = findContractedTarget(baseState, (p) => p.overall >= 76 && p.age <= 29);
+    const state = ensureClubHasSurplus(baseState, star.clubId!, 't2');
     const opened = openOrResumeNegotiation(state, star.id);
     assert.ok(opened.session);
 
@@ -405,8 +430,9 @@ describe('Etapa 2: Motor Profissional de Negociações', () => {
   });
 
   it('5. Contrapropostas coerentes em ambas as etapas (clube e pessoal)', () => {
-    const state = createRichState('flamengo', 105);
-    const target = findContractedTarget(state, (p) => p.overall >= 72 && p.overall <= 80);
+    const baseState = createRichState('flamengo', 105);
+    const target = findContractedTarget(baseState, (p) => p.overall >= 72 && p.overall <= 80);
+    const state = ensureClubHasSurplus(baseState, target.clubId!, 't5');
     const opened = openOrResumeNegotiation(state, target.id);
     assert.ok(opened.session);
 
@@ -471,8 +497,9 @@ describe('Etapa 2: Motor Profissional de Negociações', () => {
   });
 
   it('6. Limites internos, tensão progressiva, desistência e cooldown', () => {
-    const state = createRichState('flamengo', 106);
-    const target = findContractedTarget(state);
+    const baseState = createRichState('flamengo', 106);
+    const target = findContractedTarget(baseState);
+    const state = ensureClubHasSurplus(baseState, target.clubId!, 't6');
     const clubRelBefore = getClubRelationship(state, target.clubId!).score;
 
     let current = state;
@@ -772,8 +799,9 @@ describe('Etapa 2: Motor Profissional de Negociações', () => {
   });
 
   it('10. Consistência financeira: caixa, parcelas futuras, revenda, orçamento e bloqueio de duplicidade', () => {
-    const state = createRichState('flamengo', 110);
-    const target = findContractedTarget(state, (p) => p.marketValue >= 4_000_000 && p.marketValue <= 20_000_000);
+    const baseState = createRichState('flamengo', 110);
+    const target = findContractedTarget(baseState, (p) => p.marketValue >= 4_000_000 && p.marketValue <= 20_000_000);
+    const state = ensureClubHasSurplus(baseState, target.clubId!, 't10');
     const sellerId = target.clubId!;
     const opened = openOrResumeNegotiation(state, target.id);
     const targetVal = opened.session!.hiddenLimits.sellerTargetValue;
@@ -913,8 +941,9 @@ describe('Etapa 2: Motor Profissional de Negociações', () => {
   });
 
   it('12. Compatibilidade total com o motor de transferências existente (evaluateTransferOffer & executeTransfer)', () => {
-    const state = createRichState('flamengo', 112);
-    const target = findContractedTarget(state);
+    const baseState = createRichState('flamengo', 112);
+    const target = findContractedTarget(baseState);
+    const state = ensureClubHasSurplus(baseState, target.clubId!, 't12');
     const seller = state.clubs[target.clubId!];
     const buyer = state.clubs[state.userClubId];
 

@@ -618,6 +618,20 @@ function makeConcludedDialogue(
   };
 }
 
+function addUserDepthPlayer(state: GameState, id = 'p_test_agent_depth_33'): void {
+  const template = Object.values(state.players).find(
+    (p) => p.clubId === state.userClubId && isSeniorSquadPlayer(p) && isPlayerActive(p) && !p.activeLoan,
+  );
+  assert.ok(template, 'Expected template senior player');
+  state.players[id] = {
+    ...structuredClone(template),
+    id,
+    name: 'Reserva Profundidade Teste',
+    activeLoan: undefined,
+    squadLevel: 'senior',
+  };
+}
+
 function getOwnLoanEligiblePlayer(state: GameState): Player {
   const player = Object.values(state.players)
     .filter(
@@ -912,6 +926,7 @@ test('20. Concluded dialogue routes external transfer to official mesa and never
 test('21. Concluded dialogue routes own-club loan suggestion to outgoing loan flow', () => {
   const state = cloneBase();
   state.currentRound = 1; // Transfer window open
+  addUserDepthPlayer(state, 'p_test_agent_depth_t21');
   const loanPlayer = getOwnLoanEligiblePlayer(state);
   const loanSession = makeConcludedDialogue(state, {
     targetType: 'player',
@@ -1036,6 +1051,7 @@ test('23. Forwarding hides incompatible actions for ineligible players and close
   // Closed transfer window suppresses outgoing loan and non-free external transfer
   const closedState = cloneBase();
   closedState.currentRound = 12; // Mid-season closed window
+  addUserDepthPlayer(closedState, 'p_test_agent_depth_t23');
   const loanPlayer = getOwnLoanEligiblePlayer(closedState);
   assert.equal(
     resolveSuggestedNegotiationAction(
@@ -1143,6 +1159,7 @@ test('24. Dialogue without suggested negotiation never exposes a forwarding butt
 test('25. Resolving suggested negotiation actions never mutates state or auto-executes operations', () => {
   const state = cloneBase();
   state.currentRound = 1;
+  addUserDepthPlayer(state, 'p_test_agent_depth_t25');
   const { player: extPlayer } = getExternalPlayerWithAgent(state);
   const loanPlayer = getOwnLoanEligiblePlayer(state);
   const { player: renewPlayer } = getSeniorWithAgent(state);

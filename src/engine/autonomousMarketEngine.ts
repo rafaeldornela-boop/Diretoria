@@ -36,10 +36,7 @@ import {
   computeEcosystemMarketValue,
 } from './footballEcosystemEngine';
 import { executeLoanAgreement } from './loanEngine';
-import {
-  canClubReleaseSeniorGoalkeeper,
-  canClubReleaseSeniorPlayer,
-} from './tacticsEngine';
+import { canClubReleaseSeniorPlayer } from './tacticsEngine';
 import {
   adjustNegotiationRelationship,
   getAgentForPlayer,
@@ -67,6 +64,15 @@ import {
   getClubYouthPlayers,
   promoteYouthPlayerToSenior,
 } from './youthAcademyEngine';
+import {
+  AI_STARTER_REPLACEMENT_TRIGGER_MAX_SQUAD,
+  evaluateGoalkeeperProtectionAfterMove,
+  MAX_AI_SQUAD_FOR_BUY,
+  MAX_AI_SQUAD_FOR_FREE_AGENT,
+  MAX_AI_SQUAD_FOR_YOUTH_REPLACEMENT,
+  MAX_PROFESSIONAL_SQUAD_FOR_LOAN,
+  MIN_PROFESSIONAL_SQUAD_SIZE,
+} from './squadMinimumRule';
 
 export const AUTONOMOUS_MARKET_VERSION = 1;
 
@@ -439,7 +445,7 @@ export function evaluateClubMarketStrategy(
   // Identify surplus players safely (never core starters, never under-depth sectors)
   const starterSet = new Set(club.tactics.starterIds);
   const surplusPlayerIds: string[] = [];
-  if (squad.length >= 20) {
+  if (squad.length > MIN_PROFESSIONAL_SQUAD_SIZE) {
     for (const sector of ['ZAG', 'LAT', 'MEIO', 'ATA', 'GOL'] as MarketSector[]) {
       const group = bySector[sector].sort((a, b) => b.overall - a.overall);
       const minKeep = SECTOR_MIN_DEPTH[sector] + (sector === 'GOL' ? 0 : 1);
@@ -1088,7 +1094,7 @@ function generateIncomingOffersForUser(
   }
 
   const userSquad = seniorByClub.get(userClub.id) || [];
-  if (userSquad.length <= 18) {
+  if (userSquad.length <= MIN_PROFESSIONAL_SQUAD_SIZE) {
     return { offers: market.incomingOffers, cooldowns: market.clubOfferCooldowns, newNews: [] };
   }
 
@@ -1113,9 +1119,14 @@ function generateIncomingOffersForUser(
         !p.activeLoan &&
         !activeOfferPlayerIds.has(p.id) &&
         p.age <= 32 &&
-        !(p.position === 'GOL' && userSquad.filter((g) => g.position === 'GOL').length <= 2) &&
         canClubReleaseSeniorPlayer(userSquad, p, state.currentRound, state.season).allowed &&
-        canClubReleaseSeniorGoalkeeper(userSquad, p, state.currentRound, state.season).allowed,
+        evaluateGoalkeeperProtectionAfterMove({
+          currentSquad: userSquad,
+          outgoingPlayer: p,
+          currentRound: state.currentRound,
+          currentSeason: state.season,
+          requirePreferredDepth: true,
+        }).allowed,
     )
     .sort((a, b) => {
       const aScore =
@@ -1156,7 +1167,7 @@ function generateIncomingOffersForUser(
       const cdKey = `${buyer.id}|${target.id}`;
       if ((nextCooldowns[cdKey] ?? 0) > currentAbs) return false;
       const bSquad = seniorByClub.get(buyer.id) || [];
-      if (bSquad.length >= 24) return false;
+      if (bSquad.length >= MAX_AI_SQUAD_FOR_BUY) return false;
       if (getClubRivalryLevel(userClub, buyer) >= 2 && !target.transferRequested && rng() < 0.75) {
         return false;
       }
@@ -1683,7 +1694,7 @@ export function advanceAutonomousMarketRound(
           break;
         } else if (
           !isCore &&
-          squad.length >= 20 &&
+          squad.length > MIN_PROFESSIONAL_SQUAD_SIZE &&
           p.position !== 'GOL' &&
           p.age >= 29 &&
           !club.tactics.starterIds.includes(p.id) &&
@@ -1739,7 +1750,7 @@ export function advanceAutonomousMarketRound(
     const club = working.clubs[rep.clubId];
     const strat = nextStrategies[rep.clubId];
     const squad = seniorByClub.get(rep.clubId) || [];
-    if (!club || !strat || squad.length >= 24) continue;
+    if (!club || !strat || squad.length >= MAX_AI_SQUAD_FOR_YOUTH_REPLACEMENT) continue;
 
     if (strat.preferYouthPromotion || strat.financialHealth === 'pressionada' || strat.financialHealth === 'critica') {
       const youthList = getClubYouthPlayers(working.players, club.id).filter(
@@ -1811,7 +1822,7 @@ export function advanceAutonomousMarketRound(
       const club = working.clubs[cid];
       const strat = nextStrategies[cid];
       const squad = seniorByClub.get(cid) || [];
-      if (!club || !strat || squad.length >= 23 || strat.needs.length === 0) continue;
+      if (!club || !strat || squad.length >= MAX_AI_SQUAD_FOR_FREE_AGENT || strat.needs.length === 0) continue;
       if (rng() > 0.34) continue;
 
       const topNeed = strat.needs[0];
@@ -1907,10 +1918,17 @@ export function advanceAutonomousMarketRound(
       if (!isSeniorSquadPlayer(p) || p.activeLoan || movedThisRoundPlayerIds.has(p.id)) return false;
       if (p.age < 18 || p.age > 32) return false;
       const sSquad = seniorByClub.get(p.clubId) || [];
-      if (sSquad.length <= 18) return false;
-      if (p.position === 'GOL' && sSquad.filter((g) => g.position === 'GOL').length <= 2) return false;
+      if (sSquad.length <= MIN_PROFESSIONAL_SQUAD_SIZE) return false;
       if (!canClubReleaseSeniorPlayer(sSquad, p, working.currentRound, working.season).allowed) return false;
-      if (!canClubReleaseSeniorGoalkeeper(sSquad, p, working.currentRound, working.season).allowed) return false;
+      if (
+        !evaluateGoalkeeperProtectionAfterMove({
+          currentSquad: sSquad,
+          outgoingPlayer: p,
+          currentRound: working.currentRound,
+          currentSeason: working.season,
+          requirePreferredDepth: true,
+        }).allowed
+      ) return false;
       return true;
     });
 
@@ -1921,7 +1939,7 @@ export function advanceAutonomousMarketRound(
       const buyer = working.clubs[buyerId];
       const buyerStrat = nextStrategies[buyerId];
       const buyerSquad = seniorByClub.get(buyerId) || [];
-      if (!buyer || !buyerStrat || buyerSquad.length >= 24 || buyerStrat.needs.length === 0) continue;
+      if (!buyer || !buyerStrat || buyerSquad.length >= MAX_AI_SQUAD_FOR_BUY || buyerStrat.needs.length === 0) continue;
 
       const primaryNeed = buyerStrat.needs[0];
 
@@ -1943,10 +1961,17 @@ export function advanceAutonomousMarketRound(
             const sClub = cand.clubId ? working.clubs[cand.clubId] : null;
             if (!sClub) return false;
             const sSquad = seniorByClub.get(sClub.id) || [];
-            if (sSquad.length <= 18) return false;
-            if (cand.position === 'GOL' && sSquad.filter((g) => g.position === 'GOL').length <= 2) return false;
+            if (sSquad.length <= MIN_PROFESSIONAL_SQUAD_SIZE) return false;
             if (!canClubReleaseSeniorPlayer(sSquad, cand, working.currentRound, working.season).allowed) return false;
-            if (!canClubReleaseSeniorGoalkeeper(sSquad, cand, working.currentRound, working.season).allowed) return false;
+            if (
+              !evaluateGoalkeeperProtectionAfterMove({
+                currentSquad: sSquad,
+                outgoingPlayer: cand,
+                currentRound: working.currentRound,
+                currentSeason: working.season,
+                requirePreferredDepth: true,
+              }).allowed
+            ) return false;
             return true;
           })
           .sort((a, b) => {
@@ -2038,7 +2063,7 @@ export function advanceAutonomousMarketRound(
               }
 
               // If seller lost an important starter, queue coherent replacement target!
-              if (sellerIsStarter && sellerSquad.length <= 21) {
+              if (sellerIsStarter && sellerSquad.length <= AI_STARTER_REPLACEMENT_TRIGGER_MAX_SQUAD) {
                 const updatedSeller = working.clubs[seller.id];
                 nextReplacements = registerReplacementTarget(
                   nextReplacements,
@@ -2097,7 +2122,7 @@ export function advanceAutonomousMarketRound(
       }
 
       // Attempt AI-to-AI loan if club is financially pressured or looking for developmental/depth reinforcement
-      if (aiLoansThisRound < maxAiLoansPerRound && buyerSquad.length < 22) {
+      if (aiLoansThisRound < maxAiLoansPerRound && buyerSquad.length < MAX_PROFESSIONAL_SQUAD_FOR_LOAN) {
         const loanCand = sellerPool.find((cand) => {
           if (cand.clubId === buyerId || movedThisRoundPlayerIds.has(cand.id)) return false;
           if (positionToSector(cand.position) !== primaryNeed.sector) return false;
@@ -2450,11 +2475,11 @@ export function respondToIncomingOffer(
   const userSeniors = Object.values(working.players).filter(
     (p) => p.clubId === userClub.id && isSeniorSquadPlayer(p),
   );
-  if (userSeniors.length <= 16) {
+  if (userSeniors.length <= MIN_PROFESSIONAL_SQUAD_SIZE) {
     return {
       state: working,
       ok: false,
-      message: 'Elenco no limite mínimo operacional (16 atletas). Contrate antes de liberar mais jogadores.',
+      message: `Elenco no limite mínimo operacional (${MIN_PROFESSIONAL_SQUAD_SIZE} atletas). Contrate antes de liberar mais jogadores.`,
     };
   }
   const userReleaseCheck = canClubReleaseSeniorPlayer(
@@ -2470,12 +2495,13 @@ export function respondToIncomingOffer(
       message: `Não é possível liberar ${player.name}: o elenco ficaria com apenas ${userReleaseCheck.eligibleAfter} profissionais aptos a jogar (mínimo: 11).`,
     };
   }
-  const userGkReleaseCheck = canClubReleaseSeniorGoalkeeper(
-    userSeniors,
-    player,
-    working.currentRound,
-    working.season,
-  );
+  const userGkReleaseCheck = evaluateGoalkeeperProtectionAfterMove({
+    currentSquad: userSeniors,
+    outgoingPlayer: player,
+    currentRound: working.currentRound,
+    currentSeason: working.season,
+    requirePreferredDepth: false,
+  });
   if (!userGkReleaseCheck.allowed) {
     return {
       state: working,

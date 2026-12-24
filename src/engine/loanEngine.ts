@@ -33,11 +33,16 @@ import {
 import { createEcosystemNewsArticle, prependNewsArticles } from './newsEngine';
 import {
   autoPickBestLineup,
-  canClubReleaseSeniorGoalkeeper,
   canClubReleaseSeniorPlayer,
 } from './tacticsEngine';
 import { canExecuteMarketOperation } from './transferWindowRules';
 import { isPlayerActive, isSeniorSquadPlayer } from './worldPopulationEngine';
+import {
+  evaluateGoalkeeperProtectionAfterMove,
+  MAX_PROFESSIONAL_SQUAD_FOR_LOAN,
+  MIN_PROFESSIONAL_SQUAD_SIZE,
+  PREFERRED_MIN_GOALKEEPERS,
+} from './squadMinimumRule';
 
 function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
@@ -451,11 +456,10 @@ export function evaluateLoanProposal(params: {
     (p) => p.clubId === targetClub.id && isSeniorSquadPlayer(p),
   );
 
-  const minOriginFloor = direction === 'out' ? 14 : 17;
-  if (originSquad.length <= minOriginFloor) {
+  if (originSquad.length <= MIN_PROFESSIONAL_SQUAD_SIZE) {
     return {
       accepted: false,
-      reason: `${originClub.shortName} não pode emprestar com elenco reduzido (${originSquad.length}/${minOriginFloor + 1}+ atletas necessários).`,
+      reason: `${originClub.shortName} não pode emprestar com elenco no limite mínimo (${originSquad.length}/${MIN_PROFESSIONAL_SQUAD_SIZE + 1}+ atletas necessários).`,
       relationshipLabel,
     };
   }
@@ -472,33 +476,27 @@ export function evaluateLoanProposal(params: {
       relationshipLabel,
     };
   }
-  if (
-    player.position === 'GOL' &&
-    originSquad.filter((p) => p.position === 'GOL').length <= 2
-  ) {
-    return {
-      accepted: false,
-      reason: `${originClub.shortName} precisa manter ao menos 2 goleiros no elenco principal.`,
-      relationshipLabel,
-    };
-  }
-  const gkReleaseCheck = canClubReleaseSeniorGoalkeeper(
-    originSquad,
-    player,
-    state.currentRound,
-    state.season,
-  );
+  const gkReleaseCheck = evaluateGoalkeeperProtectionAfterMove({
+    currentSquad: originSquad,
+    outgoingPlayer: player,
+    currentRound: state.currentRound,
+    currentSeason: state.season,
+    requirePreferredDepth: true,
+  });
   if (!gkReleaseCheck.allowed) {
     return {
       accepted: false,
-      reason: `${originClub.shortName} não pode emprestar ${player.name}: o elenco ficaria sem goleiro apto a jogar (mínimo: 1).`,
+      reason:
+        gkReleaseCheck.reason === 'below_preferred_depth'
+          ? `${originClub.shortName} precisa manter ao menos ${PREFERRED_MIN_GOALKEEPERS} goleiros no elenco principal.`
+          : `${originClub.shortName} não pode emprestar ${player.name}: o elenco ficaria sem goleiro apto a jogar (mínimo: 1).`,
       relationshipLabel,
     };
   }
-  if (targetSquad.length >= 26) {
+  if (targetSquad.length >= MAX_PROFESSIONAL_SQUAD_FOR_LOAN) {
     return {
       accepted: false,
-      reason: `O elenco do ${targetClub.name} já atingiu o limite máximo para receber empréstimos.`,
+      reason: `O elenco do ${targetClub.name} já atingiu o limite máximo para receber empréstimos (${MAX_PROFESSIONAL_SQUAD_FOR_LOAN} atletas).`,
       relationshipLabel,
     };
   }
@@ -882,11 +880,11 @@ export function executeLoanAgreement(params: {
   const targetSquadBefore = Object.values(migrated.players).filter(
     (p) => p.clubId === targetClub.id && isSeniorSquadPlayer(p),
   );
-  if (originSquadBefore.length <= 14) {
+  if (originSquadBefore.length <= MIN_PROFESSIONAL_SQUAD_SIZE) {
     return {
       state: migrated,
       ok: false,
-      message: `${originClub.shortName} não possui elenco suficiente para emprestar.`,
+      message: `${originClub.shortName} não pode emprestar: o elenco precisa manter ao menos ${MIN_PROFESSIONAL_SQUAD_SIZE} profissionais.`,
     };
   }
   const execReleaseCheck = canClubReleaseSeniorPlayer(
@@ -902,34 +900,28 @@ export function executeLoanAgreement(params: {
       message: `${originClub.shortName} não pode emprestar ${player.name}: o elenco ficaria com apenas ${execReleaseCheck.eligibleAfter} profissionais aptos a jogar (mínimo: 11).`,
     };
   }
-  if (
-    player.position === 'GOL' &&
-    originSquadBefore.filter((p) => p.position === 'GOL').length <= 2
-  ) {
-    return {
-      state: migrated,
-      ok: false,
-      message: `${originClub.shortName} precisa manter ao menos 2 goleiros no elenco.`,
-    };
-  }
-  const execGkReleaseCheck = canClubReleaseSeniorGoalkeeper(
-    originSquadBefore,
-    player,
-    migrated.currentRound,
-    migrated.season,
-  );
+  const execGkReleaseCheck = evaluateGoalkeeperProtectionAfterMove({
+    currentSquad: originSquadBefore,
+    outgoingPlayer: player,
+    currentRound: migrated.currentRound,
+    currentSeason: migrated.season,
+    requirePreferredDepth: true,
+  });
   if (!execGkReleaseCheck.allowed) {
     return {
       state: migrated,
       ok: false,
-      message: `${originClub.shortName} não pode emprestar ${player.name}: o elenco ficaria sem goleiro apto a jogar.`,
+      message:
+        execGkReleaseCheck.reason === 'below_preferred_depth'
+          ? `${originClub.shortName} precisa manter ao menos ${PREFERRED_MIN_GOALKEEPERS} goleiros no elenco.`
+          : `${originClub.shortName} não pode emprestar ${player.name}: o elenco ficaria sem goleiro apto a jogar.`,
     };
   }
-  if (targetSquadBefore.length >= 27) {
+  if (targetSquadBefore.length >= MAX_PROFESSIONAL_SQUAD_FOR_LOAN) {
     return {
       state: migrated,
       ok: false,
-      message: `${targetClub.name} atingiu o limite máximo do elenco.`,
+      message: `${targetClub.name} atingiu o limite máximo do elenco para empréstimos (${MAX_PROFESSIONAL_SQUAD_FOR_LOAN} atletas).`,
     };
   }
 

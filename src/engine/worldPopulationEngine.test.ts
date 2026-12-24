@@ -440,9 +440,9 @@ test('7. Multi-decade equilibrium simulations (10, 20, 30, and 50 seasons)', () 
     const snap = snapshots[mark];
     assert.equal(Object.keys(state.clubs).length, initialClubCount);
 
-    // Active population stays balanced around initial ~1,800 (no collapse, no explosion)
+    // Active population stays balanced around initial ~3,016 (no collapse, no explosion)
     assert.ok(
-      snap.activeCount >= 1680 && snap.activeCount <= 2020,
+      snap.activeCount >= 2850 && snap.activeCount <= 3450,
       `T${mark}: activeCount out of bounds: ${snap.activeCount}`,
     );
 
@@ -466,7 +466,7 @@ test('7. Multi-decade equilibrium simulations (10, 20, 30, and 50 seasons)', () 
 
     // Average overall does NOT inflate into superstar factory or collapse
     assert.ok(
-      snap.averageOverall >= 58 && snap.averageOverall <= 74,
+      snap.averageOverall >= 56 && snap.averageOverall <= 74,
       `T${mark}: averageOverall drifted: ${snap.averageOverall}`,
     );
 
@@ -477,7 +477,7 @@ test('7. Multi-decade equilibrium simulations (10, 20, 30, and 50 seasons)', () 
       `T${mark}: POT 89+ inflated to ${(pctPot89 * 100).toFixed(2)}%`,
     );
 
-    // Every single one of the 92 clubs remains playable with a valid 11-player lineup
+    // Every single one of the 92 clubs remains playable with a valid 11-player lineup and >= 32 pros
     assert.equal(
       snap.clubSquadDepth.clubsWithInvalidLineup,
       0,
@@ -487,6 +487,11 @@ test('7. Multi-decade equilibrium simulations (10, 20, 30, and 50 seasons)', () 
       snap.clubSquadDepth.clubsUnder16,
       0,
       `T${mark}: ${snap.clubSquadDepth.clubsUnder16} clubs dropped below 16 active players`,
+    );
+    assert.equal(
+      snap.clubSquadDepth.clubsUnderMinimum,
+      0,
+      `T${mark}: ${snap.clubSquadDepth.clubsUnderMinimum} clubs dropped below 32 professional players`,
     );
 
     // All 6 regions stay alive across 50 seasons

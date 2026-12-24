@@ -22,6 +22,11 @@ import {
 } from '../engine/playerIdentityEngine';
 import { ensurePlayerPhysicalProfile } from '../engine/injuryEngine';
 import {
+  CORE_SQUAD_POSITION_TEMPLATE,
+  DEPTH_SQUAD_POSITION_TEMPLATE,
+  PROFESSIONAL_SQUAD_POSITION_TEMPLATE,
+} from '../engine/squadMinimumRule';
+import {
   BRAZILIAN_CLUB_SEEDS,
   ClubSeed,
   CONMEBOL_CLUB_SEEDS,
@@ -1003,17 +1008,7 @@ export function calculateWeeklyWage(overall: number): number {
   return Math.max(5_000, Math.round(raw / 500) * 500);
 }
 
-export const SQUAD_POSITION_TEMPLATE: Position[] = [
-  'GOL', 'GOL',
-  'ZAG', 'ZAG', 'ZAG', 'ZAG',
-  'LD', 'LD',
-  'LE', 'LE',
-  'VOL', 'VOL',
-  'MC', 'MC',
-  'MEI',
-  'PD', 'PE',
-  'ATA', 'ATA',
-];
+export const SQUAD_POSITION_TEMPLATE: Position[] = PROFESSIONAL_SQUAD_POSITION_TEMPLATE;
 
 function computeClubInitialFinances(seed: ClubSeed, totalWeeklyWages: number) {
   if (seed.leagueId === 'br_d') {
@@ -1177,33 +1172,163 @@ export function generateWorldDatabase(customClub?: CustomClubOptions) {
       filledPositions.set(star.pos, (filledPositions.get(star.pos) || 0) + 1);
     }
 
-    // Fill out the remaining 19-man squad depth with division-balanced procedural specialization
-    const templateRemaining = [...SQUAD_POSITION_TEMPLATE];
+    // Fill out the 32-man professional squad: core 19 first, then 13 complementary depth players.
+    const coreRemaining = [...CORE_SQUAD_POSITION_TEMPLATE];
+    const depthRemaining = [...DEPTH_SQUAD_POSITION_TEMPLATE];
+    let excessStarCount = 0;
     for (const [pos, count] of filledPositions.entries()) {
       for (let c = 0; c < count; c++) {
-        const idx = templateRemaining.indexOf(pos);
-        if (idx >= 0) templateRemaining.splice(idx, 1);
+        const coreIdx = coreRemaining.indexOf(pos);
+        if (coreIdx >= 0) {
+          coreRemaining.splice(coreIdx, 1);
+        } else {
+          const depthIdx = depthRemaining.indexOf(pos);
+          if (depthIdx >= 0) {
+            depthRemaining.splice(depthIdx, 1);
+          } else {
+            excessStarCount += 1;
+          }
+        }
       }
     }
+    while (excessStarCount > 0 && depthRemaining.length > 0) {
+      depthRemaining.pop();
+      excessStarCount -= 1;
+    }
+    while (excessStarCount > 0 && coreRemaining.length > 0) {
+      coreRemaining.pop();
+      excessStarCount -= 1;
+    }
 
-    const minOvr = seed.leagueId === 'br_d' ? 52 : seed.leagueId === 'br_c' ? 56 : seed.leagueId === 'br_b' ? 61 : 65;
-    for (const pos of templateRemaining) {
+    const coreMinOvr =
+      seed.leagueId === 'br_d' ? 52 : seed.leagueId === 'br_c' ? 56 : seed.leagueId === 'br_b' ? 61 : 65;
+    const depthMinOvr =
+      seed.leagueId === 'br_d'
+        ? 46
+        : seed.leagueId === 'br_c'
+          ? 50
+          : seed.leagueId === 'br_b'
+            ? 54
+            : seed.leagueId === 'br_a'
+              ? 58
+              : Math.max(58, seed.baseOvr - 16);
+    const depthMaxOvr = Math.max(depthMinOvr, seed.baseOvr - 3);
+
+    const buildProceduralClubPlayer = (pos: Position, isDepthSlot: boolean): Player => {
       const id = `p_${playerSeq++}`;
       const firstNames = FIRST_NAMES_BY_REGION[seed.region];
       const lastNames = LAST_NAMES_BY_REGION[seed.region];
       const nats = NATIONALITIES_BY_REGION[seed.region];
       const name = `${firstNames[Math.floor(rand() * firstNames.length)]} ${lastNames[Math.floor(rand() * lastNames.length)]}`;
       const nat = rand() < 0.84 ? seed.country : nats[Math.floor(rand() * nats.length)];
-      const age = 18 + Math.floor(rand() * 15);
+
+      let age: number;
+      if (isDepthSlot) {
+        const ageRoll = rand();
+        age =
+          ageRoll < 0.55
+            ? 18 + Math.floor(rand() * 6) // 18-23 young pros / prospects
+            : ageRoll < 0.85
+              ? 24 + Math.floor(rand() * 4) // 24-27 rotation backups
+              : 28 + Math.floor(rand() * 4); // 28-31 experienced reserves
+      } else {
+        age = 18 + Math.floor(rand() * 15);
+      }
+
       const sampled = sampleProceduralPlayerLevel(leagueTier, age, rand);
+      let targetLevel: number;
+      let ovr: number;
+      let pot: number;
+
+      if (isDepthSlot) {
+        const depthPenalty = 4 + Math.floor(rand() * 7); // 4-10 below starter baseline
+        targetLevel = Math.max(
+          depthMinOvr,
+          Math.min(
+            depthMaxOvr,
+            Math.round((seed.baseOvr - depthPenalty) * 0.72 + sampled.level * 0.28),
+          ),
+        );
+        const attrs = generateSpecializedAttributes(pos, targetLevel, rand);
+        ovr = Math.max(
+          depthMinOvr,
+          Math.min(depthMaxOvr + 1, computeHiddenOverallFromAttributes(pos, attrs)),
+        );
+        const rawHeadroom =
+          age <= 21
+            ? 3 + Math.floor(rand() * 11) // young reserve can still develop
+            : age <= 24
+              ? 1 + Math.floor(rand() * 6)
+              : Math.floor(rand() * 3);
+        const rareHighCeiling = age <= 21 && rand() < 0.08 ? 4 + Math.floor(rand() * 5) : 0;
+        pot = Math.max(ovr, Math.min(90, ovr + rawHeadroom + rareHighCeiling));
+        const playingProfile = inferPlayingProfile(pos, attrs);
+        const { secondaryPositions, positionFamiliarity } = derivePositionalIdentity(
+          pos,
+          attrs,
+          rand,
+        );
+        const { personality, specialTraits, ambition } = generateCoherentPersonalityAndTraits({
+          age,
+          hiddenLevel: ovr,
+          potential: pot,
+          position: pos,
+          attributes: attrs,
+          isHomegrown: age <= 21 && rand() < 0.45,
+          leagueTier,
+          rng: rand,
+        });
+        const value = calculateMarketValue(ovr, pot, age);
+        const wage = calculateWeeklyWage(ovr);
+
+        return {
+          id,
+          name,
+          nationality: nat,
+          region: seed.region,
+          age,
+          position: pos,
+          secondaryPositions,
+          positionFamiliarity,
+          playingProfile,
+          overall: ovr,
+          potential: pot,
+          marketValue: value,
+          wage,
+          contractYears: 1 + Math.floor(rand() * 3),
+          morale: 68 + Math.floor(rand() * 20),
+          fitness: 88 + Math.floor(rand() * 12),
+          form: [6.2, 6.4, 6.5, 6.3, 6.6],
+          attributes: attrs,
+          role: mapProfileToTacticalRole(playingProfile, pos),
+          trait: specialTraits[0],
+          specialTraits,
+          personality,
+          ambition,
+          physicalProfile: ensurePlayerPhysicalProfile({
+            id,
+            age,
+            position: pos,
+            specialTraits,
+          }),
+          clubId: seed.id,
+          isTransferListed: rand() < 0.12,
+          careerStatus: 'active',
+          originType: 'initial_world',
+          generatedSeason: 1,
+          seasonStats: emptySeasonStats(),
+          careerHistory: [],
+        };
+      }
+
       // Anchor smoothly around club base level while preserving genuine spread & outliers
-      const targetLevel = Math.max(
-        minOvr,
+      targetLevel = Math.max(
+        coreMinOvr,
         Math.min(87, Math.round(seed.baseOvr * 0.62 + sampled.level * 0.38)),
       );
       const attrs = generateSpecializedAttributes(pos, targetLevel, rand);
-      const ovr = Math.max(minOvr, Math.min(88, computeHiddenOverallFromAttributes(pos, attrs)));
-      const pot = Math.max(ovr, sampled.potential);
+      ovr = Math.max(coreMinOvr, Math.min(88, computeHiddenOverallFromAttributes(pos, attrs)));
+      pot = Math.max(ovr, sampled.potential);
       const playingProfile = inferPlayingProfile(pos, attrs);
       const { secondaryPositions, positionFamiliarity } = derivePositionalIdentity(
         pos,
@@ -1223,7 +1348,7 @@ export function generateWorldDatabase(customClub?: CustomClubOptions) {
       const value = calculateMarketValue(ovr, pot, age);
       const wage = calculateWeeklyWage(ovr);
 
-      const player: Player = {
+      return {
         id,
         name,
         nationality: nat,
@@ -1261,7 +1386,16 @@ export function generateWorldDatabase(customClub?: CustomClubOptions) {
         seasonStats: emptySeasonStats(),
         careerHistory: [],
       };
-      players[id] = player;
+    };
+
+    for (const pos of coreRemaining) {
+      const player = buildProceduralClubPlayer(pos, false);
+      players[player.id] = player;
+      clubPlayers.push(player);
+    }
+    for (const pos of depthRemaining) {
+      const player = buildProceduralClubPlayer(pos, true);
+      players[player.id] = player;
       clubPlayers.push(player);
     }
 

@@ -430,8 +430,23 @@ test('13. unavailableRoundsRemaining decrements strictly after played match roun
   );
   assert.equal(isPlayerUnavailableBehaviorally(state.players[starterId]), true);
 
-  // Round 2: player misses 2nd match, counter clears to undefined (0)
-  state = advanceRoundAndSimulateOthers(state);
+  // Advance until the club actually plays its 2nd match (skipping idle/bye rounds after knockout elimination)
+  let safety = 0;
+  while (safety < 6 && isPlayerUnavailableBehaviorally(state.players[starterId])) {
+    const prevRound = state.currentRound;
+    const hadMatch = state.fixtures.some(
+      (f) => f.round === prevRound && (f.homeClubId === club.id || f.awayClubId === club.id),
+    );
+    state = advanceRoundAndSimulateOthers(state);
+    if (!hadMatch) {
+      assert.equal(
+        state.players[starterId].behavior?.personalLife.activeEffect?.unavailableRoundsRemaining,
+        1,
+        `Idle round ${prevRound} without a fixture must NOT decrement unavailableRoundsRemaining`,
+      );
+    }
+    safety++;
+  }
   assert.equal(isPlayerUnavailableBehaviorally(state.players[starterId]), false);
 });
 

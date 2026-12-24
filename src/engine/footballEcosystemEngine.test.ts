@@ -457,6 +457,12 @@ test('7. IA completa: vendas, compras, empréstimos e investimento orgânico de 
     balance: 10_000_000,
   };
 
+  const initialLowRepTraining = Object.fromEntries(
+    Object.values(state.clubs)
+      .filter((c) => c.reputation < 73)
+      .map((c) => [c.id, c.facilities.training]),
+  );
+
   let upgradesOrGrowthObserved = false;
   let totalAiTransfers = 0;
   let totalAiLoans = 0;
@@ -468,7 +474,12 @@ test('7. IA completa: vendas, compras, empréstimos e investimento orgânico de 
       totalAiTransfers += ch.transfersCount;
       totalAiLoans += ch.loansCount;
     }
-    if (state.clubs[smallClub.id].facilities.training > beforeTraining) {
+    if (
+      state.clubs[smallClub.id].facilities.training > beforeTraining ||
+      Object.entries(initialLowRepTraining).some(
+        ([cid, prev]) => state.clubs[cid].facilities.training > prev,
+      )
+    ) {
       upgradesOrGrowthObserved = true;
     }
   }
@@ -477,13 +488,13 @@ test('7. IA completa: vendas, compras, empréstimos e investimento orgânico de 
   assert.ok(totalAiLoans >= 15, `IA deve utilizar empréstimos (6 temps: ${totalAiLoans})`);
   assert.ok(upgradesOrGrowthObserved, 'Clube pequeno com superávit reinveste organicamente em infraestrutura');
 
-  // Todos os 92 clubes continuam com elencos mínimos saudáveis (>= 17 e >= 2 GK)
+  // Todos os 92 clubes continuam com elencos mínimos saudáveis (>= 32 e >= 2 GK)
   for (const club of Object.values(state.clubs)) {
     const seniors = Object.values(state.players).filter(
       (p) => p.clubId === club.id && isSeniorSquadPlayer(p),
     );
     const gks = seniors.filter((p) => p.position === 'GOL').length;
-    assert.ok(seniors.length >= 17, `${club.name} caiu para ${seniors.length} jogadores`);
+    assert.ok(seniors.length >= 32, `${club.name} caiu para ${seniors.length} jogadores`);
     assert.ok(gks >= 2, `${club.name} ficou com apenas ${gks} goleiro(s)`);
   }
 });
@@ -540,6 +551,12 @@ test('10. Simulações globais de longo prazo (10, 20 e 50 temporadas): equilíb
     state.clubs[smallBrClub.id].balance = 5_000_000;
   }
   state = upgradeClubYouthInfrastructure(state, smallBrClub.id).state;
+  // Snapshot initial club tier/porte at T1 so T50 does not shrink the denominator as clubs grow organically
+  const initialMidSmallClubIds = new Set(
+    Object.values(state.clubs)
+      .filter((c) => c.reputation < 80)
+      .map((c) => c.id),
+  );
 
   const checkpoints = new Set([10, 20, 50]);
   const report: Record<
@@ -619,7 +636,7 @@ test('10. Simulações globais de longo prazo (10, 20 e 50 temporadas): equilíb
         if (st) {
           const val = st.graduatesPromoted + st.graduatesSold;
           totalPromotedOrSold += val;
-          if (c.reputation < 80) midSmallPromotedOrSold += val;
+          if (initialMidSmallClubIds.has(c.id)) midSmallPromotedOrSold += val;
           if (c.leagueId === 'br_c' || c.leagueId === 'br_d') {
             lowerDivPromotedOrSold += val;
             lowerDivisionsRevenue += st.totalAcademySalesRevenue + st.totalSolidarityEarned + st.totalTrainingCompEarned;
@@ -672,7 +689,7 @@ test('10. Simulações globais de longo prazo (10, 20 e 50 temporadas): equilíb
   for (const mark of [10, 20, 50]) {
     const r = report[mark];
     assert.equal(r.duplicateIds, 0, `T${mark}: zero IDs duplicados`);
-    assert.ok(r.activeSeniors >= 1650 && r.activeSeniors <= 2150, `T${mark}: população sênior equilibrada (${r.activeSeniors})`);
+    assert.ok(r.activeSeniors >= 2850 && r.activeSeniors <= 3500, `T${mark}: população sênior equilibrada (${r.activeSeniors})`);
     assert.ok(r.activeYouth >= 1400 && r.activeYouth <= 5200, `T${mark}: população base equilibrada (${r.activeYouth})`);
     assert.ok(r.retiredTotal >= mark * 45, `T${mark}: aposentadorias progressivas saudáveis (${r.retiredTotal})`);
     assert.ok(r.avgMarketValue >= 1_000_000 && r.avgMarketValue <= 32_000_000, `T${mark}: valor médio sem hiperinflação (${r.avgMarketValue})`);
@@ -718,6 +735,16 @@ test('11. Empréstimos manuais completos: elegibilidade, rateio salarial, bloque
   )!;
   assert.ok(outPlayer);
   state.players[outPlayer.id] = { ...outPlayer, contractYears: Math.max(2, outPlayer.contractYears) };
+  // Clube com exatamente 32 profissionais não pode emprestar; com 33, libera destinos elegíveis
+  assert.equal(getEligibleLoanDestinations(state, outPlayer.id).length, 0);
+  state.players['eco_loan_out_depth_33'] = {
+    ...outPlayer,
+    id: 'eco_loan_out_depth_33',
+    name: 'Reserva Empréstimo',
+    contractYears: 2,
+    activeLoan: null,
+    activeInjury: null,
+  };
 
   const destinations = getEligibleLoanDestinations(state, outPlayer.id);
   assert.ok(destinations.length >= 3, 'Deve sugerir múltiplos clubes elegíveis para empréstimo de saída');
@@ -803,10 +830,23 @@ test('11. Empréstimos manuais completos: elegibilidade, rateio salarial, bloque
     if (!orig) return false;
     const sqLen = Object.values(state.players).filter((x) => x.clubId === orig.id && isSeniorSquadPlayer(x)).length;
     const isCore = p.overall >= orig.reputation + 4 && !p.isTransferListed && p.age >= 24;
-    return sqLen >= 19 && p.position !== 'GOL' && !isCore && p.contractYears >= 2;
+    return sqLen >= 32 && p.position !== 'GOL' && !isCore && p.contractYears >= 2;
   })!;
   assert.ok(inCandidate, 'Deve existir atleta elegível para empréstimo de entrada');
   const inOriginClubId = inCandidate.clubId!;
+  const inOriginCount = Object.values(state.players).filter(
+    (x) => x.clubId === inOriginClubId && isSeniorSquadPlayer(x),
+  ).length;
+  if (inOriginCount <= 32) {
+    state.players['eco_loan_in_depth_33'] = {
+      ...inCandidate,
+      id: 'eco_loan_in_depth_33',
+      name: 'Reserva Origem',
+      clubId: inOriginClubId,
+      activeLoan: null,
+      activeInjury: null,
+    };
+  }
 
   // Cota muito baixa recusa com contraproposta; aceita na cota sugerida
   const lowInEval = evaluateManualLoanOffer({

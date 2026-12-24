@@ -1,7 +1,14 @@
 import type { Club, GameState, Player } from '../types/game';
 import { clamp } from './playerIdentityEngine';
-import { canClubReleaseSeniorGoalkeeper, canClubReleaseSeniorPlayer } from './tacticsEngine';
+import { canClubReleaseSeniorPlayer } from './tacticsEngine';
 import { isSeniorSquadPlayer } from './worldPopulationEngine';
+import {
+  evaluateGoalkeeperProtectionAfterMove,
+  LOAN_ROOM_SCORE_REFERENCE,
+  LOAN_SPACE_GUARANTEED_THRESHOLD,
+  MAX_PROFESSIONAL_SQUAD_FOR_LOAN,
+  MIN_PROFESSIONAL_SQUAD_SIZE,
+} from './squadMinimumRule';
 
 export interface EligibleLoanDestination {
   club: Club;
@@ -29,17 +36,20 @@ export function getEligibleLoanDestinations(
   const originSquad = Object.values(state.players).filter(
     (p) => p.clubId === originClub.id && isSeniorSquadPlayer(p),
   );
-  if (originSquad.length <= 14) return [];
+  if (originSquad.length <= MIN_PROFESSIONAL_SQUAD_SIZE) return [];
   if (
     !canClubReleaseSeniorPlayer(originSquad, player, state.currentRound, state.season).allowed
   ) {
     return [];
   }
   if (
-    player.position === 'GOL' &&
-    (originSquad.filter((p) => p.position === 'GOL').length <= 2 ||
-      !canClubReleaseSeniorGoalkeeper(originSquad, player, state.currentRound, state.season)
-        .allowed)
+    !evaluateGoalkeeperProtectionAfterMove({
+      currentSquad: originSquad,
+      outgoingPlayer: player,
+      currentRound: state.currentRound,
+      currentSeason: state.season,
+      requirePreferredDepth: true,
+    }).allowed
   ) {
     return [];
   }
@@ -61,7 +71,7 @@ export function getEligibleLoanDestinations(
   for (const c of Object.values(state.clubs)) {
     if (c.id === originClub.id || c.leagueId === 'conmebol_ext') continue;
     const squad = squadsByClub.get(c.id) || [];
-    if (squad.length >= 26) continue;
+    if (squad.length >= MAX_PROFESSIONAL_SQUAD_FOR_LOAN) continue;
     if (c.balance < player.wage * 6) continue;
 
     const samePosCount = squad.filter((x) => x.position === player.position).length;
@@ -80,7 +90,7 @@ export function getEligibleLoanDestinations(
       player.overall >= avgPosOvr - 2 && c.reputation <= originClub.reputation + 6
         ? 12 - Math.abs(c.reputation - (player.overall - 2)) * 0.4
         : 0;
-    const squadRoomScore = Math.max(0, 24 - squad.length) * 1.4;
+    const squadRoomScore = Math.max(0, LOAN_ROOM_SCORE_REFERENCE - squad.length) * 1.4;
     const fitScore =
       (hasInterest ? 14 : 0) + posNeed * 9 + tierFit + squadRoomScore;
 
@@ -106,7 +116,7 @@ export function getEligibleLoanDestinations(
     if (hasInterest) reason = 'Monitorou o atleta na última janela';
     else if (posNeed > 0) reason = `Carência na posição (${player.position})`;
     else if (player.overall >= avgPosOvr + 2) reason = 'Reforço técnico imediato';
-    else if (squad.length <= 19) reason = 'Espaço garantido no grupo';
+    else if (squad.length <= LOAN_SPACE_GUARANTEED_THRESHOLD) reason = 'Espaço garantido no grupo';
 
     results.push({
       club: c,

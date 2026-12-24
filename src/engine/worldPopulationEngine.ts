@@ -40,7 +40,25 @@ import {
   isSeniorSquadPlayer,
   isYouthAcademyPlayer,
 } from './playerEligibility';
+import {
+  computeProfessionalSquadDeficits,
+  countClubProfessionalPlayers,
+  getClubProfessionalSquad,
+  isClubProfessionalPlayer,
+  MIN_PROFESSIONAL_SQUAD_SIZE,
+  PROFESSIONAL_SQUAD_POSITION_DISTRIBUTION,
+  PROFESSIONAL_SQUAD_POSITION_TEMPLATE,
+} from './squadMinimumRule';
 export { isPlayerActive, isSeniorSquadPlayer, isYouthAcademyPlayer };
+export {
+  computeProfessionalSquadDeficits,
+  countClubProfessionalPlayers,
+  getClubProfessionalSquad,
+  isClubProfessionalPlayer,
+  MIN_PROFESSIONAL_SQUAD_SIZE,
+  PROFESSIONAL_SQUAD_POSITION_DISTRIBUTION,
+  PROFESSIONAL_SQUAD_POSITION_TEMPLATE,
+};
 
 export const DEFAULT_WORLD_SEED = 20260712;
 
@@ -187,19 +205,6 @@ const COUNTRY_TO_REGION: Record<string, ScoutingRegion> = {
   México: 'América do Norte',
 };
 
-const ALL_POSITIONS: Position[] = [
-  'GOL',
-  'ZAG',
-  'LD',
-  'LE',
-  'VOL',
-  'MC',
-  'MEI',
-  'PD',
-  'PE',
-  'ATA',
-];
-
 function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
 }
@@ -286,6 +291,10 @@ export interface GenerateProceduralPlayerParams {
   youthCategory?: YouthCategoryId;
   youthOriginSource?: YouthOriginSource;
   youthContractType?: YouthContractType;
+  /** When true, generates a realistic backup/depth player instead of a starter-level roll. */
+  isSquadDepth?: boolean;
+  /** Optional upper OVR ceiling applied when anchoring depth players to a club's current squad. */
+  maxOverallOverride?: number;
   rng: () => number;
 }
 
@@ -309,6 +318,8 @@ export function generateProceduralPlayer(params: GenerateProceduralPlayerParams)
     youthCategory,
     youthOriginSource,
     youthContractType,
+    isSquadDepth = false,
+    maxOverallOverride,
     rng,
   } = params;
 
@@ -390,7 +401,13 @@ export function generateProceduralPlayer(params: GenerateProceduralPlayerParams)
     targetOvr += 2 + Math.round(rng() * 2);
   }
 
-  targetOvr = clamp(Math.round(targetOvr), 42, 80);
+  if (isSquadDepth) {
+    targetOvr -= 2 + Math.round(rng() * 4);
+  }
+
+  const effectiveMaxOvr =
+    maxOverallOverride !== undefined ? clamp(Math.round(maxOverallOverride), 42, 82) : 80;
+  targetOvr = clamp(Math.round(targetOvr), 42, effectiveMaxOvr);
   targetPot = clamp(Math.round(targetPot), targetOvr, 95);
 
   // Reuse worldDatabase.ts buildAttributesForPosition directly + subtle regional tilt
@@ -399,7 +416,11 @@ export function generateProceduralPlayer(params: GenerateProceduralPlayerParams)
 
   // Keep overall coherent with generated attributes while staying inside realistic tier bounds
   const computedOvr = computeHiddenOverallFromAttributes(position, attrs);
-  const overall = clamp(Math.round(targetOvr * 0.55 + computedOvr * 0.45), 42, 82);
+  const overall = clamp(
+    Math.round(targetOvr * 0.55 + computedOvr * 0.45),
+    42,
+    maxOverallOverride !== undefined ? effectiveMaxOvr : 82,
+  );
   const potential = clamp(Math.max(overall, targetPot), overall, 95);
 
   const playingProfile = inferPlayingProfile(position, attrs);
@@ -780,66 +801,197 @@ function evolveAndAgeSinglePlayer(
   };
 }
 
-function computeClubPositionDeficits(activeSquad: Player[], targetSize: number): Position[] {
-  const counts: Record<Position, number> = {
-    GOL: 0,
-    ZAG: 0,
-    LD: 0,
-    LE: 0,
-    VOL: 0,
-    MC: 0,
-    MEI: 0,
-    PD: 0,
-    PE: 0,
-    ATA: 0,
-  };
-  for (const p of activeSquad) {
-    counts[p.position] = (counts[p.position] || 0) + 1;
+function allocateUniqueGeneratedPlayerId(
+  season: number,
+  startSeq: number,
+  existingPlayers: Record<string, Player>,
+): { id: string; nextSeq: number } {
+  let seq = Math.max(1, startSeq);
+  let candidate = `p_gen_s${season}_${seq}`;
+  while (existingPlayers[candidate]) {
+    seq += 1;
+    candidate = `p_gen_s${season}_${seq}`;
+  }
+  return { id: candidate, nextSeq: seq + 1 };
+}
+
+function computeDepthOverallCeiling(club: Club, squad: readonly Player[], leagueTier: number): number {
+  if (squad.length > 0) {
+    let ovrSum = 0;
+    for (let i = 0; i < squad.length; i++) {
+      ovrSum += squad[i].overall;
+    }
+    const avgOvr = ovrSum / squad.length;
+    return clamp(Math.round(avgOvr - 2), 48, 74);
+  }
+  if (leagueTier >= 4) return 56;
+  if (leagueTier === 3) return 60;
+  if (leagueTier === 2) return 65;
+  return clamp(Math.round(club.reputation - 10), 62, 74);
+}
+
+export interface EnsureMinimumProfessionalSquadsParams {
+  season: number;
+  worldSeed: number;
+  populationSequence: number;
+  clubs: Record<string, Club>;
+  players: Record<string, Player>;
+  leagues?: League[];
+  minSquadSize?: number;
+  rngSeedTag?: string;
+  originType?: PlayerOriginType;
+  rebuildInvalidLineups?: boolean;
+  initializeInjuryDefaults?: boolean;
+}
+
+export interface EnsureMinimumProfessionalSquadsResult {
+  clubs: Record<string, Club>;
+  players: Record<string, Player>;
+  populationSequence: number;
+  generatedPlayerIds: string[];
+  replenishedClubIds: string[];
+}
+
+/**
+ * Ensures every club has at least `minSquadSize` (default 32) professional players
+ * linked via `clubId` (counting injured, suspended, on-leave, and loaned-in players;
+ * excluding retired and unpromoted youth academy players).
+ *
+ * Strictly idempotent: if every club already meets the minimum, returns input references
+ * untouched with zero players generated and zero sequence increments.
+ */
+export function ensureMinimumProfessionalSquads(
+  params: EnsureMinimumProfessionalSquadsParams,
+): EnsureMinimumProfessionalSquadsResult {
+  const {
+    season,
+    worldSeed,
+    clubs,
+    players,
+    leagues = [],
+    minSquadSize = MIN_PROFESSIONAL_SQUAD_SIZE,
+    rngSeedTag = 'min_squad',
+    originType = 'club_youth_intake',
+    rebuildInvalidLineups = true,
+    initializeInjuryDefaults = false,
+  } = params;
+
+  const clubIdsSorted = Object.keys(clubs).sort();
+  if (clubIdsSorted.length === 0) {
+    return {
+      clubs,
+      players,
+      populationSequence: Math.max(1, params.populationSequence || 1),
+      generatedPlayerIds: [],
+      replenishedClubIds: [],
+    };
   }
 
-  const templateCounts: Record<Position, number> = {
-    GOL: 0,
-    ZAG: 0,
-    LD: 0,
-    LE: 0,
-    VOL: 0,
-    MC: 0,
-    MEI: 0,
-    PD: 0,
-    PE: 0,
-    ATA: 0,
-  };
-  for (const pos of SQUAD_POSITION_TEMPLATE) {
-    templateCounts[pos] += 1;
+  const squadsByClub = new Map<string, Player[]>();
+  for (const clubId of clubIdsSorted) {
+    squadsByClub.set(clubId, []);
   }
-
-  const deficits: Position[] = [];
-  // Always prioritize critical goalkeeper minimum (2 GKs)
-  while (counts.GOL + deficits.filter((p) => p === 'GOL').length < 2) {
-    deficits.push('GOL');
-  }
-
-  const neededTotal = Math.max(0, targetSize - activeSquad.length);
-  if (neededTotal === 0 && deficits.length === 0) return [];
-
-  // Fill remaining gaps by biggest deficit against SQUAD_POSITION_TEMPLATE
-  for (const pos of ALL_POSITIONS) {
-    if (pos === 'GOL') continue;
-    const missing = Math.max(0, templateCounts[pos] - counts[pos]);
-    for (let i = 0; i < missing; i++) {
-      deficits.push(pos);
+  for (const pid of Object.keys(players).sort()) {
+    const p = players[pid];
+    if (!p || !p.clubId || !squadsByClub.has(p.clubId)) continue;
+    if (isClubProfessionalPlayer(p, p.clubId)) {
+      squadsByClub.get(p.clubId)!.push(p);
     }
   }
 
-  const finalCount = Math.max(deficits.filter((p) => p === 'GOL').length, neededTotal);
-  const result = deficits.slice(0, finalCount);
-  let fallbackIdx = 0;
-  while (result.length < neededTotal) {
-    const pos = SQUAD_POSITION_TEMPLATE[fallbackIdx % SQUAD_POSITION_TEMPLATE.length];
-    if (pos !== 'GOL') result.push(pos);
-    fallbackIdx++;
+  const clubsBelowMin = clubIdsSorted.filter(
+    (clubId) => (squadsByClub.get(clubId)?.length ?? 0) < minSquadSize,
+  );
+  if (clubsBelowMin.length === 0) {
+    return {
+      clubs,
+      players,
+      populationSequence: Math.max(1, params.populationSequence || 1),
+      generatedPlayerIds: [],
+      replenishedClubIds: [],
+    };
   }
-  return result;
+
+  const leagueById: Record<string, League> = {};
+  for (const lg of leagues) {
+    leagueById[lg.id] = lg;
+  }
+
+  const rng = createSeededRng(`ensure_min_squad_${rngSeedTag}_${worldSeed}_s${season}`);
+  let nextSeq = Math.max(1, params.populationSequence || 1);
+  const nextPlayers: Record<string, Player> = { ...players };
+  let nextClubs: Record<string, Club> = clubs;
+  const generatedPlayerIds: string[] = [];
+
+  for (const clubId of clubsBelowMin) {
+    const club = clubs[clubId];
+    const squad = squadsByClub.get(clubId) ?? [];
+    const leagueTier = leagueById[club.leagueId]?.tier ?? (club.leagueId === 'br_d' ? 4 : club.leagueId === 'br_c' ? 3 : club.leagueId === 'br_b' ? 2 : 1);
+    const deficits = computeProfessionalSquadDeficits(squad, minSquadSize);
+    const maxOverallOverride = computeDepthOverallCeiling(club, squad, leagueTier);
+    const clubRegion = inferClubRegion(club);
+
+    for (const neededPos of deficits) {
+      const intakeRegion =
+        leagueTier === 1 && rng() < 0.14 ? pickWeightedRegion(rng) : clubRegion;
+      const alloc = allocateUniqueGeneratedPlayerId(season, nextSeq, nextPlayers);
+      nextSeq = alloc.nextSeq;
+
+      const generated = generateProceduralPlayer({
+        id: alloc.id,
+        season,
+        region: intakeRegion,
+        position: neededPos,
+        clubId: club.id,
+        clubCountry: intakeRegion === clubRegion ? club.country : undefined,
+        clubReputation: club.reputation,
+        leagueTier,
+        originType,
+        isSquadDepth: true,
+        maxOverallOverride,
+        rng,
+      });
+
+      const finalPlayer: Player = initializeInjuryDefaults
+        ? {
+            ...generated,
+            activeInjury: null,
+            injuryHistory: [],
+          }
+        : generated;
+
+      nextPlayers[finalPlayer.id] = finalPlayer;
+      squad.push(finalPlayer);
+      generatedPlayerIds.push(finalPlayer.id);
+    }
+
+    if (rebuildInvalidLineups) {
+      const activeIdsSet = new Set(squad.map((p) => p.id));
+      const validStarters = club.tactics.starterIds.filter((id) => activeIdsSet.has(id));
+      if (validStarters.length < 11) {
+        const picked = autoPickBestLineup(squad, club.tactics.formation, 1, season);
+        if (nextClubs === clubs) {
+          nextClubs = { ...clubs };
+        }
+        nextClubs[clubId] = {
+          ...club,
+          tactics: {
+            ...club.tactics,
+            starterIds: picked.starterIds,
+            benchIds: picked.benchIds,
+          },
+        };
+      }
+    }
+  }
+
+  return {
+    clubs: nextClubs,
+    players: nextPlayers,
+    populationSequence: nextSeq,
+    generatedPlayerIds,
+    replenishedClubIds: clubsBelowMin,
+  };
 }
 
 export interface AnnualPopulationCycleParams {
@@ -997,18 +1149,19 @@ export function runAnnualWorldPopulationCycle(
     }
   }
 
+  const surplusReleaseFloor = MIN_PROFESSIONAL_SQUAD_SIZE + 1;
   for (const clubId of Object.keys(clubs).sort()) {
     if (clubId === userClubId) continue;
     const squad = activeByClub.get(clubId) || [];
-    if (squad.length <= 20) continue;
+    if (squad.length <= surplusReleaseFloor) continue;
 
-    // Candidate surplus players (never leave < 2 GKs)
+    // Candidate surplus players (never leave < 2 GKs or drop below minimum squad floor)
     const gkCount = squad.filter((p) => p.position === 'GOL').length;
     const sortedWeakest = [...squad].sort((a, b) => a.overall - b.overall);
     let currentGks = gkCount;
     let remainingCount = squad.length;
     for (const candidate of sortedWeakest) {
-      if (remainingCount <= 20) break;
+      if (remainingCount <= surplusReleaseFloor) break;
       if (candidate.activeLoan) continue;
       if (candidate.position === 'GOL' && currentGks <= 2) continue;
       if (candidate.contractYears <= 1 && candidate.age >= 24 && rng() < 0.45) {
@@ -1068,8 +1221,8 @@ export function runAnnualWorldPopulationCycle(
   const availableFreeAgentIds = new Set<string>(freeAgentPool.map((p) => p.id));
 
   const clubIdsSorted = Object.keys(clubs).sort();
-  const TARGET_CLUB_SQUAD_SIZE = 19;
-  const MIN_USER_CLUB_FLOOR = 18;
+  const TARGET_CLUB_SQUAD_SIZE = MIN_PROFESSIONAL_SQUAD_SIZE;
+  const MIN_USER_CLUB_FLOOR = MIN_PROFESSIONAL_SQUAD_SIZE;
 
   for (const clubId of clubIdsSorted) {
     const club = clubs[clubId];
@@ -1077,7 +1230,9 @@ export function runAnnualWorldPopulationCycle(
     const leagueTier = league?.tier ?? 2;
     const squad = activeByClub.get(clubId) || [];
     const targetSize = clubId === userClubId ? MIN_USER_CLUB_FLOOR : TARGET_CLUB_SQUAD_SIZE;
-    const deficits = computeClubPositionDeficits(squad, targetSize);
+    const deficits = computeProfessionalSquadDeficits(squad, targetSize);
+    if (deficits.length === 0) continue;
+    const maxOverallOverride = computeDepthOverallCeiling(club, squad, leagueTier);
 
     for (const neededPos of deficits) {
       // AI clubs try signing compatible active free agents first (~45% chance when available)
@@ -1114,9 +1269,10 @@ export function runAnnualWorldPopulationCycle(
         // Top-tier clubs have a modest realistic international youth intake share (~16%)
         const intakeRegion =
           leagueTier === 1 && rng() < 0.16 ? pickWeightedRegion(rng) : clubRegion;
-        const newId = `p_gen_s${nextSeason}_${nextSeq++}`;
+        const alloc = allocateUniqueGeneratedPlayerId(nextSeason, nextSeq, nextPlayers);
+        nextSeq = alloc.nextSeq;
         const newPlayer = generateProceduralPlayer({
-          id: newId,
+          id: alloc.id,
           season: nextSeason,
           region: intakeRegion,
           position: neededPos,
@@ -1125,11 +1281,13 @@ export function runAnnualWorldPopulationCycle(
           clubReputation: club.reputation,
           leagueTier,
           originType: 'club_youth_intake',
+          isSquadDepth: true,
+          maxOverallOverride,
           rng,
         });
-        nextPlayers[newId] = newPlayer;
+        nextPlayers[newPlayer.id] = newPlayer;
         squad.push(newPlayer);
-        generatedPlayerIds.push(newId);
+        generatedPlayerIds.push(newPlayer.id);
       }
     }
   }
@@ -1138,7 +1296,7 @@ export function runAnnualWorldPopulationCycle(
   const currentActivePlayers = Object.values(nextPlayers).filter(isSeniorSquadPlayer);
   const currentFreeAgentCount = currentActivePlayers.filter((p) => p.clubId === null).length;
 
-  // World baseline target: ~92 clubs * 19 (~1,748) + ~72 free agents = ~1,820 active senior players
+  // World baseline target: ~92 clubs * 32 (~2,944) + ~72 free agents = ~3,016 active senior players
   const TARGET_FREE_AGENTS = 72;
   const TARGET_TOTAL_ACTIVE = clubIdsSorted.length * TARGET_CLUB_SQUAD_SIZE + TARGET_FREE_AGENTS;
 
@@ -1156,10 +1314,11 @@ export function runAnnualWorldPopulationCycle(
   for (let i = 0; i < globalGenerationCount; i++) {
     const region = pickWeightedRegion(rng);
     const pos = SQUAD_POSITION_TEMPLATE[Math.floor(rng() * SQUAD_POSITION_TEMPLATE.length)];
-    const newId = `p_gen_s${nextSeason}_${nextSeq++}`;
+    const alloc = allocateUniqueGeneratedPlayerId(nextSeason, nextSeq, nextPlayers);
+    nextSeq = alloc.nextSeq;
     const originType: PlayerOriginType = rng() < 0.55 ? 'regional_emergence' : 'free_agent_pool';
     const newPlayer = generateProceduralPlayer({
-      id: newId,
+      id: alloc.id,
       season: nextSeason,
       region,
       position: pos,
@@ -1168,8 +1327,8 @@ export function runAnnualWorldPopulationCycle(
       originType,
       rng,
     });
-    nextPlayers[newId] = newPlayer;
-    generatedPlayerIds.push(newId);
+    nextPlayers[newPlayer.id] = newPlayer;
+    generatedPlayerIds.push(newPlayer.id);
   }
 
   // STEP 6: Recompute market values and weekly wages for all active senior players
@@ -1293,6 +1452,7 @@ export interface PopulationSnapshot {
     avg: number;
     max: number;
     clubsUnder16: number;
+    clubsUnderMinimum: number;
     clubsWithInvalidLineup: number;
   };
 }
@@ -1365,6 +1525,7 @@ export function computePopulationSnapshot(
   let maxSquad = 0;
   let totalClubPlayers = 0;
   let clubsUnder16 = 0;
+  let clubsUnderMinimum = 0;
   let clubsWithInvalidLineup = 0;
 
   const clubList = Object.values(clubs);
@@ -1375,6 +1536,7 @@ export function computePopulationSnapshot(
     maxSquad = Math.max(maxSquad, sz);
     totalClubPlayers += sz;
     if (sz < 16) clubsUnder16++;
+    if (sz < MIN_PROFESSIONAL_SQUAD_SIZE) clubsUnderMinimum++;
 
     const activeIds = new Set(squad.map((p) => p.id));
     const validStarters = club.tactics.starterIds.filter((id) => activeIds.has(id));
@@ -1399,6 +1561,7 @@ export function computePopulationSnapshot(
       avg: clubList.length > 0 ? Number((totalClubPlayers / clubList.length).toFixed(2)) : 0,
       max: maxSquad,
       clubsUnder16,
+      clubsUnderMinimum,
       clubsWithInvalidLineup,
     },
   };

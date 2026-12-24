@@ -32,11 +32,14 @@ import {
 import { applyPermanentTransferWithEcosystem, computeClubEffectiveWeeklyWages } from './footballEcosystemEngine';
 import { createConversationNewsArticle, createTransferNewsArticle, prependNewsArticles } from './newsEngine';
 import { canExecuteMarketOperation } from './transferWindowRules';
-import {
-  canClubReleaseSeniorGoalkeeper,
-  canClubReleaseSeniorPlayer,
-} from './tacticsEngine';
+import { canClubReleaseSeniorPlayer } from './tacticsEngine';
 import { computePersonalLifeContractModifiers } from './playerBehaviorCore';
+import {
+  evaluateGoalkeeperProtectionAfterMove,
+  evaluateSquadBalanceAfterMove,
+  MIN_PROFESSIONAL_SQUAD_SIZE,
+  PREFERRED_MIN_GOALKEEPERS,
+} from './squadMinimumRule';
 
 export const NEGOTIATION_SYSTEM_VERSION = 1;
 
@@ -500,12 +503,13 @@ export function validateNegotiationEligibility(
           reason: `${sellingClub?.shortName || 'O clube vendedor'} não pode negociar ${player.name}: ficaria com apenas ${releaseCheck.eligibleAfter} profissionais aptos a jogar (mínimo: 11).`,
         };
       }
-      const gkReleaseCheck = canClubReleaseSeniorGoalkeeper(
-        sellerSquad,
-        player,
-        state.currentRound,
-        state.season,
-      );
+      const gkReleaseCheck = evaluateGoalkeeperProtectionAfterMove({
+        currentSquad: sellerSquad,
+        outgoingPlayer: player,
+        currentRound: state.currentRound,
+        currentSeason: state.season,
+        requirePreferredDepth: false,
+      });
       if (!gkReleaseCheck.allowed) {
         return {
           ok: false,
@@ -536,22 +540,36 @@ export function validateNegotiationEligibility(
   return { ok: true };
 }
 
-export function getEligibleSwapPlayers(state: GameState, sellingClub: Club | null): Player[] {
+export function getEligibleSwapPlayers(
+  state: GameState,
+  sellingClub: Club | null,
+  targetPlayer?: Player | null,
+): Player[] {
   if (!sellingClub) return [];
   const userClub = state.clubs[state.userClubId];
   const userSquad = Object.values(state.players).filter(
     (p) => p.clubId === userClub.id && isSeniorSquadPlayer(p),
   );
-  if (userSquad.length <= 15) return [];
-  const gkCount = userSquad.filter((p) => p.position === 'GOL').length;
+  const incomingPlayers =
+    targetPlayer && isSeniorSquadPlayer(targetPlayer) ? [targetPlayer] : [];
+  // A 1-for-1 swap is squad-size neutral (net 0), so clubs at the 32-player floor can still propose swaps.
+  // GK-for-GK swaps justify releasing a 2nd GK because a replacement arrives atomically.
   return userSquad
     .filter((p) => {
       if (p.activeLoan) return false;
-      if (p.position === 'GOL' && gkCount <= 2) return false;
       if (!canClubReleaseSeniorPlayer(userSquad, p, state.currentRound, state.season).allowed) {
         return false;
       }
-      if (!canClubReleaseSeniorGoalkeeper(userSquad, p, state.currentRound, state.season).allowed) {
+      if (
+        !evaluateGoalkeeperProtectionAfterMove({
+          currentSquad: userSquad,
+          outgoingPlayer: p,
+          incomingPlayers,
+          currentRound: state.currentRound,
+          currentSeason: state.season,
+          requirePreferredDepth: true,
+        }).allowed
+      ) {
         return false;
       }
       return true;
@@ -1197,20 +1215,7 @@ export function submitClubOffer(
         error: `${sellingClub.shortName} não pode liberar ${player.name}: restariam apenas ${releaseCheck.eligibleAfter} profissionais aptos a jogar (mínimo: 11).`,
       };
     }
-    const gkReleaseCheck = canClubReleaseSeniorGoalkeeper(
-      sellerSquad,
-      player,
-      working.currentRound,
-      working.season,
-    );
-    if (!gkReleaseCheck.allowed) {
-      return {
-        state: working,
-        session,
-        accepted: false,
-        error: `${sellingClub.shortName} não pode liberar ${player.name}: ficaria sem goleiro profissional apto a jogar (mínimo: 1).`,
-      };
-    }
+    // Seller GK operational check runs below once swap replacement is resolved
   }
 
   const offer: ClubTransferOffer = {
@@ -1242,14 +1247,97 @@ export function submitClubOffer(
     };
   }
   if (offer.includedPlayerId) {
-    const eligibleSwaps = getEligibleSwapPlayers(working, sellingClub);
+    const eligibleSwaps = getEligibleSwapPlayers(working, sellingClub, player);
     if (!eligibleSwaps.some((p) => p.id === offer.includedPlayerId)) {
       return {
         state: working,
         session,
         accepted: false,
-        error: 'O jogador incluído na troca não está elegível (verifique empréstimos ou limite mínimo do elenco).',
+        error: 'O jogador incluído na troca não está elegível (verifique empréstimos ou proteções do elenco).',
       };
+    }
+  }
+
+  // Evaluate net final squad balance for BOTH clubs (1-for-1 swap is neutral: -1 + 1 = 0)
+  if (isSeniorSquadPlayer(player)) {
+    const sellerSquadCount = Object.values(working.players).filter(
+      (p) => p.clubId === sellingClub.id && isSeniorSquadPlayer(p),
+    ).length;
+    const buyerSquadCount = Object.values(working.players).filter(
+      (p) => p.clubId === buyingClub.id && isSeniorSquadPlayer(p),
+    ).length;
+    const swapPlayer = offer.includedPlayerId ? working.players[offer.includedPlayerId] : null;
+    const hasSeniorSwap = Boolean(
+      swapPlayer &&
+        swapPlayer.clubId === buyingClub.id &&
+        isSeniorSquadPlayer(swapPlayer) &&
+        !swapPlayer.activeLoan,
+    );
+    const sellerBalance = evaluateSquadBalanceAfterMove({
+      currentCount: sellerSquadCount,
+      outgoingCount: 1,
+      incomingCount: hasSeniorSwap ? 1 : 0,
+    });
+    if (!sellerBalance.allowed) {
+      return {
+        state: working,
+        session,
+        accepted: false,
+        error: `${sellingClub.shortName} não pode concluir a negociação: ficaria com ${sellerBalance.afterCount} profissionais (mínimo: ${MIN_PROFESSIONAL_SQUAD_SIZE}). Inclua um jogador na troca.`,
+      };
+    }
+    const buyerBalance = evaluateSquadBalanceAfterMove({
+      currentCount: buyerSquadCount,
+      outgoingCount: hasSeniorSwap ? 1 : 0,
+      incomingCount: 1,
+    });
+    if (!buyerBalance.allowed) {
+      return {
+        state: working,
+        session,
+        accepted: false,
+        error: `${buyingClub.shortName} não pode concluir a troca: ficaria com ${buyerBalance.afterCount} profissionais (mínimo: ${MIN_PROFESSIONAL_SQUAD_SIZE}).`,
+      };
+    }
+    const sellerSquad = Object.values(working.players).filter(
+      (p) => p.clubId === sellingClub.id && isSeniorSquadPlayer(p),
+    );
+    const sellerGkCheck = evaluateGoalkeeperProtectionAfterMove({
+      currentSquad: sellerSquad,
+      outgoingPlayer: player,
+      incomingPlayers: hasSeniorSwap && swapPlayer ? [swapPlayer] : [],
+      currentRound: working.currentRound,
+      currentSeason: working.season,
+      requirePreferredDepth: false,
+    });
+    if (!sellerGkCheck.allowed) {
+      return {
+        state: working,
+        session,
+        accepted: false,
+        error: `${sellingClub.shortName} não pode liberar ${player.name}: ficaria sem goleiro profissional apto a jogar (mínimo: 1).`,
+      };
+    }
+    if (hasSeniorSwap && swapPlayer) {
+      const buyerSquad = Object.values(working.players).filter(
+        (p) => p.clubId === buyingClub.id && isSeniorSquadPlayer(p),
+      );
+      const buyerGkCheck = evaluateGoalkeeperProtectionAfterMove({
+        currentSquad: buyerSquad,
+        outgoingPlayer: swapPlayer,
+        incomingPlayers: [player],
+        currentRound: working.currentRound,
+        currentSeason: working.season,
+        requirePreferredDepth: true,
+      });
+      if (!buyerGkCheck.allowed) {
+        return {
+          state: working,
+          session,
+          accepted: false,
+          error: `${buyingClub.shortName} precisa manter ao menos ${PREFERRED_MIN_GOALKEEPERS} goleiros no elenco (ou incluir reposição de goleiro na troca).`,
+        };
+      }
     }
   }
 
@@ -1630,10 +1718,55 @@ function finalizeAgreedNegotiation(
   const sellingClub = session.sellingClubId ? state.clubs[session.sellingClubId] || null : null;
   if (!player || !buyingClub) return state;
 
+  let validatedSwapPlayer: Player | null = null;
+  if (sellingClub && clubOffer.includedPlayerId) {
+    const candidateSwap = state.players[clubOffer.includedPlayerId];
+    if (candidateSwap && candidateSwap.clubId === buyingClub.id && !candidateSwap.activeLoan) {
+      const buyerSquadBefore = Object.values(state.players).filter(
+        (p) => p.clubId === buyingClub.id && isSeniorSquadPlayer(p),
+      );
+      const swapAllowedBefore =
+        canClubReleaseSeniorPlayer(
+          buyerSquadBefore,
+          candidateSwap,
+          state.currentRound,
+          state.season,
+        ).allowed &&
+        evaluateGoalkeeperProtectionAfterMove({
+          currentSquad: buyerSquadBefore,
+          outgoingPlayer: candidateSwap,
+          incomingPlayers: isSeniorSquadPlayer(player) ? [player] : [],
+          currentRound: state.currentRound,
+          currentSeason: state.season,
+          requirePreferredDepth: true,
+        }).allowed;
+      if (swapAllowedBefore) {
+        validatedSwapPlayer = candidateSwap;
+      }
+    }
+  }
+
   if (sellingClub && isSeniorSquadPlayer(player)) {
     const sellerSquad = Object.values(state.players).filter(
       (p) => p.clubId === sellingClub.id && isSeniorSquadPlayer(p),
     );
+    const buyerSquad = Object.values(state.players).filter(
+      (p) => p.clubId === buyingClub.id && isSeniorSquadPlayer(p),
+    );
+    const hasSeniorSwap = Boolean(validatedSwapPlayer && isSeniorSquadPlayer(validatedSwapPlayer));
+    const sellerBalance = evaluateSquadBalanceAfterMove({
+      currentCount: sellerSquad.length,
+      outgoingCount: 1,
+      incomingCount: hasSeniorSwap ? 1 : 0,
+    });
+    const buyerBalance = evaluateSquadBalanceAfterMove({
+      currentCount: buyerSquad.length,
+      outgoingCount: hasSeniorSwap ? 1 : 0,
+      incomingCount: 1,
+    });
+    if (!sellerBalance.allowed || !buyerBalance.allowed) {
+      return state;
+    }
     const sellerReleaseCheck = canClubReleaseSeniorPlayer(
       sellerSquad,
       player,
@@ -1642,7 +1775,14 @@ function finalizeAgreedNegotiation(
     );
     if (!sellerReleaseCheck.allowed) return state;
     if (
-      !canClubReleaseSeniorGoalkeeper(sellerSquad, player, state.currentRound, state.season).allowed
+      !evaluateGoalkeeperProtectionAfterMove({
+        currentSquad: sellerSquad,
+        outgoingPlayer: player,
+        incomingPlayers: hasSeniorSwap && validatedSwapPlayer ? [validatedSwapPlayer] : [],
+        currentRound: state.currentRound,
+        currentSeason: state.season,
+        requirePreferredDepth: false,
+      }).allowed
     ) {
       return state;
     }
@@ -1664,43 +1804,18 @@ function finalizeAgreedNegotiation(
 
   let nextState = migrateNegotiationState(ecoRes.state);
 
-  // 2. If a swap player was included in club-to-club agreement, transfer that player to sellingClub
-  if (sellingClub && clubOffer.includedPlayerId) {
-    const swapPlayer = nextState.players[clubOffer.includedPlayerId];
-    if (swapPlayer && swapPlayer.clubId === buyingClub.id && !swapPlayer.activeLoan) {
-      const buyerSquad = Object.values(nextState.players).filter(
-        (p) => p.clubId === buyingClub.id && isSeniorSquadPlayer(p),
-      );
-      const swapAllowed =
-        canClubReleaseSeniorPlayer(
-          buyerSquad,
-          swapPlayer,
-          nextState.currentRound,
-          nextState.season,
-        ).allowed &&
-        canClubReleaseSeniorGoalkeeper(
-          buyerSquad,
-          swapPlayer,
-          nextState.currentRound,
-          nextState.season,
-        ).allowed &&
-        !(
-          swapPlayer.position === 'GOL' &&
-          buyerSquad.filter((p) => p.position === 'GOL').length <= 2
-        );
-      if (swapAllowed) {
-        const swapRes = applyPermanentTransferWithEcosystem({
-          state: nextState,
-          playerId: swapPlayer.id,
-          buyingClubId: sellingClub.id,
-          fee: 0,
-          rebuildSellerLineup: true,
-          addToBuyerBenchIfRoom: true,
-          financesDescriptionPrefix: 'Troca envolvendo',
-        });
-        nextState = migrateNegotiationState(swapRes.state);
-      }
-    }
+  // 2. If a validated swap player was included in club-to-club agreement, transfer atomically to sellingClub
+  if (sellingClub && validatedSwapPlayer) {
+    const swapRes = applyPermanentTransferWithEcosystem({
+      state: nextState,
+      playerId: validatedSwapPlayer.id,
+      buyingClubId: sellingClub.id,
+      fee: 0,
+      rebuildSellerLineup: true,
+      addToBuyerBenchIfRoom: true,
+      financesDescriptionPrefix: 'Troca envolvendo',
+    });
+    nextState = migrateNegotiationState(swapRes.state);
   }
 
   // 3. Account upfront signing bonus (luvas) & agent commission distinctly (never as weekly wage!)

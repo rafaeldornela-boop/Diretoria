@@ -19,10 +19,10 @@ import {
   getDefaultLoanOfferTerms,
 } from './loanEngine';
 import { isSeniorSquadPlayer } from './worldPopulationEngine';
-
-const PRE_EXTRACTION_BASELINE_SHA256 =
-  'b3bf271a2cd406880a2a83f6d3ffdadaecdde33fdd4b6a509bf070cc4e5e6074';
-const PRE_EXTRACTION_BASELINE_BYTES = 1_113_911;
+import {
+  MAX_PROFESSIONAL_SQUAD_FOR_LOAN,
+  MIN_PROFESSIONAL_SQUAD_SIZE,
+} from './squadMinimumRule';
 
 function parseLocalImports(filePath: string): string[] {
   const source = fs.readFileSync(filePath, 'utf8');
@@ -57,27 +57,40 @@ test('1. Fachada pública em footballEcosystemEngine preserva referência e comp
   assert.equal(_same, null);
 });
 
-test('2. Equivalência exata pré vs pós extração (SHA-256) e casos de borda', () => {
+test('2. Determinismo e casos de borda alinhados à regra de elenco mínimo (32) e teto de empréstimo (38)', () => {
   const state = createNewGameState('flamengo', undefined, { worldSeed: 1234 });
   const userClubId = state.userClubId;
   const squad = Object.values(state.players)
     .filter((p) => p.clubId === userClubId && isSeniorSquadPlayer(p))
     .sort((a, b) => a.id.localeCompare(b.id));
-  const gk = squad.find((p) => p.position === 'GOL');
   const outfield = squad.filter((p) => p.position !== 'GOL').slice(0, 6);
-  const samplePlayers = [...(gk ? [gk] : []), ...outfield];
+  const targetPlayer = outfield[1];
 
-  const results = samplePlayers.map((p) => ({
-    playerId: p.id,
-    position: p.position,
-    destinations: getEligibleFromModule(state, p.id),
-  }));
+  // Clube com exatamente 32 profissionais NÃO pode emprestar para fora
+  assert.equal(squad.length, MIN_PROFESSIONAL_SQUAD_SIZE);
+  assert.equal(getEligibleFromModule(state, targetPlayer.id).length, 0);
 
-  const missing = getEligibleFromModule(state, 'nonexistent-player-id');
+  // Com 33 profissionais, múltiplos destinos tornam-se elegíveis de forma determinística
+  const surplusState = structuredClone(state);
+  surplusState.players['depth_extra_elig_1'] = {
+    ...outfield[2],
+    id: 'depth_extra_elig_1',
+    clubId: userClubId,
+    activeLoan: null,
+    activeInjury: null,
+  };
+  const firstRun = getEligibleFromModule(surplusState, targetPlayer.id);
+  const secondRun = getEligibleFromModule(surplusState, targetPlayer.id);
+  assert.ok(firstRun.length > 0, 'Expected at least one eligible destination club');
+  const firstHash = crypto.createHash('sha256').update(JSON.stringify(firstRun)).digest('hex');
+  const secondHash = crypto.createHash('sha256').update(JSON.stringify(secondRun)).digest('hex');
+  assert.equal(firstHash, secondHash);
+
+  const missing = getEligibleFromModule(surplusState, 'nonexistent-player-id');
   assert.equal(missing.length, 0);
 
   // Caso de borda: jogador já emprestado
-  const loanedState = structuredClone(state);
+  const loanedState = structuredClone(surplusState);
   const loanedTarget = outfield[0];
   const destClubId = Object.keys(state.clubs).find((id) => id !== userClubId)!;
   loanedState.players[loanedTarget.id].activeLoan = {
@@ -95,56 +108,24 @@ test('2. Equivalência exata pré vs pós extração (SHA-256) e casos de borda'
     loanFee: 0,
     status: 'ativo',
   };
-  const loanedRes = getEligibleFromModule(loanedState, loanedTarget.id);
-  assert.equal(loanedRes.length, 0);
+  assert.equal(getEligibleFromModule(loanedState, loanedTarget.id).length, 0);
 
-  // Caso de borda: limite de elenco do destino >= 26 preservado
-  const capState = structuredClone(state);
-  const targetPlayer = outfield[1];
-  const baseDests = getEligibleFromModule(capState, targetPlayer.id);
-  const firstDestId = baseDests[0]?.club.id;
-  assert.ok(firstDestId, 'Expected at least one eligible destination club');
+  // Caso de borda: limite de elenco do destino >= MAX_PROFESSIONAL_SQUAD_FOR_LOAN (38)
+  const capState = structuredClone(surplusState);
+  const firstDestId = firstRun[0].club.id;
   let i = 0;
   while (
     Object.values(capState.players).filter(
       (p) => p.clubId === firstDestId && isSeniorSquadPlayer(p),
-    ).length < 26
+    ).length < MAX_PROFESSIONAL_SQUAD_FOR_LOAN
   ) {
     const id = 'dummy_cap_' + i++;
     capState.players[id] = { ...targetPlayer, id, clubId: firstDestId };
     if (i > 50) break;
   }
   const afterCap = getEligibleFromModule(capState, targetPlayer.id);
-  const capCheck = {
-    firstDestId,
-    beforeIncluded: baseDests.some((d) => d.club.id === firstDestId),
-    afterIncluded: afterCap.some((d) => d.club.id === firstDestId),
-    beforeCount: baseDests.length,
-    afterCount: afterCap.length,
-    capSquadCount: Object.values(capState.players).filter(
-      (p) => p.clubId === firstDestId && isSeniorSquadPlayer(p),
-    ).length,
-  };
-  assert.equal(capCheck.beforeIncluded, true);
-  assert.equal(capCheck.afterIncluded, false);
-  assert.equal(capCheck.capSquadCount, 26);
-
-  // Caso de borda: elenco de origem <= 14
-  const reducedState = structuredClone(state);
-  const reducedKeep = squad.slice(0, 14);
-  const reducedKeepIds = new Set(reducedKeep.map((p) => p.id));
-  for (const p of squad) {
-    if (!reducedKeepIds.has(p.id)) {
-      reducedState.players[p.id].clubId = null;
-    }
-  }
-  const reducedRes = getEligibleFromModule(reducedState, reducedKeep[0].id);
-  assert.equal(reducedRes.length, 0);
-
-  const payload = JSON.stringify({ results, missing, loanedRes, capCheck, reducedRes });
-  const hash = crypto.createHash('sha256').update(payload).digest('hex');
-  assert.equal(Buffer.byteLength(payload, 'utf8'), PRE_EXTRACTION_BASELINE_BYTES);
-  assert.equal(hash, PRE_EXTRACTION_BASELINE_SHA256);
+  assert.equal(firstRun.some((d) => d.club.id === firstDestId), true);
+  assert.equal(afterCap.some((d) => d.club.id === firstDestId), false);
 });
 
 test('3. Determinismo estrito sem uso de Math.random', () => {
@@ -171,11 +152,24 @@ test('3. Determinismo estrito sem uso de Math.random', () => {
 });
 
 test('4. Integração com consumidores de loanEngine.ts', () => {
-  const state = createNewGameState('flamengo', undefined, { worldSeed: 1234 });
-  const candidate = Object.values(state.players)
-    .filter((p) => p.clubId === state.userClubId && isSeniorSquadPlayer(p) && p.position !== 'GOL')
-    .sort((a, b) => a.id.localeCompare(b.id))[0];
+  const base = createNewGameState('flamengo', undefined, { worldSeed: 1234 });
+  const outfield = Object.values(base.players)
+    .filter((p) => p.clubId === base.userClubId && isSeniorSquadPlayer(p) && p.position !== 'GOL')
+    .sort((a, b) => a.id.localeCompare(b.id));
+  const candidate = outfield[0];
   assert.ok(candidate);
+
+  // Com elenco no mínimo (32), não há destinos de saída; com 33, integração flui normalmente
+  assert.equal(getEligibleFromModule(base, candidate.id).length, 0);
+
+  const state = structuredClone(base);
+  state.players['depth_extra_elig_t4'] = {
+    ...outfield[1],
+    id: 'depth_extra_elig_t4',
+    clubId: base.userClubId,
+    activeLoan: null,
+    activeInjury: null,
+  };
 
   const destinations = getEligibleFromModule(state, candidate.id);
   assert.ok(destinations.length > 0);

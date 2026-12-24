@@ -37,7 +37,6 @@ import {
 } from './playerIdentityEngine';
 import {
   autoPickBestLineup,
-  canClubReleaseSeniorGoalkeeper,
   canClubReleaseSeniorPlayer,
 } from './tacticsEngine';
 import {
@@ -52,6 +51,14 @@ import {
   getEligibleLoanDestinations,
   type EligibleLoanDestination,
 } from './loanEligibility';
+import {
+  evaluateGoalkeeperProtectionAfterMove,
+  MAX_AI_SQUAD_FOR_BUY,
+  MAX_AI_SQUAD_FOR_LOAN_RECEIVER,
+  MAX_PROFESSIONAL_SQUAD_FOR_LOAN,
+  MIN_PROFESSIONAL_SQUAD_SIZE,
+  PREFERRED_MIN_GOALKEEPERS,
+} from './squadMinimumRule';
 
 export const ECOSYSTEM_VERSION = 1;
 
@@ -1606,11 +1613,10 @@ export function evaluateManualLoanOffer(params: {
     (p) => p.clubId === targetClub.id && isSeniorSquadPlayer(p),
   );
 
-  const minOriginFloor = direction === 'out' ? 14 : 18;
-  if (originSquad.length <= minOriginFloor) {
+  if (originSquad.length <= MIN_PROFESSIONAL_SQUAD_SIZE) {
     return {
       accepted: false,
-      reason: `${originClub.shortName} não pode emprestar com elenco reduzido (${originSquad.length}/${minOriginFloor + 1}+ necessários).`,
+      reason: `${originClub.shortName} não pode emprestar com elenco no limite mínimo (${originSquad.length}/${MIN_PROFESSIONAL_SQUAD_SIZE + 1}+ necessários).`,
     };
   }
   const releaseCheck = canClubReleaseSeniorPlayer(
@@ -1625,31 +1631,26 @@ export function evaluateManualLoanOffer(params: {
       reason: `${originClub.shortName} não pode emprestar ${player.name}: restariam apenas ${releaseCheck.eligibleAfter} profissionais aptos a jogar (mínimo: 11).`,
     };
   }
-  if (
-    player.position === 'GOL' &&
-    originSquad.filter((p) => p.position === 'GOL').length <= 2
-  ) {
-    return {
-      accepted: false,
-      reason: `${originClub.shortName} precisa manter ao menos 2 goleiros no elenco principal.`,
-    };
-  }
-  const gkReleaseCheck = canClubReleaseSeniorGoalkeeper(
-    originSquad,
-    player,
-    state.currentRound,
-    state.season,
-  );
+  const gkReleaseCheck = evaluateGoalkeeperProtectionAfterMove({
+    currentSquad: originSquad,
+    outgoingPlayer: player,
+    currentRound: state.currentRound,
+    currentSeason: state.season,
+    requirePreferredDepth: true,
+  });
   if (!gkReleaseCheck.allowed) {
     return {
       accepted: false,
-      reason: `${originClub.shortName} não pode emprestar ${player.name}: ficaria sem goleiro apto a jogar (mínimo: 1).`,
+      reason:
+        gkReleaseCheck.reason === 'below_preferred_depth'
+          ? `${originClub.shortName} precisa manter ao menos ${PREFERRED_MIN_GOALKEEPERS} goleiros no elenco principal.`
+          : `${originClub.shortName} não pode emprestar ${player.name}: ficaria sem goleiro apto a jogar (mínimo: 1).`,
     };
   }
-  if (targetSquad.length >= 26) {
+  if (targetSquad.length >= MAX_PROFESSIONAL_SQUAD_FOR_LOAN) {
     return {
       accepted: false,
-      reason: `O elenco do ${targetClub.name} já atingiu o limite máximo para empréstimos.`,
+      reason: `O elenco do ${targetClub.name} já atingiu o limite máximo para empréstimos (${MAX_PROFESSIONAL_SQUAD_FOR_LOAN} atletas).`,
     };
   }
 
@@ -1753,8 +1754,8 @@ export function loanPlayerToClub(params: {
   const targetSquadBefore = Object.values(migrated.players).filter(
     (p) => p.clubId === targetClub.id && isSeniorSquadPlayer(p),
   );
-  if (originSquadBefore.length <= 14) {
-    return { state: migrated, ok: false, message: `${originClub.shortName} não possui elenco suficiente para emprestar.` };
+  if (originSquadBefore.length <= MIN_PROFESSIONAL_SQUAD_SIZE) {
+    return { state: migrated, ok: false, message: `${originClub.shortName} não pode emprestar: o elenco precisa manter ao menos ${MIN_PROFESSIONAL_SQUAD_SIZE} profissionais.` };
   }
   const execReleaseCheck = canClubReleaseSeniorPlayer(
     originSquadBefore,
@@ -1769,27 +1770,25 @@ export function loanPlayerToClub(params: {
       message: `${originClub.shortName} não pode emprestar ${player.name}: restariam apenas ${execReleaseCheck.eligibleAfter} profissionais aptos a jogar (mínimo: 11).`,
     };
   }
-  if (
-    player.position === 'GOL' &&
-    originSquadBefore.filter((p) => p.position === 'GOL').length <= 2
-  ) {
-    return { state: migrated, ok: false, message: `${originClub.shortName} precisa manter ao menos 2 goleiros no elenco.` };
-  }
-  const execGkReleaseCheck = canClubReleaseSeniorGoalkeeper(
-    originSquadBefore,
-    player,
-    migrated.currentRound,
-    migrated.season,
-  );
+  const execGkReleaseCheck = evaluateGoalkeeperProtectionAfterMove({
+    currentSquad: originSquadBefore,
+    outgoingPlayer: player,
+    currentRound: migrated.currentRound,
+    currentSeason: migrated.season,
+    requirePreferredDepth: true,
+  });
   if (!execGkReleaseCheck.allowed) {
     return {
       state: migrated,
       ok: false,
-      message: `${originClub.shortName} não pode emprestar ${player.name}: ficaria sem goleiro apto a jogar.`,
+      message:
+        execGkReleaseCheck.reason === 'below_preferred_depth'
+          ? `${originClub.shortName} precisa manter ao menos ${PREFERRED_MIN_GOALKEEPERS} goleiros no elenco.`
+          : `${originClub.shortName} não pode emprestar ${player.name}: ficaria sem goleiro apto a jogar.`,
     };
   }
-  if (targetSquadBefore.length >= 27) {
-    return { state: migrated, ok: false, message: `${targetClub.name} atingiu o limite máximo do elenco.` };
+  if (targetSquadBefore.length >= MAX_PROFESSIONAL_SQUAD_FOR_LOAN) {
+    return { state: migrated, ok: false, message: `${targetClub.name} atingiu o limite máximo do elenco para empréstimos (${MAX_PROFESSIONAL_SQUAD_FOR_LOAN} atletas).` };
   }
 
   const maxAllowedEndSeason = migrated.season + Math.max(1, player.contractYears) - 1;
@@ -1892,6 +1891,8 @@ export interface AnnualEcosystemCycleParams {
   nextSeason: number;
   championClubIds: Set<string>;
   finishedAwards: SeasonAward[];
+  /** AI youth players promoted earlier in the same turnover by runAnnualYouthDevelopmentAndAI. */
+  newlyPromotedPlayerIds?: Iterable<string>;
 }
 
 function buildEcosystemNewsArticle(params: {
@@ -1933,6 +1934,7 @@ export function runAnnualFootballEcosystemCycle(
   params: AnnualEcosystemCycleParams,
 ): GameState {
   const { finishedSeason, nextSeason, championClubIds, finishedAwards } = params;
+  const newlyPromotedSet = new Set<string>(params.newlyPromotedPlayerIds ?? []);
   const baseState = params.state.ecosystem
     ? params.state
     : migrateFootballEcosystemState(params.state);
@@ -2108,6 +2110,21 @@ export function runAnnualFootballEcosystemCycle(
         };
       }
       changed = true;
+    } else if (!isRet && newlyPromotedSet.has(pid)) {
+      // AI promotions run earlier in startNextSeason (runAnnualYouthDevelopmentAndAI),
+      // which already sets promotedFromClubId, transferHistory, and careerMilestones,
+      // but does not update ecosystem clubFormationStats.
+      const promoClubId = formation.promotedFromClubId || club?.id;
+      const cStats = promoClubId ? eco.clubFormationStats[promoClubId] : undefined;
+      if (promoClubId && cStats) {
+        eco.clubFormationStats[promoClubId] = {
+          ...cStats,
+          graduatesPromoted: cStats.graduatesPromoted + 1,
+          topRevealedPlayerIds: cStats.topRevealedPlayerIds.includes(pid)
+            ? cStats.topRevealedPlayerIds
+            : [pid, ...cStats.topRevealedPlayerIds].slice(0, 8),
+        };
+      }
     }
 
     // B1. Track Pro Debut, Titles, Peak, Position/Profile Adaptations, Slumps & Recoveries
@@ -2516,7 +2533,7 @@ export function runAnnualFootballEcosystemCycle(
         nextPlayers[p.id] = renewed;
         squad[i] = renewed;
       } else if (
-        squad.length >= 20 &&
+        squad.length > MIN_PROFESSIONAL_SQUAD_SIZE &&
         p.promotedSeason !== nextSeason &&
         !p.isTransferListed &&
         p.overall >= club.reputation - 8 &&
@@ -2605,7 +2622,7 @@ export function runAnnualFootballEcosystemCycle(
     }
   }
 
-  // Step C4: AI-to-AI Transfer Window (strictly respects squad floors >= 18 and >= 2 GK, zero-sum finances)
+  // Step C4: AI-to-AI Transfer Window (strictly respects squad floors >= 32 and >= 2 GK, zero-sum finances)
   let workingState: GameState = {
     ...baseState,
     clubs: nextClubs,
@@ -2641,7 +2658,7 @@ export function runAnnualFootballEcosystemCycle(
     const currentSeller = workingState.clubs[target.clubId!];
     if (!currentSeller) continue;
     const sellerSquad = seniorByClub.get(currentSeller.id) || [];
-    if (sellerSquad.length <= 18) continue;
+    if (sellerSquad.length <= MIN_PROFESSIONAL_SQUAD_SIZE) continue;
     if (
       !canClubReleaseSeniorPlayer(sellerSquad, target, workingState.currentRound, nextSeason)
         .allowed
@@ -2649,14 +2666,15 @@ export function runAnnualFootballEcosystemCycle(
       continue;
     }
     if (
-      !canClubReleaseSeniorGoalkeeper(sellerSquad, target, workingState.currentRound, nextSeason)
-        .allowed
+      !evaluateGoalkeeperProtectionAfterMove({
+        currentSquad: sellerSquad,
+        outgoingPlayer: target,
+        currentRound: workingState.currentRound,
+        currentSeason: nextSeason,
+        requirePreferredDepth: true,
+      }).allowed
     ) {
       continue;
-    }
-    if (target.position === 'GOL') {
-      const gkCount = sellerSquad.filter((p) => p.position === 'GOL').length;
-      if (gkCount <= 2) continue;
     }
 
     // Small clubs willingly sell valuable stars to larger budgets to fund sustainable growth
@@ -2666,7 +2684,7 @@ export function runAnnualFootballEcosystemCycle(
       continue;
     }
 
-    // Select compatible AI buyer (prefer higher reputation clubs with budget & room <= 23)
+    // Select compatible AI buyer (prefer higher reputation clubs with budget & squad size < MAX_AI_SQUAD_FOR_BUY = 37)
     const potentialBuyerIds =
       target.marketInterestClubIds && target.marketInterestClubIds.length > 0
         ? target.marketInterestClubIds
@@ -2680,7 +2698,7 @@ export function runAnnualFootballEcosystemCycle(
         bClub &&
         bClub.id !== currentSeller.id &&
         bClub.id !== baseState.userClubId &&
-        bSquad.length < 24 &&
+        bSquad.length < MAX_AI_SQUAD_FOR_BUY &&
         bClub.transferBudget >= Math.max(250_000, target.marketValue * 0.78) &&
         bClub.balance >= target.marketValue * 0.95 &&
         (bClub.reputation >= currentSeller.reputation - 2 || target.isTransferListed)
@@ -2700,7 +2718,7 @@ export function runAnnualFootballEcosystemCycle(
           bClub &&
           bClub.id !== currentSeller.id &&
           bClub.id !== baseState.userClubId &&
-          bSquad.length < 23 &&
+          bSquad.length < MAX_AI_SQUAD_FOR_BUY - 1 &&
           bClub.reputation >= currentSeller.reputation &&
           bClub.transferBudget >= Math.max(250_000, target.marketValue * 0.78) &&
           bClub.balance >= target.marketValue * 0.95 &&
@@ -2784,7 +2802,12 @@ export function runAnnualFootballEcosystemCycle(
     .map((cid) => workingState.clubs[cid])
     .filter((c) => {
       const sq = seniorByClub.get(c.id) || [];
-      return c.reputation <= 76 && sq.length >= 18 && sq.length <= 21 && !sq.some((x) => x.activeLoan);
+      return (
+        c.reputation <= 76 &&
+        sq.length >= MIN_PROFESSIONAL_SQUAD_SIZE &&
+        sq.length <= MAX_AI_SQUAD_FOR_LOAN_RECEIVER &&
+        !sq.some((x) => x.activeLoan)
+      );
     })
     .sort((a, b) => a.reputation - b.reputation || a.id.localeCompare(b.id));
 
@@ -2794,7 +2817,7 @@ export function runAnnualFootballEcosystemCycle(
       const club = workingState.clubs[cid];
       if (club.reputation < 74) continue;
       const squad = seniorByClub.get(cid) || [];
-      if (squad.length <= 18) continue;
+      if (squad.length <= MIN_PROFESSIONAL_SQUAD_SIZE) continue;
 
       const sortedByOvr = [...squad].sort((a, b) => b.overall - a.overall);
       const protectedCoreIds = new Set(sortedByOvr.slice(0, 14).map((p) => p.id));
@@ -2821,7 +2844,7 @@ export function runAnnualFootballEcosystemCycle(
           return (
             r.id !== club.id &&
             r.reputation < club.reputation - 4 &&
-            rSquad.length < 22 &&
+            rSquad.length < MAX_PROFESSIONAL_SQUAD_FOR_LOAN &&
             !rSquad.some((x) => x.activeLoan) &&
             loanee.overall >= r.reputation - 10
           );

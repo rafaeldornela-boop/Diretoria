@@ -19,10 +19,32 @@ import {
 import { validateNegotiationEligibility } from './negotiationEngine';
 import { executeLoanAgreement, getDefaultLoanOfferTerms } from './loanEngine';
 import { isSeniorSquadPlayer } from './worldPopulationEngine';
+import { MIN_PROFESSIONAL_SQUAD_SIZE } from './squadMinimumRule';
 import type { GameState, IncomingTransferOffer, MarketAgentPitch } from '../types/game';
 
 function createFixtureState(seed = 42026): GameState {
   return createNewGameState('flamengo', undefined, { worldSeed: seed });
+}
+
+function withExtraDepthPlayer(state: GameState, clubId: string, id: string): GameState {
+  const template = Object.values(state.players).find(
+    (p) => p.clubId === clubId && isSeniorSquadPlayer(p) && p.position !== 'GOL',
+  )!;
+  return {
+    ...state,
+    players: {
+      ...state.players,
+      [id]: {
+        ...template,
+        id,
+        name: 'Reserva Extra',
+        clubId,
+        activeLoan: null,
+        activeInjury: null,
+        overall: Math.max(50, template.overall - 8),
+      },
+    },
+  };
 }
 
 describe('Autonomous Transfer Market — Windows & Calendar Rules', () => {
@@ -203,7 +225,7 @@ describe('Autonomous Transfer Market — Valuation & Club Strategies', () => {
 
 describe('Autonomous Transfer Market — Player Willingness & Refusals', () => {
   it('allows loyal/happy players to refuse a downgrade even when club accepts an incoming offer', () => {
-    const state = createFixtureState();
+    const state = withExtraDepthPlayer(createFixtureState(), 'flamengo', 'mkt_refusal_extra_33');
     const userClub = state.clubs[state.userClubId];
     const smallerClub = Object.values(state.clubs).find(
       (c) => c.id !== userClub.id && c.reputation <= userClub.reputation - 10,
@@ -281,7 +303,7 @@ describe('Autonomous Transfer Market — Player Willingness & Refusals', () => {
   });
 
   it('completes an accepted incoming offer with installments, sell-on clause, and consistent finances/squads', () => {
-    const state = createFixtureState();
+    const state = withExtraDepthPlayer(createFixtureState(), 'flamengo', 'mkt_accept_extra_33');
     const userClub = state.clubs[state.userClubId];
     const richBuyer = Object.values(state.clubs).find(
       (c) => c.id !== userClub.id && c.reputation >= userClub.reputation - 4,
@@ -499,7 +521,7 @@ describe('Autonomous Transfer Market — Multi-Round World Autonomy & Invariants
           (p) => p.clubId === club.id && isSeniorSquadPlayer(p),
         );
         assert.ok(
-          seniors.length >= 16,
+          seniors.length >= MIN_PROFESSIONAL_SQUAD_SIZE,
           `AI club ${club.shortName} dropped below safe squad floor (${seniors.length})`,
         );
       }

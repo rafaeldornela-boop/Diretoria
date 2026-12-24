@@ -48,6 +48,7 @@ import {
   isSeniorSquadPlayer,
   isUnattachedYouth,
   isYouthAcademyPlayer,
+  MIN_PROFESSIONAL_SQUAD_SIZE,
 } from './worldPopulationEngine';
 import {
   createInitialYouthDevelopment,
@@ -1732,7 +1733,7 @@ export function runAnnualYouthDevelopmentAndAI(params: {
     // 2C. AI Club Promotions, Market Listings, and Over-Age / Surplus Releases
     if (isAI) {
       const seniorCount = seniorCountByClub.get(clubId) ?? 0;
-      const seniorNeeds = Math.max(0, 19 - seniorCount);
+      const seniorNeeds = Math.max(0, MIN_PROFESSIONAL_SQUAD_SIZE - seniorCount);
       const minPromoOvr = clamp(activeClub.reputation - 13, 52, 75);
 
       // AI evaluates observable readiness (current overall + age maturity + slight scouting noise), NEVER omniscient hidden potential
@@ -1746,8 +1747,10 @@ export function runAnnualYouthDevelopmentAndAI(params: {
 
       for (const cand of candidates) {
         if (promotedHere >= maxAiPromos) break;
-        if (seniorCount + promotedHere >= 20) break;
-        const fillsNeed = seniorCount + promotedHere < 19 && cand.overall >= minPromoOvr - 2;
+        if (seniorCount + promotedHere >= MIN_PROFESSIONAL_SQUAD_SIZE + 1) break;
+        const fillsNeed =
+          seniorCount + promotedHere < MIN_PROFESSIONAL_SQUAD_SIZE &&
+          cand.overall >= minPromoOvr - 2;
         const standout =
           cand.overall >= minPromoOvr + 1 && (cand.age >= 19 || cand.overall >= minPromoOvr + 4);
 
@@ -1772,7 +1775,8 @@ export function runAnnualYouthDevelopmentAndAI(params: {
             contractYears: 3 + Math.floor(rng() * 2),
             wage: Math.max(cand.wage, calculateWeeklyWage(cand.overall)),
             marketValue: calculateMarketValue(cand.overall, cand.potential, cand.age),
-            isTransferListed: seniorCount + promotedHere >= 19 && rng() < 0.25,
+            isTransferListed:
+              seniorCount + promotedHere >= MIN_PROFESSIONAL_SQUAD_SIZE && rng() < 0.25,
             formationRecord: {
               ...promotedFormation,
               promotedFromClubId: promotedFormation.promotedFromClubId ?? activeClub.id,

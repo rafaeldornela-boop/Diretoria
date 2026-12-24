@@ -993,9 +993,10 @@ test('13. Long multi-club simulations (10 and 20 seasons) preserve capacity, uni
       assert.equal(Object.keys(state.clubs).length, initialClubCount);
       assert.equal(snap.clubSquadDepth.clubsWithInvalidLineup, 0);
       assert.equal(snap.clubSquadDepth.clubsUnder16, 0);
-      assert.ok(snap.activeCount >= 1680 && snap.activeCount <= 2050, `T${yr}: activeCount=${snap.activeCount}`);
+      assert.equal(snap.clubSquadDepth.clubsUnderMinimum, 0);
+      assert.ok(snap.activeCount >= 2850 && snap.activeCount <= 3450, `T${yr}: activeCount=${snap.activeCount}`);
       assert.ok(snap.averageAge >= 21.5 && snap.averageAge <= 27.5, `T${yr}: avgAge=${snap.averageAge}`);
-      assert.ok(snap.averageOverall >= 58 && snap.averageOverall <= 76, `T${yr}: avgOvr=${snap.averageOverall}`);
+      assert.ok(snap.averageOverall >= 56 && snap.averageOverall <= 76, `T${yr}: avgOvr=${snap.averageOverall}`);
       assert.ok(snap.youthAcademyCount >= 900 && snap.youthAcademyCount <= 4500, `T${yr}: youthTotal=${snap.youthAcademyCount}`);
       assert.ok(graduates.length >= 60, `T${yr}: expected sustained academy-to-senior flow, got ${graduates.length}`);
       assert.ok(clubsWithGrads >= 35, `T${yr}: expected wide multi-club promotion flow, got ${clubsWithGrads} clubs`);

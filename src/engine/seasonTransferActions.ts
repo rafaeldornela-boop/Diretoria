@@ -4,10 +4,11 @@ import { applyPermanentTransferWithEcosystem } from './footballEcosystemEngine';
 import { settleSellOnClauseOnSale } from './negotiationEngine';
 import { createTransferNewsArticle, prependNewsArticles } from './newsEngine';
 import { isPlayerActive, isSeniorSquadPlayer } from './playerEligibility';
+import { canClubReleaseSeniorPlayer } from './tacticsEngine';
 import {
-  canClubReleaseSeniorGoalkeeper,
-  canClubReleaseSeniorPlayer,
-} from './tacticsEngine';
+  evaluateGoalkeeperProtectionAfterMove,
+  MIN_PROFESSIONAL_SQUAD_SIZE,
+} from './squadMinimumRule';
 
 /**
  * Direct user/CEO permanent transfer evaluation, purchase, and sale actions.
@@ -37,6 +38,12 @@ export function evaluateTransferOffer(
     const sellerSquad = Object.values(context.players).filter(
       (p) => p.clubId === sellingClub.id && isSeniorSquadPlayer(p),
     );
+    if (sellerSquad.length <= MIN_PROFESSIONAL_SQUAD_SIZE) {
+      return {
+        accepted: false,
+        reason: `${sellingClub.shortName} não pode vender ${player.name}: o elenco precisa manter ao menos ${MIN_PROFESSIONAL_SQUAD_SIZE} profissionais vinculados.`,
+      };
+    }
     const releaseCheck = canClubReleaseSeniorPlayer(
       sellerSquad,
       player,
@@ -49,12 +56,13 @@ export function evaluateTransferOffer(
         reason: `${sellingClub.shortName} não pode vender ${player.name}: o elenco ficaria com apenas ${releaseCheck.eligibleAfter} profissionais aptos a jogar (mínimo: 11).`,
       };
     }
-    const gkReleaseCheck = canClubReleaseSeniorGoalkeeper(
-      sellerSquad,
-      player,
-      context.currentRound,
-      context.currentSeason,
-    );
+    const gkReleaseCheck = evaluateGoalkeeperProtectionAfterMove({
+      currentSquad: sellerSquad,
+      outgoingPlayer: player,
+      currentRound: context.currentRound,
+      currentSeason: context.currentSeason,
+      requirePreferredDepth: false,
+    });
     if (!gkReleaseCheck.allowed) {
       return {
         accepted: false,
@@ -117,8 +125,15 @@ export function executeTransfer(
       (p) => p.clubId === sellingClub.id && isSeniorSquadPlayer(p),
     );
     if (
+      sellerSquad.length <= MIN_PROFESSIONAL_SQUAD_SIZE ||
       !canClubReleaseSeniorPlayer(sellerSquad, player, state.currentRound, state.season).allowed ||
-      !canClubReleaseSeniorGoalkeeper(sellerSquad, player, state.currentRound, state.season).allowed
+      !evaluateGoalkeeperProtectionAfterMove({
+        currentSquad: sellerSquad,
+        outgoingPlayer: player,
+        currentRound: state.currentRound,
+        currentSeason: state.season,
+        requirePreferredDepth: false,
+      }).allowed
     ) {
       return state;
     }
@@ -169,11 +184,17 @@ export function sellUserPlayer(state: GameState, playerId: string): GameState {
   const userSquad = Object.values(state.players).filter(
     (p) => p.clubId === userClub.id && isSeniorSquadPlayer(p),
   );
-  if (userSquad.length <= 13) return state;
+  if (userSquad.length <= MIN_PROFESSIONAL_SQUAD_SIZE) return state;
   if (
     isSeniorSquadPlayer(player) &&
     (!canClubReleaseSeniorPlayer(userSquad, player, state.currentRound, state.season).allowed ||
-      !canClubReleaseSeniorGoalkeeper(userSquad, player, state.currentRound, state.season).allowed)
+      !evaluateGoalkeeperProtectionAfterMove({
+        currentSquad: userSquad,
+        outgoingPlayer: player,
+        currentRound: state.currentRound,
+        currentSeason: state.season,
+        requirePreferredDepth: false,
+      }).allowed)
   ) {
     return state;
   }

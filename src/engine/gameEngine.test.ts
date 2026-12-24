@@ -84,8 +84,14 @@ test('custom Hometown FC founding places club in Série D with town, owner, and 
   assert.ok(afterTown.clubs['hometown_fc'].stadiumCapacity > prevCap);
   assert.equal(afterTown.town.projects.stadium, 2);
 
-  // Approve executive proposal
-  const propId = afterTown.proposals[0].id;
+  // Approve an affordable executive proposal
+  const affordableProposal =
+    afterTown.proposals.find(
+      (p) =>
+        p.cost <= afterTown.clubs['hometown_fc'].balance &&
+        p.cost <= afterTown.clubs['hometown_fc'].transferBudget,
+    ) ?? afterTown.proposals[0];
+  const propId = affordableProposal.id;
   const afterProp = resolveExecutiveProposal(afterTown, propId, true);
   assert.ok(!afterProp.proposals.some((p) => p.id === propId));
 

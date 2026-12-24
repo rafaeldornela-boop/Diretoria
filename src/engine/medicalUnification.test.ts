@@ -425,10 +425,18 @@ test('7 & 8. Transfers, category moves, and season rollover preserve activeInjur
     roundsMissed: 4,
   };
 
+  const sellerDepthId = 'p_test_medical_seller_depth_33';
   let state: GameState = {
     ...baseState,
     players: {
       ...baseState.players,
+      [sellerDepthId]: {
+        ...otherSenior,
+        id: sellerDepthId,
+        name: 'Reserva Vendedor Teste',
+        activeLoan: undefined,
+        squadLevel: 'senior',
+      },
       [otherSenior.id]: {
         ...otherSenior,
         activeInjury: matchInjury,

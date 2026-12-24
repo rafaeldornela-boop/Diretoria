@@ -492,7 +492,20 @@ test('8. Physical profile is strictly preserved during youth promotion and club 
   )!;
   const beforeSellProfile = structuredClone(anotherSenior.physicalProfile);
   assertValidPhysicalProfile(beforeSellProfile, 'beforeSellProfile');
-  const afterSell = sellUserPlayer(ecoTransfer.state, anotherSenior.id);
+  const stateWithDepthForSell = {
+    ...ecoTransfer.state,
+    players: {
+      ...ecoTransfer.state.players,
+      p_test_phys_depth_33: {
+        ...anotherSenior,
+        id: 'p_test_phys_depth_33',
+        name: 'Reserva Profundidade Fisico',
+        activeLoan: undefined,
+        squadLevel: 'senior' as const,
+      },
+    },
+  };
+  const afterSell = sellUserPlayer(stateWithDepthForSell, anotherSenior.id);
   assert.notEqual(afterSell.players[anotherSenior.id].clubId, 'flamengo');
   assert.deepEqual(afterSell.players[anotherSenior.id].physicalProfile, beforeSellProfile);
 });
