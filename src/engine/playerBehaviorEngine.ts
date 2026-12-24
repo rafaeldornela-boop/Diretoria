@@ -60,3 +60,16 @@ export {
   applyValidatedPlayerAIProposal,
   type PlayerAIProposalExecutionResult,
 } from './playerAIProposalEngine';
+
+export {
+  computeIgnoredSituationOutcome,
+  evaluatePlayerInitiativesForRound,
+  INITIATIVE_COOLDOWN_ROUNDS,
+  isInitiativeOnCooldown,
+  isPendingSituationStillValid,
+  makeInitiativeCooldownKey,
+  MAX_IGNORED_SITUATION_IDS,
+  MAX_INITIATIVE_COOLDOWN_ENTRIES,
+  pruneInitiativeCooldowns,
+  recordInitiativeCooldown,
+} from './playerInitiativeEngine';

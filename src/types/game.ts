@@ -2483,6 +2483,11 @@ export type DialogueSituationKind =
   | 'apoio_lideranca'
   | 'renovacao_lealdade'
   | 'iniciativa_treinador'
+  | 'pedido_emprestimo'
+  | 'pedido_transferencia'
+  | 'pedido_renovacao'
+  | 'sugestao_funcao_tatica'
+  | 'apoio_relacao_comissao'
   | 'abordagem_empresario'
   | 'convite_empresario';
 
@@ -2551,6 +2556,16 @@ export interface PendingBehavioralSituation {
   createdRound: number;
   expiresRound: number;
   resolved: boolean;
+  /** Optional plain-language details describing what the player seeks (no hidden stats). */
+  desiredOutcome?: string;
+  /** Optional factual context that triggered the initiative. */
+  contextNote?: string;
+  /** Optional qualitative preview of possible consequences (attend, refuse, ignore). */
+  consequencesPreview?: string;
+  /** True when the demand requires an administrative/contractual CEO decision. */
+  requiresCEODecision?: boolean;
+  /** Deterministic key used for deduplication and cooldown tracking. */
+  cooldownKey?: string;
 }
 
 export type AgentOutreachKind =
@@ -2597,6 +2612,12 @@ export interface ClubBehavioralSystemState {
   leaveRequests?: PersonalLeaveRequest[];
   /** Optional bounded history of resolved personal leave requests. */
   leaveHistory?: PersonalLeaveRequest[];
+  /** Optional deterministic cooldown map keyed by `${entityId}:${kind}` (bounded). */
+  initiativeCooldowns?: Record<string, { season: number; round: number }>;
+  /** Optional guard preventing reprocessing initiatives for the same season/round. */
+  initiativeLastEvaluatedKey?: string;
+  /** Optional bounded list of expired situation IDs whose ignored consequence was already applied. */
+  ignoredSituationIds?: string[];
 }
 
 // ============================================================

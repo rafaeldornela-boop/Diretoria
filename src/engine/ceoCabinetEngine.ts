@@ -904,12 +904,15 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
     });
   }
 
-  // B5. High-urgency dressing room / agent escalations (only urgent in last week to choose)
+  // B5. High-urgency dressing room / player initiative escalations (only urgent in last week to choose)
   const relevantSituations = (prepared.behaviorSystem?.pendingSituations || [])
     .filter(
       (s) =>
         !s.resolved &&
-        (s.urgency === 'alta' || isLastWeekToChoose(prepared.currentRound, s.expiresRound)),
+        (s.requiresCEODecision !== false || isLastWeekToChoose(prepared.currentRound, s.expiresRound)) &&
+        (s.urgency === 'alta' ||
+          s.requiresCEODecision === true ||
+          isLastWeekToChoose(prepared.currentRound, s.expiresRound)),
     )
     .sort((a, b) => a.expiresRound - b.expiresRound);
   const expiringSituations = relevantSituations.filter((s) =>
@@ -920,6 +923,9 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
 
   for (const sit of situationsToShow) {
     const isDeadlineExpiring = isLastWeekToChoose(prepared.currentRound, sit.expiresRound);
+    const justification = sit.contextNote
+      ? `${sit.contextNote}${sit.desiredOutcome ? ` Pedido: ${sit.desiredOutcome}` : ''}`
+      : 'Situação de vestiário com impacto direto no clima do elenco.';
     pushDecision({
       id: `sit_${sit.id}`,
       dedupeKey: `situation:${sit.id}`,
@@ -930,10 +936,15 @@ export function buildCEOCabinetData(state: GameState): CEOCabinetData {
       requesterRole: sit.entitySubtitle,
       requesterPortraitRole: 'player',
       title: sit.headline,
-      justification: 'Situação de vestiário com impacto direto no clima do elenco.',
+      justification,
       financialImpact: 0,
-      expectedConsequences: 'Intervenção executiva ou alinhamento evita desgaste prolongado.',
-      recommendation: 'Treinador sugere conversa institucional para estabilizar o ambiente.',
+      expectedConsequences:
+        sit.consequencesPreview ||
+        'Intervenção executiva ou alinhamento evita desgaste prolongado.',
+      recommendation:
+        sit.requiresCEODecision === true
+          ? 'Avalie a solicitação preservando as diretrizes do clube antes do prazo.'
+          : 'Treinador sugere conversa institucional para estabilizar o ambiente.',
       supportsDirectResolve: false,
       supportsAdjustments: false,
       deadlineRound: sit.expiresRound,

@@ -46,6 +46,17 @@ import {
   isPlayerOnLeaveRequestCooldown,
   processAutonomousDepartmentLeaveRequests,
 } from './playerPersonalLeaveEngine';
+import {
+  computeIgnoredSituationOutcome,
+  evaluatePlayerInitiativesForRound,
+  INITIATIVE_COOLDOWN_ROUNDS,
+  isInitiativeOnCooldown,
+  isPendingSituationStillValid,
+  makeInitiativeCooldownKey,
+  MAX_IGNORED_SITUATION_IDS,
+  pruneInitiativeCooldowns,
+  recordInitiativeCooldown,
+} from './playerInitiativeEngine';
 
 /**
  * Round-by-round and season-rollover behavioral simulation processors.
@@ -113,9 +124,50 @@ export function advanceBehavioralRound(state: GameState, completedRound: number)
     (l) => getPersonalityTraits(l).leadership >= 74 && (l.behavior?.coachRelation.trust ?? 65) >= 60,
   );
 
-  let pendingSituations = system.pendingSituations
-    .filter((s) => !s.resolved && s.expiresRound >= migrated.currentRound)
-    .slice(0, MAX_PENDING_SITUATIONS);
+  let nextCooldowns: Record<string, { season: number; round: number }> = {
+    ...(system.initiativeCooldowns || {}),
+  };
+  let ignoredIds = [...(system.ignoredSituationIds || [])];
+  const ignoredIdSet = new Set(ignoredIds);
+
+  const pendingSituations: PendingBehavioralSituation[] = [];
+  for (const sit of system.pendingSituations) {
+    if (sit.resolved) continue;
+    const isExpired =
+      sit.expiresRound < migrated.currentRound && migrated.season >= sit.createdSeason;
+    if (isExpired) {
+      if (sit.targetType === 'player' && !ignoredIdSet.has(sit.id)) {
+        const p = nextPlayers[sit.entityId];
+        if (p && p.clubId === userClub.id && isPlayerActive(p) && p.behavior) {
+          nextPlayers[sit.entityId] = computeIgnoredSituationOutcome(
+            p,
+            sit,
+            migrated.season,
+            completedRound,
+          );
+          const cdKey = sit.cooldownKey || makeInitiativeCooldownKey(sit.entityId, sit.kind);
+          nextCooldowns = recordInitiativeCooldown(
+            nextCooldowns,
+            cdKey,
+            migrated.season,
+            completedRound,
+          );
+        }
+        ignoredIdSet.add(sit.id);
+        ignoredIds.push(sit.id);
+      }
+      continue;
+    }
+    if (!isPendingSituationStillValid({ ...migrated, players: nextPlayers }, sit).valid) {
+      continue;
+    }
+    if (pendingSituations.length < MAX_PENDING_SITUATIONS) {
+      pendingSituations.push(sit);
+    }
+  }
+  if (ignoredIds.length > MAX_IGNORED_SITUATION_IDS) {
+    ignoredIds = ignoredIds.slice(ignoredIds.length - MAX_IGNORED_SITUATION_IDS);
+  }
 
   const addSituation = (sit: Omit<PendingBehavioralSituation, 'resolved'>) => {
     if (
@@ -125,8 +177,24 @@ export function advanceBehavioralRound(state: GameState, completedRound: number)
     ) {
       return;
     }
+    const cdKey = sit.cooldownKey || makeInitiativeCooldownKey(sit.entityId, sit.kind);
+    const minCd = INITIATIVE_COOLDOWN_ROUNDS[sit.kind];
+    if (
+      minCd &&
+      isInitiativeOnCooldown(
+        nextCooldowns,
+        cdKey,
+        migrated.season,
+        completedRound,
+        minCd,
+        migrated.totalRounds || 38,
+      )
+    ) {
+      return;
+    }
     if (pendingSituations.length >= MAX_PENDING_SITUATIONS) return;
-    pendingSituations.push({ ...sit, resolved: false });
+    pendingSituations.push({ ...sit, cooldownKey: cdKey, resolved: false });
+    nextCooldowns = recordInitiativeCooldown(nextCooldowns, cdKey, migrated.season, completedRound);
   };
 
   const userActivePlayers = Object.values(nextPlayers).filter(
@@ -998,6 +1066,31 @@ export function advanceBehavioralRound(state: GameState, completedRound: number)
     }
   }
 
+  // 3b. Spontaneous individualized player initiatives (career, contract, tactical suggestion, repair)
+  // Skip in isolated no-fixture simulations (e.g. Cohort A personal-life validation).
+  let nextInitiativeLastEvaluatedKey = system.initiativeLastEvaluatedKey;
+  if (migrated.fixtures.length > 0) {
+    const initiativeEval = evaluatePlayerInitiativesForRound({
+      state: migrated,
+      system: { ...system, initiativeCooldowns: nextCooldowns },
+      players: nextPlayers,
+      userClubId: userClub.id,
+      completedRound,
+      starterSet,
+      existingOpenSituations: pendingSituations,
+    });
+    for (const sit of initiativeEval.situations) {
+      addSituation(sit);
+    }
+    for (const [cdKey, stamp] of Object.entries(initiativeEval.cooldownUpdates)) {
+      nextCooldowns = recordInitiativeCooldown(nextCooldowns, cdKey, stamp.season, stamp.round);
+    }
+    for (const art of initiativeEval.newsArticles) {
+      pushUniqueNews(art);
+    }
+    nextInitiativeLastEvaluatedKey = initiativeEval.evaluatedKey;
+  }
+
   // Recompute dressing room atmosphere after updates
   const refreshedSeniors = userSeniorPlayers.map((p) => nextPlayers[p.id]);
   const drMetrics = computeDressingRoomAtmosphere(refreshedSeniors, dr.relations, dr.leaderIds);
@@ -1159,6 +1252,9 @@ export function advanceBehavioralRound(state: GameState, completedRound: number)
           ? { ...entry, status: 'concluida' as const }
           : entry,
       ),
+      initiativeCooldowns: nextCooldowns,
+      initiativeLastEvaluatedKey: nextInitiativeLastEvaluatedKey,
+      ignoredSituationIds: ignoredIds,
     },
   };
 
@@ -1306,6 +1402,13 @@ export function advanceBehavioralSeason(
       activeDialogues: {},
       lastPersonalEventRound: 0,
       lastAgentOutreachRound: 0,
+      initiativeCooldowns: pruneInitiativeCooldowns(
+        system.initiativeCooldowns,
+        validIds,
+        nextSeason,
+      ),
+      initiativeLastEvaluatedKey: undefined,
+      ignoredSituationIds: [],
     },
   };
 }

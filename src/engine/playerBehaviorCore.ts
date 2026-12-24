@@ -759,6 +759,14 @@ export function migrateBehavioralSystemState(state: GameState): GameState {
     leaveHistory: Array.isArray(existingSystem?.leaveHistory)
       ? existingSystem!.leaveHistory.slice(-40)
       : [],
+    initiativeCooldowns:
+      existingSystem?.initiativeCooldowns && typeof existingSystem.initiativeCooldowns === 'object'
+        ? existingSystem.initiativeCooldowns
+        : undefined,
+    initiativeLastEvaluatedKey: existingSystem?.initiativeLastEvaluatedKey,
+    ignoredSituationIds: Array.isArray(existingSystem?.ignoredSituationIds)
+      ? existingSystem!.ignoredSituationIds.slice(-60)
+      : undefined,
   };
 
   return {

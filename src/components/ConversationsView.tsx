@@ -483,13 +483,42 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
                 key={sit.id}
                 type="button"
                 onClick={() => handleOpenPendingSituation(sit)}
-                className="text-left bg-white hover:bg-[#E9F7F0]/60 border border-amber-200 hover:border-emerald-300 rounded-lg px-3.5 py-2.5 transition-colors cursor-pointer"
+                className="text-left bg-white hover:bg-[#E9F7F0]/60 border border-amber-200 hover:border-emerald-300 rounded-lg px-3.5 py-2.5 transition-colors cursor-pointer space-y-1"
               >
                 <div className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-900">
                   <span className="truncate">{sit.headline}</span>
-                  <span className="text-[10px] font-bold text-emerald-700 shrink-0">Atender</span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {sit.requiresCEODecision !== undefined && (
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                          sit.requiresCEODecision
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-slate-100 text-slate-700'
+                        }`}
+                      >
+                        {sit.requiresCEODecision ? 'CEO' : 'Interna'}
+                      </span>
+                    )}
+                    <span className="text-[10px] font-bold text-emerald-700">Atender</span>
+                  </div>
                 </div>
-                <p className="text-[11px] text-slate-600 mt-0.5 line-clamp-2">{sit.summary}</p>
+                <p className="text-[11px] text-slate-600 line-clamp-2">{sit.summary}</p>
+                {sit.contextNote && (
+                  <p className="text-[10px] text-slate-500">
+                    <span className="font-semibold text-slate-700">Motivo:</span> {sit.contextNote}
+                  </p>
+                )}
+                {sit.desiredOutcome && (
+                  <p className="text-[10px] text-slate-500">
+                    <span className="font-semibold text-slate-700">Pedido:</span> {sit.desiredOutcome}
+                  </p>
+                )}
+                {sit.consequencesPreview && (
+                  <p className="text-[10px] text-slate-500">
+                    <span className="font-semibold text-slate-700">Possíveis efeitos:</span>{' '}
+                    {sit.consequencesPreview}
+                  </p>
+                )}
               </button>
             ))}
             {pendingOutreaches.map((out) => (

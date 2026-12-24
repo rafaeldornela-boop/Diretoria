@@ -25,6 +25,11 @@ import {
   migrateBehavioralSystemState,
 } from './playerBehaviorCore';
 import { LEGAL_STATUS_LABELS, evaluatePersonalDisclosureReadiness } from './playerPersonalLifeEngine';
+import {
+  isPendingSituationStillValid,
+  makeInitiativeCooldownKey,
+  recordInitiativeCooldown,
+} from './playerInitiativeEngine';
 
 /**
  * Multi-turn chained dialogue engine for player situations, agent pitches,
@@ -215,6 +220,131 @@ function getPlayerSituationChoices(
             previewHint: 'Pode soar frio para atletas com receio ou frustrados',
           },
         ];
+      case 'pedido_emprestimo':
+        return [
+          {
+            id: 'c_negociar',
+            intent: 'negociar_solucao',
+            label: 'Avaliar opções de empréstimo na janela com a diretoria',
+            previewHint: 'Demonstra abertura sem executar empréstimo automático',
+          },
+          {
+            id: 'c_prometer',
+            intent: 'prometer_oportunidades',
+            label: 'Prometer minutos nas próximas 3 rodadas em vez de emprestar',
+            previewHint: hasBrokenPromises
+              ? 'Atenção: há promessa quebrada no histórico'
+              : 'Mantém o atleta no grupo com compromisso monitorado',
+          },
+          {
+            id: 'c_explicar',
+            intent: 'explicar_decisao',
+            label: 'Explicar por que o clube precisa mantê-lo no elenco agora',
+            previewHint: 'Preserva o planejamento esportivo com transparência',
+          },
+          {
+            id: 'c_profissionalismo',
+            intent: 'profissionalismo',
+            label: 'Recusar a ideia e cobrar disputa por espaço nos treinos',
+            previewHint: 'Decisão firme — pode gerar frustração moderada',
+          },
+        ];
+      case 'pedido_transferencia':
+        return [
+          {
+            id: 'c_negociar',
+            intent: 'negociar_solucao',
+            label: 'Avaliar o mercado na janela preservando os interesses do clube',
+            previewHint: 'Alinha saída possível sem forçar venda imediata',
+          },
+          {
+            id: 'c_compreensao',
+            intent: 'compreensao',
+            label: 'Ouvir os motivos do desgaste e tentar recuperar o ambiente',
+            previewHint: 'Busca reduzir tensão antes de decisão de mercado',
+          },
+          {
+            id: 'c_explicar',
+            intent: 'explicar_decisao',
+            label: 'Reafirmar que decisões de transferência cabem ao clube',
+            previewHint: 'Marca autoridade executiva com transparência',
+          },
+          {
+            id: 'c_profissionalismo',
+            intent: 'profissionalismo',
+            label: 'Cobrar cumprimento profissional do contrato vigente',
+            previewHint: 'Postura rígida — alto risco de atrito em perfis ambiciosos',
+          },
+        ];
+      case 'pedido_renovacao':
+        return [
+          {
+            id: 'c_negociar',
+            intent: 'negociar_solucao',
+            label: 'Sinalizar abertura para conversar termos com a diretoria',
+            previewHint: 'Fortalece vínculo sem alterar salário automaticamente',
+          },
+          {
+            id: 'c_elogiar',
+            intent: 'elogiar',
+            label: 'Valorizar o atleta e prometer análise no momento oportuno',
+            previewHint: 'Reforça estima e ganha tempo com clareza',
+          },
+          {
+            id: 'c_explicar',
+            intent: 'explicar_decisao',
+            label: 'Explicar que a renovação dependerá da avaliação da temporada',
+            previewHint: 'Mantém governança orçamentária com franqueza',
+          },
+          {
+            id: 'c_profissionalismo',
+            intent: 'profissionalismo',
+            label: 'Adiar a conversa e pedir foco exclusivo em campo',
+            previewHint: 'Pode gerar insegurança sobre estabilidade futura',
+          },
+        ];
+      case 'sugestao_funcao_tatica':
+        return [
+          {
+            id: 'c_compreensao',
+            intent: 'compreensao',
+            label: 'Ouvir a sugestão e encaminhar para análise do treinador',
+            previewHint: 'Valoriza iniciativa preservando a autoridade técnica',
+          },
+          {
+            id: 'c_explicar',
+            intent: 'explicar_decisao',
+            label: 'Explicar que a função em campo segue critérios da comissão',
+            previewHint: 'Reforça hierarquia tática com respeito',
+          },
+          {
+            id: 'c_profissionalismo',
+            intent: 'profissionalismo',
+            label: 'Pedir que cumpra a função definida sem questionar',
+            previewHint: 'Firmeza direta — pode esfriar o diálogo',
+          },
+        ];
+      case 'apoio_relacao_comissao':
+        return [
+          {
+            id: 'c_compreensao',
+            intent: 'compreensao',
+            label: 'Acolher o diálogo e reforçar confiança mútua',
+            previewHint: 'Favorece reconstrução de clima e respaldo humano',
+          },
+          {
+            id: 'c_negociar',
+            intent: 'negociar_solucao',
+            label: 'Alinhar expectativas práticas para as próximas rodadas',
+            previewHint: 'Cria ambiente construtivo de trabalho',
+          },
+          {
+            id: 'c_profissionalismo',
+            intent: 'profissionalismo',
+            label: 'Cobrar resposta objetiva nos treinos antes de reaproximação',
+            previewHint: 'Pode soar distante em momentos delicados',
+          },
+        ];
       default:
         return [
           {
@@ -376,6 +506,24 @@ export function startChainedDialogue(
       ? system.pendingSituations.find((s) => s.id === params.situationId)
       : system.pendingSituations.find((s) => s.entityId === player.id && !s.resolved);
 
+    if (params.situationId && !pending) {
+      return {
+        state: migrated,
+        session: null,
+        error: 'Esta solicitação não está mais disponível.',
+      };
+    }
+    if (pending) {
+      const validity = isPendingSituationStillValid(migrated, pending);
+      if (!validity.valid) {
+        return {
+          state: migrated,
+          session: null,
+          error: validity.reason || 'Esta solicitação não é mais válida.',
+        };
+      }
+    }
+
     const kind: DialogueSituationKind =
       params.situationKind ||
       pending?.kind ||
@@ -481,6 +629,32 @@ export function startChainedDialogue(
             : medView.toneHint === 'ansioso'
               ? `Já me sinto com muita vontade de voltar a jogar logo. Sei que o DM recomenda calma, mas quero entender qual é o plano real para os meus minutos.`
               : `Agradeço o espaço para conversar sobre minha recuperação e o retorno gradual ao elenco.`;
+    } else if (kind === 'pedido_emprestimo') {
+      title = 'Solicitação de empréstimo';
+      openingText = `Quero crescer e ajudar o ${userClub.shortName} no futuro, mas ficar parado sem minutos atrasa minha evolução. Vocês aceitam avaliar um empréstimo na janela para eu ganhar ritmo?`;
+    } else if (kind === 'pedido_transferencia') {
+      title = 'Conversa sobre desejo de transferência';
+      openingText =
+        brokenMemory || player.behavior.coachRelation.status === 'rompido'
+          ? `Chegou a hora de ser sincero: do jeito que as coisas foram conduzidas, não vejo mais clima para seguir aqui. Quero pedir que a diretoria ouça propostas por mim.`
+          : `Respeito muito o ${userClub.shortName}, mas estou inquieto com meu espaço e minha carreira. Gostaria de saber se o clube aceita avaliar uma saída na janela.`;
+    } else if (kind === 'pedido_renovacao') {
+      title = 'Interesse em renovação contratual';
+      openingText =
+        traits.loyalty >= 68
+          ? `Meu contrato está entrando na reta final e minha prioridade é ouvir o ${userClub.shortName}. Gostaria de entender se vocês têm interesse em renovar e dar estabilidade para a minha família.`
+          : `Como meu vínculo está acabando, preciso planejar os próximos passos da minha carreira. Podemos conversar sobre uma possível renovação?`;
+    } else if (kind === 'sugestao_funcao_tatica') {
+      title = 'Sugestão de função em campo';
+      openingText = `Sei que a escalação e a tática são sempre decisão do treinador, mas queria compartilhar uma leitura respeitosa: sinto que posso render ainda mais se a comissão considerar ajustar minha função em campo.`;
+    } else if (kind === 'apoio_relacao_comissao') {
+      const hasNegPersonal = player.behavior.personalLife.activeEffect?.sentiment === 'negativo';
+      title = hasNegPersonal
+        ? 'Pedido de apoio em momento delicado'
+        : 'Reaproximação com a comissão';
+      openingText = hasNegPersonal
+        ? `Estou passando por um episódio pessoal que tem pesado na minha rotina. Vim conversar aberto porque quero apoio do clube para manter o foco no trabalho.`
+        : `Percebi que nossa relação esfriou nas últimas semanas. Não quero deixar o desgaste crescer — prefiro conversar de frente para alinhar as coisas e ajudar o grupo.`;
     } else {
       title = `Alinhamento individual · ${player.name}`;
       if (brokenMemory) {
@@ -634,6 +808,39 @@ export function advanceChainedDialogueTurn(
     return { state: migrated, session, impactSummary: '' };
   }
 
+  const isClosing = choice.intent === 'encerrar' || session.turn >= session.maxTurns;
+  const nextTurn = session.turn + 1;
+
+  // Revalidate linked pending situation before executing any resolution mutation
+  if (session.targetType === 'player' && session.situationId) {
+    const linkedSit = system.pendingSituations.find((s) => s.id === session.situationId);
+    if (linkedSit) {
+      const validity = isPendingSituationStillValid(migrated, linkedSit);
+      if (!validity.valid) {
+        const closedInvalid: ChainedDialogueSession = {
+          ...session,
+          status: 'concluida',
+          availableChoices: [],
+          outcomeSummary: validity.reason || 'Solicitação invalidada antes da resolução.',
+        };
+        return {
+          state: {
+            ...migrated,
+            behaviorSystem: {
+              ...system,
+              activeDialogues: {
+                ...system.activeDialogues,
+                [entityId]: closedInvalid,
+              },
+            },
+          },
+          session: closedInvalid,
+          impactSummary: closedInvalid.outcomeSummary || '',
+        };
+      }
+    }
+  }
+
   const userClub = migrated.clubs[migrated.userClubId];
   const managerName = migrated.owner.name;
   const nextPlayers = { ...migrated.players };
@@ -644,9 +851,6 @@ export function advanceChainedDialogueTurn(
     relations: [...(system.dressingRooms[userClub.id]?.relations || [])],
   };
   let generatedNews: NewsArticle | null = null;
-
-  const isClosing = choice.intent === 'encerrar' || session.turn >= session.maxTurns;
-  const nextTurn = session.turn + 1;
 
   const managerMsg: DialogueTurnMessage = {
     id: `msg_mgr_${Date.now()}_${session.turn}`,
@@ -730,6 +934,25 @@ export function advanceChainedDialogueTurn(
           characterReply = `Valorizo você assumir o erro em vez de inventar desculpa, mas vou precisar ver atitude prática nas próximas semanas.`;
           memorySummary = 'Aceitou pedido de desculpas após promessa quebrada, mas segue em alerta.';
           memorySentiment = 'neutro';
+        } else if (session.situationKind === 'sugestao_funcao_tatica') {
+          trustDelta = 5;
+          respectDelta = 6;
+          fairnessDelta = 5;
+          moraleDelta = 3;
+          toneTag = 'Ouvido';
+          characterReply = `Obrigado por escutar. Vou continuar cumprindo o que o treinador pedir e fico feliz por saber que minha leitura será analisada.`;
+          memorySummary = 'Sentiu respeito ao sugerir ajuste de função tática à comissão.';
+          memorySentiment = 'positivo';
+        } else if (session.situationKind === 'apoio_relacao_comissao') {
+          trustDelta = 7;
+          respectDelta = 5;
+          projectDelta = 5;
+          moraleDelta = 4;
+          toneTag = 'Acolhido';
+          characterReply = `Essa conversa tirou um peso das costas. Pode contar com meu comprometimento total com o grupo e com a comissão.`;
+          memoryKind = 'reconciliacao';
+          memorySummary = 'Recebeu apoio e fortaleceu a relação com a comissão técnica.';
+          memorySentiment = 'positivo';
         } else {
           trustDelta = 5;
           fairnessDelta = 4;
@@ -949,6 +1172,15 @@ export function advanceChainedDialogueTurn(
         if (session.situationKind === 'promessa_quebrada') {
           characterReply = `Fechado. Preferia que tudo tivesse ocorrido antes, mas um plano honesto agora já mostra respeito.`;
           memorySummary = 'Chegou a um novo alinhamento honesto após ruído anterior.';
+        } else if (session.situationKind === 'pedido_emprestimo') {
+          characterReply = `Obrigado por abrir essa avaliação. Vou seguir treinando sério enquanto a diretoria analisa opções de empréstimo na janela.`;
+          memorySummary = 'Recebeu sinal verde para avaliação de empréstimo pela diretoria.';
+        } else if (session.situationKind === 'pedido_transferencia') {
+          characterReply = `Fico mais tranquilo sabendo que o clube vai avaliar o mercado com franqueza. Enquanto estiver aqui, mantenho meu respeito em campo.`;
+          memorySummary = 'Diretoria concordou em avaliar opções de mercado preservando os interesses do clube.';
+        } else if (session.situationKind === 'pedido_renovacao') {
+          characterReply = `Ótima notícia. Vou aguardar o contato da diretoria para discutir termos com calma quando abrirem a negociação.`;
+          memorySummary = 'Diretoria demonstrou abertura para negociar renovação contratual.';
         } else {
           characterReply = `Esse equilíbrio funciona para mim. Vamos seguir trabalhando juntos com clareza.`;
           memorySummary = 'Alinhou solução prática em conversa direta com o comando.';
@@ -1219,6 +1451,16 @@ export function advanceChainedDialogueTurn(
       ].slice(0, 20)
     : system.recentDialogueSummaries;
 
+  const nextCooldowns =
+    isClosing && session.targetType === 'player'
+      ? recordInitiativeCooldown(
+          system.initiativeCooldowns,
+          makeInitiativeCooldownKey(entityId, session.situationKind),
+          migrated.season,
+          migrated.currentRound,
+        )
+      : system.initiativeCooldowns;
+
   return {
     state: {
       ...migrated,
@@ -1239,6 +1481,7 @@ export function advanceChainedDialogueTurn(
           [entityId]: updatedSession,
         },
         recentDialogueSummaries: nextRecentSummaries,
+        initiativeCooldowns: nextCooldowns,
       },
     },
     session: updatedSession,
