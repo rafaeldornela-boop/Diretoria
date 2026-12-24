@@ -42,6 +42,11 @@ import {
   createOrAdvanceObserverReport,
   deepenExistingScoutReport,
 } from './scoutingEngine';
+import {
+  applyCoachOpponentPreparationToTactics,
+  persistOpponentIntel,
+  prepareNextMatchOpponentIntel,
+} from './opponentScoutingEngine';
 import { clamp } from './deterministicRng';
 import {
   advancePlayerInjuryRecovery,
@@ -693,6 +698,35 @@ export function advanceRoundAndSimulateOthers(
             },
           },
         };
+      }
+    }
+    if (isUserFx && working.owner?.coach) {
+      const userClubId = working.userClubId;
+      const alreadyApplied =
+        working.opponentScouting?.appliedFixtureIds?.includes(fx.id) ?? false;
+      const intel = prepareNextMatchOpponentIntel(working, fx.id);
+      if (intel) {
+        if (!alreadyApplied) {
+          const userClubObj = simClubs[userClubId];
+          if (userClubObj) {
+            const prep = applyCoachOpponentPreparationToTactics(
+              userClubObj.tactics,
+              intel.interpretation,
+            );
+            if (prep.tactics !== userClubObj.tactics) {
+              simClubs = {
+                ...simClubs,
+                [userClubId]: {
+                  ...userClubObj,
+                  tactics: prep.tactics,
+                },
+              };
+            }
+          }
+          working = persistOpponentIntel(working, intel, true);
+        } else if (!intel.reusedFromCache) {
+          working = persistOpponentIntel(working, intel, false);
+        }
       }
     }
     const sim = simulateMatch(fx, simClubs, working.players, {

@@ -3784,6 +3784,7 @@ export interface GameState {
   staffAI?: StaffAISystemState;
   pressAI?: PressAISystemState;
   agentAI?: import('../ai/agentAI').AgentAIState;
+  opponentScouting?: import('../engine/opponentScoutingEngine').OpponentScoutingState;
   governance?: GovernanceState;
   staffMarket?: StaffMarketState;
   lastProTrainingInjurySeason?: number;

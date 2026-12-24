@@ -10,6 +10,7 @@ import { createInitialConversations } from './presidentConversationEngine';
 import { createInitialNewsFeed } from './newsEngine';
 import { migrateGameStateIdentity } from './playerIdentityEngine';
 import { migrateScoutingState } from './scoutingEngine';
+import { migrateOpponentScoutingState } from './opponentScoutingEngine';
 import { migrateYouthAcademyState } from './youthAcademyEngine';
 import { migrateCaptureNetworkState } from './regionalCaptureEngine';
 import { migrateYouthDevelopmentState } from './youthDevelopmentEngine';
@@ -129,12 +130,14 @@ export function migrateParsedSave(
     const migrated = ensureStaffMarketState(
       ensureFinancialGovernanceFields(
         migrateGovernanceState(
-          migratePressAIState(
-            migrateStaffAIState(
-              migratePlayerAIDialoguesState(
-                migrateClubPresidentState(
-                  migrateAutonomousMarketState(
-                    migrateBehavioralSystemState(withMinSquads),
+          migrateOpponentScoutingState(
+            migratePressAIState(
+              migrateStaffAIState(
+                migratePlayerAIDialoguesState(
+                  migrateClubPresidentState(
+                    migrateAutonomousMarketState(
+                      migrateBehavioralSystemState(withMinSquads),
+                    ),
                   ),
                 ),
               ),

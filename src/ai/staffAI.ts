@@ -29,6 +29,10 @@ import {
 import { canExecuteMarketOperation } from '../engine/transferWindowRules';
 import { formatGovernanceContextForPrompt } from '../engine/governanceEngine';
 import {
+  formatOpponentIntelForStaffPrompt,
+  prepareNextMatchOpponentIntel,
+} from '../engine/opponentScoutingEngine';
+import {
   describeInstitutionalMedicalCapacity,
   resolveClubMedicalSupport,
 } from '../engine/injuryEngine';
@@ -190,6 +194,7 @@ export interface StaffContextSnapshot {
     completedReports: number;
     observedPlayersCount: number;
     highlights: string[];
+    opponentIntelSummary?: string | null;
   };
   dataGroundedAlerts: string[];
   missingDataNotes: string[];
@@ -1435,6 +1440,15 @@ export function buildStaffContextSnapshot(
       ? `${pl.name} (${pl.position}, ${pl.age}a, OVR ${pl.overall}) — ${trimText(r.summary || 'observado', 75)}`
       : `Atleta observado (${r.playerId})`;
   });
+  const nextOpponentIntel = nextFixture
+    ? prepareNextMatchOpponentIntel(state, nextFixture.id)
+    : null;
+  const opponentIntelSummary = nextOpponentIntel
+    ? formatOpponentIntelForStaffPrompt(
+        nextOpponentIntel.report,
+        nextOpponentIntel.interpretation,
+      )
+    : null;
 
   const weeklyWageBill =
     seniorPlayers.reduce((sum, p) => sum + p.wage, 0) +
@@ -1614,6 +1628,7 @@ export function buildStaffContextSnapshot(
       completedReports: (state.scoutReports || []).length,
       observedPlayersCount: (state.observedPlayerIds || []).length,
       highlights: recentReports,
+      opponentIntelSummary,
     },
     dataGroundedAlerts,
     missingDataNotes,
@@ -2314,6 +2329,9 @@ function buildRoleSpecificContextLines(
         `Esquema atual: ${snap.tactics.formation} (${snap.tactics.mentality}) | Base disponível: ${snap.squadSummary.youthCount} jovens`,
         `Observação: ${snap.scoutingSummary.activeMissions} missão(ões) ativa(s), ${snap.scoutingSummary.completedReports} relatório(s), ${snap.scoutingSummary.observedPlayersCount} observado(s)`,
         `Destaques observados: ${snap.scoutingSummary.highlights.join(' | ') || 'Nenhum relatório concluído'}`,
+        snap.scoutingSummary.opponentIntelSummary
+          ? `Observação do próximo adversário (consultivo): ${snap.scoutingSummary.opponentIntelSummary}`
+          : 'Observação do próximo adversário: sem jogo agendado ou sem dados observáveis.',
         `Janela de transferências: ${snap.club.transferWindowLabel} | Orçamento de transferências: ${formatMoney(snap.club.transferBudget, false)}`,
       ];
 
@@ -2955,6 +2973,9 @@ export function buildTechnicalMeetingPromptPayload(
     `Setores carentes: ${snap.squadSummary.thinPositions.join(', ') || 'Nenhum'} | Contratos curtos: ${snap.squadSummary.expiringContracts.join('; ') || 'Nenhum'} | Moral baixa: ${snap.squadSummary.lowMoralePlayers.join('; ') || 'Nenhum'}`,
     `Destaques: ${snap.squadSummary.topPerformers.join('; ') || 'Sem jogos oficiais ainda'}`,
     `Scouting: ${snap.scoutingSummary.activeMissions} missões ativas, ${snap.scoutingSummary.completedReports} relatórios, ${snap.scoutingSummary.observedPlayersCount} observados`,
+    snap.scoutingSummary.opponentIntelSummary
+      ? `Relatório de adversário (observação e avaliação autônoma do treinador): ${snap.scoutingSummary.opponentIntelSummary}`
+      : '',
     `Finanças & Torcida: Saldo ${formatMoney(snap.club.balance, false)} | Orçamento transferências ${formatMoney(snap.club.transferBudget, false)} | Folha ${formatMoney(snap.club.weeklyWageBill, false)}/sem | Janela ${snap.club.transferWindowLabel} | Torcida ${snap.club.fanApproval}%`,
     snap.dataGroundedAlerts.length > 0
       ? `ALERTAS FACTUAIS:\n- ${snap.dataGroundedAlerts.join('\n- ')}`
