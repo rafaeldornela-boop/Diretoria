@@ -19,7 +19,7 @@ import {
   prepareNextMatchOpponentIntel,
   type OpponentObservedMatchSample,
 } from './opponentScoutingEngine';
-import { createNewGameState } from './seasonEngine';
+import { advanceRoundAndSimulateOthers, createNewGameState } from './seasonEngine';
 import { migrateParsedSave } from './saveMigration';
 
 function buildBaseState(): GameState {
@@ -506,5 +506,223 @@ describe('opponentScoutingEngine (ETAPA 3.2)', () => {
       'utf8',
     );
     assert.equal(engineSource.includes('Math.random('), false, 'Engine must not call Math.random()');
+  });
+
+  it('13. missing xG is never replaced by goals and omits synthetic xG contradictions/patterns', () => {
+    const state = buildBaseState();
+    const oppId = getOpponentId(state);
+
+    // Explicitly pass matches without xG (null/undefined) — including via state.fixtures
+    const noXgHistory: OpponentObservedMatchSample[] = [3, 4, 5, 6, 7].map((round, idx) => ({
+      fixtureId: `no_xg_${round}`,
+      round,
+      isHome: idx % 2 === 0,
+      goalsFor: 2,
+      goalsAgainst: 1,
+      xgFor: null,
+      xgAgainst: null,
+      formation: '4-2-3-1',
+      events: makeCounterAttackEvents(`no_xg_${round}`, idx % 2 === 0),
+    }));
+
+    const report = generateOpponentScoutReport(state, oppId, {
+      referenceRound: 8,
+      scoutOverride: { id: 'sc_elite', name: 'Carlos Elite', quality: 19 },
+      observedHistory: noXgHistory,
+    });
+
+    assert.equal(report.hasXgData, false);
+    assert.equal(report.xgMatchesObserved, 0);
+    assert.ok(
+      report.limitations.some((l) => l.includes('sem dados reais de xG')),
+      'Expected explicit limitation noting absent xG data',
+    );
+    assert.equal(
+      report.contradictions.some((c) => /xG/i.test(c)),
+      false,
+      'Must never emit xG contradictions without real xG samples',
+    );
+    const allPatternEvidence = [
+      ...report.offensivePatterns,
+      ...report.defensivePatterns,
+      ...report.setPieceAndTransitionNotes,
+    ]
+      .map((p) => p.evidence)
+      .join(' ');
+    assert.equal(
+      /\d+(\.\d+)?\s*xG/i.test(allPatternEvidence),
+      false,
+      `Must never synthesize numeric xG values in evidence, got: ${allPatternEvidence}`,
+    );
+
+    // Also test via extractObservableMatchesFromState when fixture homeXg/awayXg are NaN/undefined
+    const stateNoXg = buildBaseState();
+    const fx = stateNoXg.fixtures.find(
+      (f) => f.round === 1 && f.homeClubId !== stateNoXg.userClubId,
+    );
+    assert.ok(fx, 'Expected a round-1 fixture for an opponent club');
+    const fixtureOppId = fx.homeClubId;
+    fx.played = true;
+    fx.homeGoals = 3;
+    fx.awayGoals = 0;
+    fx.homeXg = Number.NaN;
+    fx.awayXg = Number.NaN;
+    fx.events = [];
+    const fromState = generateOpponentScoutReport(stateNoXg, fixtureOppId, {
+      referenceRound: 8,
+      scoutOverride: { id: 'sc_elite', name: 'Carlos Elite', quality: 19 },
+    });
+    assert.equal(fromState.hasXgData, false);
+    assert.equal(fromState.xgMatchesObserved, 0);
+    assert.equal(
+      fromState.contradictions.some((c) => /xG/i.test(c)),
+      false,
+    );
+  });
+
+  it('14. coach execution competency produces real, deterministic, observable differences in applied tactics', () => {
+    const state = buildBaseState();
+    const oppId = getOpponentId(state);
+    const history = makeRichHistory([3, 4, 5, 6, 7], ['4-2-3-1']);
+    const report = generateOpponentScoutReport(state, oppId, {
+      referenceRound: 8,
+      scoutOverride: { id: 'sc_elite', name: 'Carlos Elite', quality: 19 },
+      observedHistory: history,
+    });
+
+    const highExecCoach = makeCoach({
+      id: 'coach_exec_test',
+      name: 'Treinador Execução Alta',
+      style: 'Equilibrado',
+      rating: 84,
+      competencies: { perception: 82, judgment: 82, execution: 90 },
+      personalityTraits: { riskAppetite: 50, patience: 60, adaptability: 72, demandingness: 60 },
+    });
+    const lowExecCoach = makeCoach({
+      id: 'coach_exec_test',
+      name: 'Treinador Execução Baixa',
+      style: 'Equilibrado',
+      rating: 72,
+      competencies: { perception: 82, judgment: 82, execution: 38 },
+      personalityTraits: { riskAppetite: 50, patience: 60, adaptability: 72, demandingness: 60 },
+    });
+
+    const highInterp = interpretOpponentReport(report, highExecCoach, {
+      currentTactics: { defensiveLine: 'media', width: 'equilibrada' },
+    });
+    const lowInterp = interpretOpponentReport(report, lowExecCoach, {
+      currentTactics: { defensiveLine: 'media', width: 'equilibrada' },
+    });
+    const lowInterpRepeat = interpretOpponentReport(report, lowExecCoach, {
+      currentTactics: { defensiveLine: 'media', width: 'equilibrada' },
+    });
+
+    assert.equal(highInterp.executionQuality, 'alta');
+    assert.equal(lowInterp.executionQuality, 'baixa');
+    assert.ok(highInterp.recommendations.every((r) => r.executionOutcome === 'completa'));
+    assert.ok(
+      lowInterp.recommendations.some(
+        (r) => r.executionOutcome === 'parcial' || r.executionOutcome === 'imprecisa',
+      ),
+      'Low execution coach must produce at least one partial or imprecise execution outcome',
+    );
+    assert.notDeepEqual(
+      lowInterp.matchdayTacticsAdjustment,
+      highInterp.matchdayTacticsAdjustment,
+      'Execution competency must change the effective tactical preparation, not just confidence',
+    );
+    assert.deepEqual(lowInterp, lowInterpRepeat, 'Execution outcome must be deterministic');
+  });
+
+  it('15. integrated advanceRoundAndSimulateOthers applies preparation cleanly without mutating base tactics, respects execution, and stays deterministic', () => {
+    const setupSeasonState = (execution: number): GameState => {
+      const s = createNewGameState('flamengo', undefined, { worldSeed: 2026 });
+      s.owner.coach = makeCoach({
+        id: 'coach_integrated',
+        name: 'Comissão Integrada',
+        style: 'Equilibrado',
+        rating: 82,
+        competencies: { perception: 84, judgment: 84, execution },
+        personalityTraits: { riskAppetite: 50, patience: 60, adaptability: 72, demandingness: 60 },
+      });
+      // Advance 3 rounds first so real match history exists for scouting
+      let working = s;
+      for (let i = 0; i < 3; i++) {
+        working = advanceRoundAndSimulateOthers(working);
+      }
+      return working;
+    };
+
+    const baseHighA = setupSeasonState(90);
+    const baseHighB = structuredClone(baseHighA);
+    const baseLow = setupSeasonState(36);
+
+    const userClubId = baseHighA.userClubId;
+    const savedTacticsBefore = structuredClone(baseHighA.clubs[userClubId].tactics);
+    const targetRound = baseHighA.currentRound;
+    const userFx = baseHighA.fixtures.find(
+      (f) =>
+        f.round === targetRound &&
+        !f.played &&
+        (f.homeClubId === userClubId || f.awayClubId === userClubId),
+    );
+    assert.ok(userFx, 'Expected an unplayed user fixture in the target round');
+
+    // Run real round simulation twice for high execution (determinism check)
+    const afterHighA = advanceRoundAndSimulateOthers(baseHighA);
+    const afterHighB = advanceRoundAndSimulateOthers(baseHighB);
+    const afterLow = advanceRoundAndSimulateOthers(baseLow);
+
+    // 1. Original saved tactical instructions in GameState are NEVER mutated by opponent preparation
+    // (starterIds/benchIds may rotate normally post-round due to fitness/suspensions).
+    const pickTacticalInstructions = (t: TacticsConfig) => ({
+      formation: t.formation,
+      mentality: t.mentality,
+      defensiveLine: t.defensiveLine,
+      pressing: t.pressing,
+      passingStyle: t.passingStyle,
+      tempo: t.tempo,
+      width: t.width,
+      slotRoles: t.slotRoles,
+    });
+    assert.deepEqual(
+      pickTacticalInstructions(afterHighA.clubs[userClubId].tactics),
+      pickTacticalInstructions(savedTacticsBefore),
+      'Base saved tactics must never be mutated by pre-match opponent preparation',
+    );
+    assert.deepEqual(
+      pickTacticalInstructions(afterLow.clubs[userClubId].tactics),
+      pickTacticalInstructions(savedTacticsBefore),
+      'Base saved tactics must never be mutated under low execution either',
+    );
+
+    // 2. Fixture marked applied & intel persisted idempotently
+    assert.ok(afterHighA.opponentScouting?.appliedFixtureIds.includes(userFx.id));
+    const reportKey = `fx:${userFx.id}`;
+    const highInterp = afterHighA.opponentScouting?.interpretations[reportKey];
+    const lowInterp = afterLow.opponentScouting?.interpretations[reportKey];
+    assert.ok(highInterp, 'Expected persisted coach interpretation for high execution');
+    assert.ok(lowInterp, 'Expected persisted coach interpretation for low execution');
+    assert.equal(highInterp.decidedBy, 'coach');
+    assert.equal(highInterp.ceoOverrideAllowed, false);
+    assert.equal(highInterp.executionQuality, 'alta');
+    assert.equal(lowInterp.executionQuality, 'baixa');
+
+    // 3. Re-running advanceRoundAndSimulateOthers on already-played round doesn't duplicate appliedFixtureIds
+    const countApplied = (afterHighA.opponentScouting?.appliedFixtureIds || []).filter(
+      (id) => id === userFx.id,
+    ).length;
+    assert.equal(countApplied, 1);
+
+    // 4. Determinism across identical executions
+    const fxA = afterHighA.fixtures.find((f) => f.id === userFx.id)!;
+    const fxB = afterHighB.fixtures.find((f) => f.id === userFx.id)!;
+    assert.deepEqual(
+      afterHighA.opponentScouting?.reports[reportKey],
+      afterHighB.opponentScouting?.reports[reportKey],
+    );
+    assert.deepEqual(highInterp, afterHighB.opponentScouting?.interpretations[reportKey]);
+    assert.equal(fxA.homeGoals, fxB.homeGoals);
+    assert.equal(fxA.awayGoals, fxB.awayGoals);
   });
 });

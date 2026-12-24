@@ -72,8 +72,8 @@ export interface OpponentObservedMatchSample {
   isHome: boolean;
   goalsFor: number;
   goalsAgainst: number;
-  xgFor: number;
-  xgAgainst: number;
+  xgFor?: number | null;
+  xgAgainst?: number | null;
   formation?: FormationKey | null;
   events?: MatchEvent[];
   dominantCorridor?: PitchCorridor;
@@ -91,6 +91,8 @@ export interface OpponentScoutReport {
   generatedAtSeason: number;
   generatedAtRound: number;
   matchesObserved: number;
+  xgMatchesObserved?: number;
+  hasXgData?: boolean;
   lastObservedRound: number | null;
   roundsSinceLastObservation: number | null;
   observationBasis: OpponentObservationBasis;
@@ -119,6 +121,12 @@ export type CoachPrepRecommendationStatus =
   | 'adaptada'
   | 'rejeitada';
 
+export type CoachExecutionOutcome =
+  | 'completa'
+  | 'parcial'
+  | 'imprecisa'
+  | 'nao_aplicada';
+
 export interface CoachOpponentRecommendation {
   id: string;
   title: string;
@@ -132,6 +140,9 @@ export interface CoachOpponentRecommendation {
   confidence: number; // 0..100
   /** Internal audit flag when a low-competence coach draws a counterproductive conclusion. */
   isMisguided?: boolean;
+  /** Real deterministic execution outcome derived from coach `execution` competency. */
+  executionOutcome?: CoachExecutionOutcome;
+  executionNote?: string;
 }
 
 export type CoachOpponentOverallDecision =
@@ -164,6 +175,7 @@ export interface CoachOpponentInterpretation {
   ceoOverrideAllowed: false;
   summary: string;
   misreadOccurred: boolean;
+  executionQuality?: 'alta' | 'media' | 'baixa';
 }
 
 export interface OpponentScoutingState {
@@ -376,12 +388,16 @@ function extractObservableMatchesFromState(
       : null;
     const goalsFor = (isHome ? fx.homeGoals : fx.awayGoals) ?? 0;
     const goalsAgainst = (isHome ? fx.awayGoals : fx.homeGoals) ?? 0;
-    const xgFor = Number.isFinite(isHome ? fx.homeXg : fx.awayXg)
-      ? round2(isHome ? fx.homeXg : fx.awayXg)
-      : round2(goalsFor);
-    const xgAgainst = Number.isFinite(isHome ? fx.awayXg : fx.homeXg)
-      ? round2(isHome ? fx.awayXg : fx.homeXg)
-      : round2(goalsAgainst);
+    const rawXgFor = isHome ? fx.homeXg : fx.awayXg;
+    const rawXgAgainst = isHome ? fx.awayXg : fx.homeXg;
+    const xgFor =
+      typeof rawXgFor === 'number' && Number.isFinite(rawXgFor)
+        ? round2(rawXgFor)
+        : null;
+    const xgAgainst =
+      typeof rawXgAgainst === 'number' && Number.isFinite(rawXgAgainst)
+        ? round2(rawXgAgainst)
+        : null;
 
     return {
       fixtureId: fx.id,
@@ -400,8 +416,8 @@ function extractObservableMatchesFromState(
 function inferStyleFromObservableMetrics(metrics: {
   avgGoalsFor: number;
   avgGoalsAgainst: number;
-  avgXgFor: number;
-  avgXgAgainst: number;
+  avgXgFor: number | null;
+  avgXgAgainst: number | null;
   counterShare: number;
   setPieceShare: number;
   avgCornersFor: number;
@@ -410,20 +426,48 @@ function inferStyleFromObservableMetrics(metrics: {
   if (metrics.counterShare >= 0.32 && metrics.avgGoalsFor >= 1.1) {
     return 'Transição rápida';
   }
-  if (metrics.avgXgAgainst <= 0.95 && metrics.avgGoalsAgainst <= 1.0 && metrics.avgXgFor <= 1.35) {
+  if (
+    metrics.avgXgAgainst !== null &&
+    metrics.avgXgFor !== null &&
+    metrics.avgXgAgainst <= 0.95 &&
+    metrics.avgGoalsAgainst <= 1.0 &&
+    metrics.avgXgFor <= 1.35
+  ) {
     return 'Bloco compacto';
   }
-  if (metrics.avgXgFor >= 1.65 && metrics.avgCornersFor >= 5) {
+  if (
+    metrics.avgXgFor !== null &&
+    metrics.avgXgFor >= 1.65 &&
+    metrics.avgCornersFor >= 5
+  ) {
     return 'Ofensivo propositivo';
   }
-  if (metrics.avgFouls >= 13 && metrics.avgXgAgainst <= 1.35) {
+  if (
+    metrics.avgFouls >= 13 &&
+    (metrics.avgXgAgainst !== null
+      ? metrics.avgXgAgainst <= 1.35
+      : metrics.avgGoalsAgainst <= 1.35)
+  ) {
     return 'Pressão física';
   }
   if (metrics.setPieceShare >= 0.3 && metrics.avgCornersFor >= 4.5) {
     return 'Jogo direto e bola parada';
   }
-  if (metrics.avgXgFor >= 1.4 && metrics.avgXgAgainst >= 1.4) {
+  if (
+    metrics.avgXgFor !== null &&
+    metrics.avgXgAgainst !== null &&
+    metrics.avgXgFor >= 1.4 &&
+    metrics.avgXgAgainst >= 1.4
+  ) {
     return 'Jogo aberto e vertical';
+  }
+  if (
+    metrics.avgXgFor === null &&
+    metrics.avgXgAgainst === null &&
+    metrics.avgGoalsAgainst <= 0.8 &&
+    metrics.avgGoalsFor <= 1.2
+  ) {
+    return 'Bloco compacto';
   }
   return 'Equilibrado';
 }
@@ -536,6 +580,8 @@ export function generateOpponentScoutReport(
       generatedAtSeason: season,
       generatedAtRound: referenceRound,
       matchesObserved: 0,
+      xgMatchesObserved: 0,
+      hasXgData: false,
       lastObservedRound: null,
       roundsSinceLastObservation: null,
       observationBasis: 'sem_dados',
@@ -565,6 +611,11 @@ export function generateOpponentScoutReport(
   let totalGoalsAgainst = 0;
   let totalXgFor = 0;
   let totalXgAgainst = 0;
+  let matchesWithXgFor = 0;
+  let matchesWithXgAgainst = 0;
+  let matchesWithXg = 0;
+  let totalGoalsForInXgMatches = 0;
+  let totalGoalsAgainstInXgMatches = 0;
   let matchesWithEvents = 0;
   let counterActionsFor = 0;
   let counterGoalsAgainst = 0;
@@ -601,8 +652,22 @@ export function generateOpponentScoutReport(
   for (const sample of rawSamples) {
     totalGoalsFor += sample.goalsFor;
     totalGoalsAgainst += sample.goalsAgainst;
-    totalXgFor += sample.xgFor;
-    totalXgAgainst += sample.xgAgainst;
+    const hasSampleXgFor = typeof sample.xgFor === 'number' && Number.isFinite(sample.xgFor);
+    const hasSampleXgAgainst =
+      typeof sample.xgAgainst === 'number' && Number.isFinite(sample.xgAgainst);
+    if (hasSampleXgFor) {
+      totalXgFor += sample.xgFor!;
+      matchesWithXgFor += 1;
+      totalGoalsForInXgMatches += sample.goalsFor;
+    }
+    if (hasSampleXgAgainst) {
+      totalXgAgainst += sample.xgAgainst!;
+      matchesWithXgAgainst += 1;
+      totalGoalsAgainstInXgMatches += sample.goalsAgainst;
+    }
+    if (hasSampleXgFor && hasSampleXgAgainst) {
+      matchesWithXg += 1;
+    }
 
     if (sample.formation) {
       matchesWithFormation += 1;
@@ -701,8 +766,15 @@ export function generateOpponentScoutReport(
 
   const avgGoalsFor = round2(totalGoalsFor / matchesObserved);
   const avgGoalsAgainst = round2(totalGoalsAgainst / matchesObserved);
-  const avgXgFor = round2(totalXgFor / matchesObserved);
-  const avgXgAgainst = round2(totalXgAgainst / matchesObserved);
+  const avgXgFor: number | null =
+    matchesWithXgFor > 0 ? round2(totalXgFor / matchesWithXgFor) : null;
+  const avgXgAgainst: number | null =
+    matchesWithXgAgainst > 0 ? round2(totalXgAgainst / matchesWithXgAgainst) : null;
+  const avgGoalsForInXgMatches =
+    matchesWithXgFor > 0 ? round2(totalGoalsForInXgMatches / matchesWithXgFor) : null;
+  const avgGoalsAgainstInXgMatches =
+    matchesWithXgAgainst > 0 ? round2(totalGoalsAgainstInXgMatches / matchesWithXgAgainst) : null;
+  const hasXgData = matchesWithXg > 0;
   const avgCornersFor = round2(cornersFor / matchesObserved);
   const avgCornersAgainst = round2(cornersAgainst / matchesObserved);
   const avgFouls = round2(foulsFor / matchesObserved);
@@ -751,7 +823,20 @@ export function generateOpponentScoutReport(
     limitations.push('Amostra reduzida: apenas 2 partidas observadas.');
   }
   if (matchesWithEvents === 0) {
-    limitations.push('Relatórios sem eventos detalhados; leitura baseada apenas em placares e xG.');
+    limitations.push(
+      hasXgData
+        ? 'Relatórios sem eventos detalhados; leitura baseada apenas em placares e xG.'
+        : 'Relatórios sem eventos detalhados nem xG; leitura baseada apenas em placares.',
+    );
+  }
+  if (matchesWithXg === 0) {
+    limitations.push(
+      'Amostra sem dados reais de xG nas partidas observadas; conclusões de xG foram omitidas.',
+    );
+  } else if (matchesWithXg < matchesObserved) {
+    limitations.push(
+      `Amostra de xG incompleta: disponível em apenas ${matchesWithXg} de ${matchesObserved} jogo(s) observado(s).`,
+    );
   }
   if (matchesWithFormation === 0) {
     limitations.push('Escalações e desenhos táticos exatos não estavam disponíveis nas observações.');
@@ -771,20 +856,35 @@ export function generateOpponentScoutReport(
     );
   }
 
-  // Contradictions detectable strictly from observable data
-  if (avgGoalsFor - avgXgFor >= 0.75 && matchesObserved >= 2) {
+  // Contradictions detectable strictly from observable data (never synthesize xG contradictions without >=2 real xG samples)
+  if (
+    matchesWithXgFor >= 2 &&
+    avgXgFor !== null &&
+    avgGoalsForInXgMatches !== null &&
+    avgGoalsForInXgMatches - avgXgFor >= 0.75
+  ) {
     contradictions.push(
-      `Produção real de gols (${avgGoalsFor}/j) bem acima do xG (${avgXgFor}/j): eficiência pode não ser sustentável.`,
+      `Produção real de gols (${avgGoalsForInXgMatches}/j) bem acima do xG (${avgXgFor}/j): eficiência pode não ser sustentável.`,
     );
   }
-  if (avgXgFor - avgGoalsFor >= 0.75 && matchesObserved >= 2) {
+  if (
+    matchesWithXgFor >= 2 &&
+    avgXgFor !== null &&
+    avgGoalsForInXgMatches !== null &&
+    avgXgFor - avgGoalsForInXgMatches >= 0.75
+  ) {
     contradictions.push(
-      `Criação superior à conversão: xG de ${avgXgFor}/j para apenas ${avgGoalsFor} gol(s)/j.`,
+      `Criação superior à conversão: xG de ${avgXgFor}/j para apenas ${avgGoalsForInXgMatches} gol(s)/j.`,
     );
   }
-  if (avgXgAgainst - avgGoalsAgainst >= 0.7 && matchesObserved >= 2) {
+  if (
+    matchesWithXgAgainst >= 2 &&
+    avgXgAgainst !== null &&
+    avgGoalsAgainstInXgMatches !== null &&
+    avgXgAgainst - avgGoalsAgainstInXgMatches >= 0.7
+  ) {
     contradictions.push(
-      `Defesa sofreu menos gols (${avgGoalsAgainst}/j) do que o volume concedido em xG (${avgXgAgainst}/j).`,
+      `Defesa sofreu menos gols (${avgGoalsAgainstInXgMatches}/j) do que o volume concedido em xG (${avgXgAgainst}/j).`,
     );
   }
   if (consistency === 'baixa' && observedFormations.length >= 2) {
@@ -907,19 +1007,29 @@ export function generateOpponentScoutReport(
     });
   }
 
-  if (avgXgFor >= 1.55 || avgGoalsFor >= 1.7) {
+  if ((avgXgFor !== null && avgXgFor >= 1.55) || avgGoalsFor >= 1.7) {
     offensivePatterns.push({
       category: 'ofensivo',
       label: 'Volume ofensivo elevado e presença na área',
       confidence: clamp(confidenceScore, 20, 95),
-      evidence: `Média de ${avgGoalsFor} gol(s)/j e ${avgXgFor} xG/j.`,
+      evidence:
+        avgXgFor !== null
+          ? `Média de ${avgGoalsFor} gol(s)/j e ${avgXgFor} xG/j.`
+          : `Média de ${avgGoalsFor} gol(s)/j (sem dados de xG).`,
     });
-  } else if (avgXgFor <= 0.9 && avgGoalsFor <= 0.85) {
+  } else if (
+    avgXgFor !== null
+      ? avgXgFor <= 0.9 && avgGoalsFor <= 0.85
+      : avgGoalsFor <= 0.85
+  ) {
     offensivePatterns.push({
       category: 'ofensivo',
       label: 'Baixa produção ofensiva sustentada',
       confidence: clamp(confidenceScore, 20, 94),
-      evidence: `Apenas ${avgGoalsFor} gol(s)/j e ${avgXgFor} xG/j na amostra.`,
+      evidence:
+        avgXgFor !== null
+          ? `Apenas ${avgGoalsFor} gol(s)/j e ${avgXgFor} xG/j na amostra.`
+          : `Apenas ${avgGoalsFor} gol(s)/j na amostra (sem dados de xG).`,
     });
   } else if (matchesWithEvents > 0 && shotsFor / matchesObserved >= 12) {
     offensivePatterns.push({
@@ -934,7 +1044,7 @@ export function generateOpponentScoutReport(
     offensivePatterns.unshift({
       category: 'ofensivo',
       label:
-        avgXgFor <= 1.15
+        (avgXgFor !== null ? avgXgFor <= 1.15 : avgGoalsFor <= 1.15)
           ? 'Impressão de ataque muito agressivo pelos lados'
           : 'Aparente dificuldade crônica na criação ofensiva',
       confidence: clamp(Math.round(confidenceScore + 8), 22, 62),
@@ -956,19 +1066,29 @@ export function generateOpponentScoutReport(
     });
   }
 
-  if (avgXgAgainst >= 1.55 || avgGoalsAgainst >= 1.7) {
+  if ((avgXgAgainst !== null && avgXgAgainst >= 1.55) || avgGoalsAgainst >= 1.7) {
     defensivePatterns.push({
       category: 'defensivo',
       label: 'Fragilidade defensiva e exposição da última linha',
       confidence: clamp(confidenceScore, 20, 95),
-      evidence: `Sofreu ${avgGoalsAgainst} gol(s)/j com ${avgXgAgainst} xG contra/j.`,
+      evidence:
+        avgXgAgainst !== null
+          ? `Sofreu ${avgGoalsAgainst} gol(s)/j com ${avgXgAgainst} xG contra/j.`
+          : `Sofreu ${avgGoalsAgainst} gol(s)/j (sem dados de xG contra).`,
     });
-  } else if (avgXgAgainst <= 0.95 && avgGoalsAgainst <= 1.0) {
+  } else if (
+    avgXgAgainst !== null
+      ? avgXgAgainst <= 0.95 && avgGoalsAgainst <= 1.0
+      : avgGoalsAgainst <= 1.0
+  ) {
     defensivePatterns.push({
       category: 'defensivo',
       label: 'Organização defensiva sólida e compacta',
       confidence: clamp(confidenceScore, 20, 95),
-      evidence: `Sofreu apenas ${avgGoalsAgainst} gol(s)/j (${avgXgAgainst} xG contra/j).`,
+      evidence:
+        avgXgAgainst !== null
+          ? `Sofreu apenas ${avgGoalsAgainst} gol(s)/j (${avgXgAgainst} xG contra/j).`
+          : `Sofreu apenas ${avgGoalsAgainst} gol(s)/j (sem dados de xG contra).`,
     });
   }
 
@@ -985,7 +1105,7 @@ export function generateOpponentScoutReport(
     defensivePatterns[0] = {
       ...defensivePatterns[0],
       label:
-        avgXgAgainst >= 1.4
+        (avgXgAgainst !== null ? avgXgAgainst >= 1.4 : avgGoalsAgainst >= 1.4)
           ? 'Defesa aparenta solidez mesmo cedendo chances'
           : 'Aparente desorganização crônica nas costas dos laterais',
       isMisread: true,
@@ -1095,6 +1215,8 @@ export function generateOpponentScoutReport(
     generatedAtSeason: season,
     generatedAtRound: referenceRound,
     matchesObserved,
+    xgMatchesObserved: matchesWithXg,
+    hasXgData,
     lastObservedRound,
     roundsSinceLastObservation,
     observationBasis,
@@ -1147,6 +1269,125 @@ function moderateValueForAdaptation(
       if (proposed === 'larga' || proposed === 'estreita') return 'equilibrada';
       return 'equilibrada';
   }
+}
+
+function pickImperfectExecutionValue(
+  target: keyof CoachTacticalAdjustment,
+  intended: string,
+  rng: () => number,
+): string {
+  const alternatives: Record<keyof CoachTacticalAdjustment, Record<string, string[]>> = {
+    mentality: {
+      defensiva: ['equilibrada', 'ofensiva'],
+      equilibrada: ['ofensiva', 'defensiva'],
+      ofensiva: ['equilibrada', 'pressao_total'],
+      pressao_total: ['ofensiva', 'equilibrada'],
+    },
+    defensiveLine: {
+      baixa: ['media', 'alta'],
+      media: ['alta', 'baixa'],
+      alta: ['media', 'baixa'],
+    },
+    pressing: {
+      contencao: ['padrao', 'gegenpress'],
+      padrao: ['gegenpress', 'contencao'],
+      gegenpress: ['padrao', 'contencao'],
+    },
+    passingStyle: {
+      curto: ['misto', 'direto'],
+      misto: ['direto', 'curto'],
+      direto: ['misto', 'curto'],
+    },
+    tempo: {
+      lento: ['padrao', 'veloz'],
+      padrao: ['veloz', 'lento'],
+      veloz: ['padrao', 'lento'],
+    },
+    width: {
+      estreita: ['equilibrada', 'larga'],
+      equilibrada: ['larga', 'estreita'],
+      larga: ['equilibrada', 'estreita'],
+    },
+  };
+  const pool = alternatives[target]?.[intended] || [moderateValueForAdaptation(target, intended)];
+  return pool[Math.floor(rng() * pool.length) % pool.length];
+}
+
+function resolveCoachExecutionEffect(params: {
+  execution: number;
+  target: keyof CoachTacticalAdjustment;
+  intendedValue: string;
+  currentVal: string | undefined;
+  isMisguided: boolean;
+  seedKey: string;
+  season: number;
+  round: number;
+  coachName: string;
+}): {
+  finalValue: string;
+  outcome: CoachExecutionOutcome;
+  note?: string;
+} {
+  const { execution, target, intendedValue, currentVal, isMisguided, seedKey, season, round, coachName } = params;
+
+  // High execution competency implements the coach's tactical plan faithfully.
+  if (execution >= 74) {
+    return { finalValue: intendedValue, outcome: 'completa' };
+  }
+
+  // If the recommendation is already a tactical misread, keep the flawed choice coherent.
+  if (isMisguided) {
+    return {
+      finalValue: intendedValue,
+      outcome: 'completa',
+      note: `${coachName} transmitiu a orientação exatamente como planejada, apesar da leitura equivocada.`,
+    };
+  }
+
+  const rng = createMatchRng(deriveMatchSeed(`opp_exec:${seedKey}`, season, round));
+  const roll = rng();
+  const moderate = moderateValueForAdaptation(target, intendedValue);
+
+  if (execution >= 56) {
+    // Medium execution: may absorb only a partial version of demanding adjustments.
+    const partialChance = clamp((74 - execution) * 0.028, 0.14, 0.48);
+    if (roll < partialChance && moderate !== intendedValue) {
+      return {
+        finalValue: moderate,
+        outcome: 'parcial',
+        note: `Execução parcial: a comissão não consolidou todo o ajuste de ${target} (${intendedValue} → ${moderate}).`,
+      };
+    }
+    return { finalValue: intendedValue, outcome: 'completa' };
+  }
+
+  // Low execution (< 56): elevated deterministic chance of imprecise or partial implementation.
+  const impreciseChance = clamp((60 - execution) * 0.032, 0.35, 0.78);
+  const partialChance = clamp(impreciseChance + 0.18, 0.55, 0.94);
+
+  if (roll < impreciseChance) {
+    const drifted = pickImperfectExecutionValue(target, intendedValue, rng);
+    if (drifted !== intendedValue) {
+      return {
+        finalValue: drifted,
+        outcome: 'imprecisa',
+        note: `Falha de execução (${coachName}, exec. ${execution}): ajuste de ${target} saiu desalinhado (${intendedValue} → ${drifted}).`,
+      };
+    }
+  }
+
+  if (roll < partialChance && moderate !== intendedValue && moderate !== currentVal) {
+    return {
+      finalValue: moderate,
+      outcome: 'parcial',
+      note: `Execução parcial (${coachName}, exec. ${execution}): time aplicou apenas parte da instrução de ${target} (${intendedValue} → ${moderate}).`,
+    };
+  }
+
+  return {
+    finalValue: intendedValue,
+    outcome: 'completa',
+  };
 }
 
 function isRadicalForStyle(
@@ -1553,6 +1794,31 @@ export function interpretOpponentReport(
         : `${enrichedCoach.name} acolheu o ajuste de ${d.target} para ${d.proposedValue} com base na leitura pré-jogo.`;
     }
 
+    let executionOutcome: CoachExecutionOutcome = 'nao_aplicada';
+    let executionNote: string | undefined;
+    if (appliedValue !== null) {
+      const execRes = resolveCoachExecutionEffect({
+        execution: competencies.execution,
+        target: d.target,
+        intendedValue: appliedValue,
+        currentVal,
+        isMisguided: Boolean(d.isMisguided),
+        seedKey: `${report.id}:${coachId}:${d.key}`,
+        season: report.generatedAtSeason,
+        round: report.generatedAtRound,
+        coachName: enrichedCoach.name,
+      });
+      appliedValue = execRes.finalValue;
+      executionOutcome = execRes.outcome;
+      executionNote = execRes.note;
+      if (execRes.note) {
+        rationale = `${rationale} ${execRes.note}`;
+      }
+      if (execRes.outcome === 'imprecisa') {
+        misreadOccurred = true;
+      }
+    }
+
     if (appliedValue && appliedValue !== currentVal) {
       appliedTargets.add(d.target);
       (matchdayTacticsAdjustment as Record<string, string>)[d.target] = appliedValue;
@@ -1574,8 +1840,13 @@ export function interpretOpponentReport(
         96,
       ),
       isMisguided: d.isMisguided,
+      executionOutcome,
+      executionNote,
     });
   }
+
+  const executionQuality: 'alta' | 'media' | 'baixa' =
+    competencies.execution >= 74 ? 'alta' : competencies.execution >= 56 ? 'media' : 'baixa';
 
   const acceptedCount = recommendations.filter((r) => r.status === 'aceita').length;
   const adaptedCount = recommendations.filter((r) => r.status === 'adaptada').length;
@@ -1616,6 +1887,7 @@ export function interpretOpponentReport(
     ceoOverrideAllowed: false,
     summary,
     misreadOccurred,
+    executionQuality,
   };
 }
 

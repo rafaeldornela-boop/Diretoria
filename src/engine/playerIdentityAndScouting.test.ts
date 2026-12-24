@@ -515,7 +515,14 @@ test('6. Evolução de temporada atualiza atributos individuais, sincroniza perf
   }
   const beforeYoung = youngId ? structuredClone(state.players[youngId]) : null;
   if (youngId && beforeYoung) {
-    state.players[youngId].seasonStats.minutes = 1900;
+    const youngStats = state.players[youngId].seasonStats;
+    youngStats.minutes = 1900;
+    // worldPopulationEngine evaluates regularity using matches >= 18 (not minutes alone).
+    youngStats.matches = Math.max(youngStats.matches, 20);
+    if (youngStats.ratingCount === 0) {
+      youngStats.ratingCount = 20;
+      youngStats.ratingSum = 20 * 6.8;
+    }
     state.players[youngId].specialTraits = ['Profissional exemplar'];
   }
 
