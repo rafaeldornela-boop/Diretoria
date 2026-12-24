@@ -10,7 +10,7 @@ import { BRAZILIAN_CLUB_SEEDS } from '../data/brazilianClubsData';
 import { createSeededRng } from '../engine/playerIdentityEngine';
 import { generateProceduralPlayer } from '../engine/worldPopulationEngine';
 import { createNewGameState } from '../engine/seasonEngine';
-import { resolveExecutiveProposal } from '../engine/hometownEngine';
+import { generateRoundProposals, resolveExecutiveProposal } from '../engine/hometownEngine';
 import { ExecutiveProposal } from '../types/game';
 
 test('1. All 33 nationalities in NATIONALITIES_BY_REGION have dedicated name pools', () => {
@@ -222,4 +222,56 @@ test('9. Legacy youth_promotion proposal without nationality falls back to Brasi
   );
   assert.ok(promoted, 'Legacy youth proposal should still promote the player');
   assert.equal(promoted.nationality, 'Brasil', 'Legacy youth proposal should default to Brasil');
+});
+
+test('10. Real hometown youth proposal generation uses central name database, stores nationality, is deterministic, and preserves nationality on promotion', () => {
+  const baseState = createNewGameState('flamengo', undefined, { worldSeed: 2026 });
+  // Find a round that triggers the community youth proposal (when no standout youth exists in academy)
+  const strippedPlayers = { ...baseState.players };
+  for (const [id, p] of Object.entries(strippedPlayers)) {
+    if (p.clubId === baseState.userClubId && p.squadLevel === 'youth') {
+      delete strippedPlayers[id];
+    }
+  }
+  const cleanState = { ...baseState, players: strippedPlayers };
+
+  let youthProposal: ExecutiveProposal | undefined;
+  let proposalState = cleanState;
+  for (let round = 1; round <= 40; round++) {
+    const candidateState = { ...cleanState, currentRound: round };
+    const generated = generateRoundProposals(candidateState);
+    const found = generated.find((p) => p.type === 'youth_promotion' && p.youthCandidate);
+    if (found) {
+      youthProposal = found;
+      proposalState = candidateState;
+      break;
+    }
+  }
+
+  assert.ok(youthProposal && youthProposal.youthCandidate, 'Expected generateRoundProposals to emit a youthCandidate proposal');
+  assert.equal(youthProposal.youthCandidate.nationality, 'Brasil');
+  assert.ok(
+    isNameCoherentWithNationality(youthProposal.youthCandidate.name, youthProposal.youthCandidate.nationality),
+    `Generated youth name "${youthProposal.youthCandidate.name}" not coherent with "${youthProposal.youthCandidate.nationality}"`,
+  );
+
+  // Determinism check: running again on the exact same state produces identical name & nationality
+  const repeated = generateRoundProposals(proposalState).find(
+    (p) => p.type === 'youth_promotion' && p.youthCandidate,
+  );
+  assert.ok(repeated && repeated.youthCandidate);
+  assert.equal(repeated.youthCandidate.name, youthProposal.youthCandidate.name);
+  assert.equal(repeated.youthCandidate.nationality, youthProposal.youthCandidate.nationality);
+
+  // Promotion preserves exact name and nationality
+  const stateWithProposal = {
+    ...proposalState,
+    proposals: [...proposalState.proposals, youthProposal],
+  };
+  const nextState = resolveExecutiveProposal(stateWithProposal, youthProposal.id, true);
+  const promoted = Object.values(nextState.players).find(
+    (p) => p.name === youthProposal!.youthCandidate!.name && p.clubId === proposalState.userClubId && p.age === 17,
+  );
+  assert.ok(promoted, 'Generated youth proposal should be promoted cleanly');
+  assert.equal(promoted.nationality, 'Brasil');
 });

@@ -710,9 +710,12 @@ export function generateRoundProposals(state: GameState): ExecutiveProposal[] {
       const rng = createSeededRng(`youth_${club.id}_${state.season}_${state.currentRound}_${Object.keys(state.players).length}`);
       const positions: Position[] = ['ATA', 'MEI', 'PD', 'PE', 'MC', 'ZAG', 'VOL', 'LD', 'LE', 'GOL'];
       const pos = positions[Math.floor(rng() * positions.length)];
-      const firstNames = ['Cauã', 'Enzo', 'Gabriel', 'Matheus', 'Ryan', 'Kauê', 'Vitor', 'Pedro', 'Yuri', 'Breno', 'Luan'];
-      const lastNames = ['Oliveira', 'Silva', 'Pereira', 'Mendes', 'Almeida', 'Cardoso', 'Souza', 'Costa', 'Batista', 'Farias'];
-      const youthName = `${firstNames[Math.floor(rng() * firstNames.length)]} ${lastNames[Math.floor(rng() * lastNames.length)]}`;
+      const youthNationality = club.country || 'Brasil';
+      const usedNames = new Set(Object.values(state.players).map((p) => p.name));
+      const youthName = generatePersonNameForNationality(youthNationality, rng, {
+        allowNickname: true,
+        usedNames,
+      });
       const leagueTier = state.leagues.find((l) => l.id === club.leagueId)?.tier ?? 3;
       const sampled = sampleProceduralPlayerLevel(Math.max(1, leagueTier - (state.town.projects.communityYouth >= 4 ? 1 : 0)), 17, rng);
       const targetLevel = Math.min(74, Math.max(52, sampled.level + Math.floor(state.town.projects.communityYouth * 1.4)));
@@ -744,6 +747,7 @@ export function generateRoundProposals(state: GameState): ExecutiveProposal[] {
         cost: 80_000,
         youthCandidate: {
           name: youthName,
+          nationality: youthNationality,
           position: pos,
           age: 17,
           overall: baseOvr,
