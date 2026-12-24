@@ -9,6 +9,10 @@ import {
 import { formatMoney } from '../utils/format';
 import { potentialToBand } from './playerIdentityEngine';
 import { isSeniorSquadPlayer } from './playerEligibility';
+import {
+  getClubHistoricalSummary,
+  getClubRivalrySnapshot,
+} from './livingUniverseEngine';
 
 const MAX_NEWS_FEED = 60;
 
@@ -244,6 +248,19 @@ export function generateRoundNewsArticles(
         : `Alerta ligado: ${club.name} sofre revés contra o ${opp?.name || 'adversário'} por ${myGoals}x${oppGoals}`;
       summary = `Apesar do esforço na ${userFixture.stageName || `Semana ${completedRound}`}${myReportStats ? ` (${myReportStats.shots} chutes, xG ${myReportStats.xg.toFixed(2)})` : ''}, o ${club.name} saiu derrotado e aparece em ${rank}º ${inComp(league?.name || 'tabela')}. A cobrança da arquibancada aumenta para a próxima rodada.`;
     }
+
+    const rivSnap = opp ? getClubRivalrySnapshot(state, club.id, opp.id) : null;
+    const histNote =
+      getClubHistoricalSummary(state, club.id) ||
+      (opp ? getClubHistoricalSummary(state, opp.id) : null);
+    const rivalryTail =
+      rivSnap && rivSnap.isDerby && rivSnap.recordSummary
+        ? ` ${rivSnap.recordSummary}.`
+        : rivSnap && rivSnap.isDerby
+          ? ' Confronto marcado pela rivalidade entre os clubes.'
+          : '';
+    const histTail = histNote ? ` Contexto histórico: ${histNote}.` : '';
+    summary = `${summary}${rivalryTail}${histTail}`;
 
     articles.push({
       id: `news_match_s${state.season}_r${completedRound}`,

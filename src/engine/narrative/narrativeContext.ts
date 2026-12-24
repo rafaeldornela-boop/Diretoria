@@ -16,6 +16,10 @@ import { ensureCoachPersonalityTraits } from '../coachDecisionInfrastructure';
 import { extractPresentedCoachDecisions } from '../matchPresentationHelper';
 import { deriveMatchSeed } from '../matchSeed';
 import { getClubRivalryLevel } from '../negotiationEngine';
+import {
+  getClubHistoricalSummary,
+  getClubRivalrySnapshot,
+} from '../livingUniverseEngine';
 import { sortLeagueStandings } from '../seasonCompetitions';
 
 export type MatchOutcome = 'win' | 'draw' | 'loss';
@@ -79,8 +83,11 @@ export interface PostMatchNarrativeContext {
   inCompText: string;
 
   // Rivalry & expectation
-  rivalryLevel: number; // 0 none, 1 regional, 2 classic derby
+  rivalryLevel: number; // 0 none, 1 regional, 2 classic derby, 3 fierce historic
   isDerby: boolean;
+  rivalryIntensity?: number;
+  rivalryRecordSummary?: string | null;
+  historicalContextNote?: string | null;
   expectationTier: ExpectationTier;
   isUpsetWin: boolean;
   isShockLoss: boolean;
@@ -564,8 +571,17 @@ export function buildPostMatchContext(
   const inRelegationZone = !isKnockout && leagueSize >= 8 && myRank > leagueSize - relegationSpots;
 
   const storedRivalry = state.negotiations?.clubRelations?.[oppClub.id]?.rivalryLevel;
-  const rivalryLevel = storedRivalry ?? getClubRivalryLevel(userClub, oppClub);
+  const rivalrySnapshot = getClubRivalrySnapshot(state, userClub.id, oppClub.id);
+  const rivalryLevel = Math.max(
+    storedRivalry ?? getClubRivalryLevel(userClub, oppClub),
+    rivalrySnapshot.level,
+  );
   const isDerby = rivalryLevel >= 2;
+  const rivalryIntensity = rivalrySnapshot.intensity;
+  const rivalryRecordSummary = rivalrySnapshot.recordSummary;
+  const historicalContextNote =
+    getClubHistoricalSummary(state, userClub.id) ||
+    getClubHistoricalSummary(state, oppClub.id);
 
   const expectationTier = computeExpectationTier(
     userClub,
@@ -841,6 +857,9 @@ export function buildPostMatchContext(
     inCompText,
     rivalryLevel,
     isDerby,
+    rivalryIntensity,
+    rivalryRecordSummary,
+    historicalContextNote,
     expectationTier,
     isUpsetWin,
     isShockLoss,

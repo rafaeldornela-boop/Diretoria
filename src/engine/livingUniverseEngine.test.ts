@@ -1,0 +1,380 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import type { GameState } from '../types/game';
+import {
+  advanceLivingUniverseRound,
+  choosePrimaryOutletForEvent,
+  chooseSecondaryDivergentOutlet,
+  composeArticleByOutlet,
+  finalizeLivingUniverseSeasonRollover,
+  migrateLivingUniverseState,
+  scoreEventEditorialValue,
+  type LivingUniverseEvent,
+} from './livingUniverseEngine';
+import {
+  advanceRoundAndSimulateOthers,
+  createNewGameState,
+  startNextSeason,
+  TOTAL_SEASON_ROUNDS,
+} from './seasonEngine';
+import { migrateParsedSave } from './saveMigration';
+
+function buildState(seed = 2026): GameState {
+  return createNewGameState('flamengo', undefined, { worldSeed: seed });
+}
+
+describe('livingUniverseEngine (Etapa 3.3 + 5.1)', () => {
+  it('1. initializes living state for all 92 clubs and produces events aligned with each club reality', () => {
+    const state = buildState();
+    assert.equal(Object.keys(state.clubs).length, 92, 'Expected 92 clubs in world database');
+
+    const aiClubIds = Object.keys(state.clubs).filter((id) => id !== state.userClubId);
+    const richClub = aiClubIds
+      .map((id) => state.clubs[id])
+      .sort((a, b) => b.reputation - a.reputation)[0];
+    const smallClub = aiClubIds
+      .map((id) => state.clubs[id])
+      .sort((a, b) => a.reputation - b.reputation)[0];
+
+    // Give rich club a negative balance to trigger high-severity financial alert
+    state.clubs[richClub.id] = {
+      ...richClub,
+      balance: -2_500_000,
+      transferBudget: 5_000_000,
+    };
+    // Keep small club healthy
+    state.clubs[smallClub.id] = {
+      ...smallClub,
+      balance: 2_000_000,
+    };
+
+    const next = advanceLivingUniverseRound(state, 1);
+    assert.ok(next.livingUniverse);
+    assert.equal(Object.keys(next.livingUniverse.clubStates).length, 92);
+
+    const finEvent = next.livingUniverse.events.find(
+      (e) => e.clubId === richClub.id && e.kind === 'alerta_financeiro',
+    );
+    assert.ok(finEvent, 'Expected financial alert for AI club in negative balance');
+    assert.equal(finEvent.severity, 4);
+    assert.equal(finEvent.verified, true);
+    assert.equal(finEvent.isRumor, false);
+    assert.equal(
+      next.livingUniverse.events.some(
+        (e) => e.clubId === smallClub.id && e.kind === 'alerta_financeiro',
+      ),
+      false,
+      'Healthy small club must not get spurious financial alert',
+    );
+
+    // Proportional AI austerity consequence on transfer budget
+    assert.ok(
+      next.clubs[richClub.id].transferBudget < 5_000_000,
+      'Deficit AI club should apply proportional budget contingency',
+    );
+  });
+
+  it('2. converts relevant events into press articles and ignores low-value spam', () => {
+    const state = buildState();
+    const userClubId = state.userClubId;
+    const bigAiId = Object.keys(state.clubs).find(
+      (id) => id !== userClubId && state.clubs[id].reputation >= 80,
+    )!;
+
+    // Seed one huge market move and one trivial tiny move
+    state.autonomousMarket = {
+      ...(state.autonomousMarket || {
+        version: 1,
+        incomingOffers: [],
+        agentPitches: [],
+        moves: [],
+        clubStrategies: {},
+        pendingReplacements: [],
+        transferRequestedPlayerIds: [],
+        clubOfferCooldowns: {},
+        processedMarketEventIds: [],
+        lastProcessedSeason: 0,
+        lastProcessedRound: 0,
+      }),
+      moves: [
+        {
+          id: 'mv_big',
+          season: state.season,
+          round: 1,
+          windowId: 'janela_1',
+          kind: 'compra',
+          playerId: 'p_big',
+          playerName: 'Estrela Cara',
+          playerPosition: 'ATA',
+          playerAge: 24,
+          fromClubId: null,
+          fromClubName: 'Clube Europeu',
+          toClubId: bigAiId,
+          toClubName: state.clubs[bigAiId].name,
+          estimatedValue: 14_000_000,
+          askingPrice: 15_000_000,
+          agreedFee: 14_000_000,
+          wageWeekly: 120_000,
+          contractYears: 4,
+          rationale: 'Reforço de peso',
+          involvesUser: false,
+        },
+        {
+          id: 'mv_tiny',
+          season: state.season,
+          round: 1,
+          windowId: 'janela_1',
+          kind: 'compra',
+          playerId: 'p_tiny',
+          playerName: 'Reserva Barato',
+          playerPosition: 'ZAG',
+          playerAge: 21,
+          fromClubId: null,
+          fromClubName: 'Clube Pequeno',
+          toClubId: bigAiId,
+          toClubName: state.clubs[bigAiId].name,
+          estimatedValue: 120_000,
+          askingPrice: 120_000,
+          agreedFee: 120_000,
+          wageWeekly: 8_000,
+          contractYears: 2,
+          rationale: 'Composição',
+          involvesUser: false,
+        },
+      ],
+    };
+
+    const next = advanceLivingUniverseRound(state, 1);
+    const bigEvent = next.livingUniverse!.events.find((e) => e.id === 'lu_mkt_mv_big');
+    const tinyEvent = next.livingUniverse!.events.find((e) => e.id === 'lu_mkt_mv_tiny');
+    assert.ok(bigEvent, 'Major market move must generate living universe event');
+    assert.equal(tinyEvent, undefined, 'Trivial move must not generate noise event');
+
+    const newArticles = next.newsFeed.filter((a) => a.id.startsWith('lu_art_'));
+    assert.ok(newArticles.length > 0 && newArticles.length <= 3, 'Press round cap must be respected');
+    assert.ok(
+      newArticles.some((a) => a.headline.includes('Estrela Cara')),
+      'Major signing must receive press coverage',
+    );
+    assert.equal(
+      newArticles.some((a) => a.headline.includes('Reserva Barato')),
+      false,
+      'Irrelevant signing must not spam the news feed',
+    );
+  });
+
+  it('3. produces distinct editorial voices and divergent opinions across outlets for the same major fact', () => {
+    const majorEvent: LivingUniverseEvent = {
+      id: 'ev_crisis_test',
+      season: 1,
+      round: 8,
+      clubId: 'flamengo',
+      clubName: 'Flamengo',
+      leagueId: 'br_a',
+      leagueName: 'Brasileirão Série A',
+      kind: 'crise_esportiva',
+      severity: 4,
+      isRumor: false,
+      verified: true,
+      headlineFact: 'Crise no Flamengo: pressão dispara na Brasileirão Série A',
+      details: 'Com 10º lugar e 4 derrotas seguidas, o ambiente entrou em alerta.',
+      historicalTag: 'sporting_crisis',
+      consequences: [
+        { target: 'pressao_tecnico', delta: 10, reason: 'Sequência negativa eleva pressão' },
+      ],
+    };
+
+    const primary = choosePrimaryOutletForEvent(majorEvent);
+    const secondary = chooseSecondaryDivergentOutlet(primary, majorEvent);
+    assert.equal(primary, 'Arena 360');
+    assert.equal(secondary, 'Gazeta do Gramado');
+
+    const artA = composeArticleByOutlet(majorEvent, primary, false, 0);
+    const artB = composeArticleByOutlet(majorEvent, secondary!, true, 1);
+
+    assert.notEqual(artA.outlet, artB.outlet);
+    assert.notEqual(artA.journalistId, artB.journalistId);
+    assert.notEqual(artA.headline, artB.headline);
+    assert.notEqual(artA.summary, artB.summary);
+    assert.equal(artA.verificationStatus, 'fato_confirmado');
+    assert.equal(artB.editorialKind, 'analise');
+    assert.equal(artB.verificationStatus, 'analise');
+
+    // Rumor must always be flagged as speculation, never confirmed fact
+    const rumorEvent: LivingUniverseEvent = {
+      ...majorEvent,
+      id: 'ev_rumor_test',
+      kind: 'especulacao_mercado',
+      severity: 2,
+      isRumor: true,
+      verified: false,
+      headlineFact: 'Flamengo teria sondado Atacante X',
+      details: 'Possível monitoramento sem proposta oficial.',
+    };
+    const rumorArt = composeArticleByOutlet(rumorEvent, 'Portal Mercado FC', false, 0);
+    assert.equal(rumorArt.editorialKind, 'especulacao');
+    assert.equal(rumorArt.verificationStatus, 'especulacao');
+    assert.equal(rumorArt.verifiedEventRef, undefined);
+    assert.ok(rumorArt.headline.startsWith('Especulação:'));
+
+    // Editorial scoring prioritizes major & user-relevant events
+    const state = buildState();
+    const userScore = scoreEventEditorialValue(majorEvent, state.clubs.flamengo, 'flamengo', 'br_a');
+    const rumorScore = scoreEventEditorialValue(rumorEvent, state.clubs.flamengo, 'flamengo', 'br_a');
+    assert.ok(userScore > rumorScore);
+  });
+
+  it('4. prevents duplicate events/articles on repeated tick and preserves user CEO & coach autonomy', () => {
+    const state = buildState();
+    const userClubId = state.userClubId;
+    const originalUserCoach = structuredClone(state.owner.coach);
+    const originalUserBudget = state.clubs[userClubId].transferBudget;
+
+    // Push user club into crisis conditions (negative balance + deep losing streak)
+    state.clubs[userClubId] = {
+      ...state.clubs[userClubId],
+      balance: -10_000_000,
+      transferBudget: originalUserBudget,
+    };
+
+    const r1 = advanceLivingUniverseRound(state, 1);
+    const r1Again = advanceLivingUniverseRound(r1, 1);
+
+    assert.equal(r1Again, r1, 'Same round must be strictly idempotent');
+    assert.deepEqual(
+      r1.owner.coach,
+      originalUserCoach,
+      'Living universe must NEVER auto-fire or replace the user club coach',
+    );
+    assert.equal(
+      r1.clubs[userClubId].transferBudget,
+      originalUserBudget,
+      'Living universe must NEVER override user CEO budget decisions',
+    );
+
+    // Article IDs in feed must be unique
+    const ids = r1.newsFeed.map((a) => a.id);
+    assert.equal(new Set(ids).size, ids.length, 'News feed must contain zero duplicate IDs');
+  });
+
+  it('5. applies autonomous AI coach dismissal & replacement coherently under extreme sporting crisis', () => {
+    let state = buildState();
+    const aiClubId = Object.keys(state.clubs).find(
+      (id) => id !== state.userClubId && state.clubs[id].leagueId === 'br_a',
+    )!;
+    const oldCoachName = state.clubs[aiClubId].coach?.name;
+
+    // Pre-seed extreme coach pressure & losing streak on AI club
+    state.livingUniverse = {
+      version: 1,
+      clubStates: {
+        [aiClubId]: {
+          clubId: aiClubId,
+          fanMood: 22,
+          boardConfidence: 24,
+          coachPressure: 84,
+          financialStatus: 'saudavel',
+          objective: 'titulo',
+          formStreak: -5,
+          lastEventRound: 0,
+          lastEventSeason: 0,
+          lastCoachChangeSeason: 0,
+          lastCoachChangeRound: -99,
+          lastFinanceAlertSeason: 0,
+          lastFinanceAlertRound: -99,
+          lastCrisisSeason: 0,
+          lastCrisisRound: -99,
+        },
+      },
+      events: [],
+      archivedSeasons: [],
+      processedEventIds: [],
+      publishedArticleEventIds: [],
+      lastProcessedSeason: 1,
+      lastProcessedRound: 4,
+    };
+
+    state = advanceLivingUniverseRound(state, 5);
+    const sackEvent = state.livingUniverse!.events.find(
+      (e) => e.clubId === aiClubId && e.kind === 'demissao_tecnico',
+    );
+    assert.ok(sackEvent, 'AI club under extreme pressure should change coach');
+    assert.ok(state.clubs[aiClubId].coach?.name);
+    assert.notEqual(
+      state.clubs[aiClubId].coach?.name,
+      oldCoachName,
+      'Replacement coach must differ from dismissed coach',
+    );
+    assert.equal(sackEvent.historicalTag, 'coach_change');
+    assert.ok(sackEvent.consequences.some((c) => c.target === 'troca_tecnico'));
+  });
+
+  it('6. persists cleanly across legacy save migration, season rollover archiving, and stays strictly deterministic', () => {
+    const legacy = buildState();
+    delete legacy.livingUniverse;
+    const migratedLegacy = migrateParsedSave(legacy);
+    assert.ok(migratedLegacy);
+    assert.equal(migratedLegacy.livingUniverse, undefined);
+
+    // Partial/corrupted livingUniverse object is normalized safely
+    const partial = {
+      ...migratedLegacy,
+      livingUniverse: { processedEventIds: ['a', 'a', 42], events: [] },
+    } as unknown as GameState;
+    const normalized = migrateLivingUniverseState(partial);
+    assert.equal(normalized.livingUniverse?.version, 1);
+    assert.deepEqual(normalized.livingUniverse?.processedEventIds, ['a']);
+
+    // Determinism across identical runs
+    const runA = advanceLivingUniverseRound(buildState(99), 3);
+    const runB = advanceLivingUniverseRound(buildState(99), 3);
+    assert.deepEqual(runA.livingUniverse, runB.livingUniverse);
+    assert.deepEqual(runA.newsFeed, runB.newsFeed);
+
+    // Zero Math.random() calls in engine source
+    const src = fs.readFileSync(
+      path.join(process.cwd(), 'src/engine/livingUniverseEngine.ts'),
+      'utf8',
+    );
+    assert.equal(src.includes('Math.random('), false);
+
+    // Season rollover archiving & bounded retention
+    const rolled = finalizeLivingUniverseSeasonRollover(runA, 1, {
+      championClubIds: ['flamengo'],
+      promotedClubIds: [{ clubId: 'asa_arapiraca', fromLeagueId: 'br_d', toLeagueId: 'br_c' }],
+      relegatedClubIds: [],
+    });
+    assert.equal(rolled.livingUniverse?.archivedSeasons.length, 1);
+    assert.equal(rolled.livingUniverse?.archivedSeasons[0].season, 1);
+    assert.ok(
+      rolled.livingUniverse?.events.some((e) => e.kind === 'titulo_conquistado' && e.clubId === 'flamengo'),
+    );
+    assert.ok(
+      rolled.livingUniverse?.events.some((e) => e.kind === 'acesso' && e.clubId === 'asa_arapiraca'),
+    );
+
+    const jsonRoundtrip = migrateParsedSave(JSON.parse(JSON.stringify(rolled)) as GameState);
+    assert.ok(jsonRoundtrip);
+    assert.deepEqual(jsonRoundtrip.livingUniverse, rolled.livingUniverse);
+  });
+
+  it('7. integrates smoothly across a full simulated season and rollover with bounded history', () => {
+    let state = buildState(2026);
+    const startMs = Date.now();
+    for (let r = 1; r <= TOTAL_SEASON_ROUNDS; r++) {
+      state = advanceRoundAndSimulateOthers(state);
+    }
+    const nextSeason = startNextSeason(state);
+    const elapsedMs = Date.now() - startMs;
+
+    assert.equal(nextSeason.season, 2);
+    assert.ok(nextSeason.livingUniverse);
+    assert.equal(Object.keys(nextSeason.livingUniverse.clubStates).length, 92);
+    assert.ok(nextSeason.livingUniverse.events.length <= 160, 'Active events must stay bounded');
+    assert.ok(nextSeason.livingUniverse.archivedSeasons.length >= 1);
+    assert.ok(nextSeason.newsFeed.length <= 60, 'News feed must stay bounded');
+    assert.ok(elapsedMs < 60_000, `Full season took too long: ${elapsedMs}ms`);
+  });
+});

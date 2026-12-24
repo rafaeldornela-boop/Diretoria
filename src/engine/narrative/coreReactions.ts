@@ -125,7 +125,7 @@ function buildPressHeadlineAndBody(ctx: PostMatchNarrativeContext): {
         `Clássico é do ${userClub.shortName}! Vitória por ${score} sobre o ${oppClub.shortName}`,
         `${userClub.shortName} impõe respeito no rival e sai em alta de ${fullScore}`,
       ]),
-      text: `Em duelo carregado de rivalidade, o ${userClub.name} suportou a tensão${ctx.isComebackWin ? ' e buscou a virada' : ''} para fechar em ${score} (xG ${myStats.xg.toFixed(2)} x ${oppStats.xg.toFixed(2)}). ${keyStandout ? `${keyStandout.playerName} (nota ${keyStandout.rating.toFixed(1)}) virou símbolo da noite.` : 'A coletividade fez a diferença.'}`,
+      text: `Em duelo carregado de rivalidade, o ${userClub.name} suportou a tensão${ctx.isComebackWin ? ' e buscou a virada' : ''} para fechar em ${score} (xG ${myStats.xg.toFixed(2)} x ${oppStats.xg.toFixed(2)}). ${keyStandout ? `${keyStandout.playerName} (nota ${keyStandout.rating.toFixed(1)}) virou símbolo da noite.` : 'A coletividade fez a diferença.'}${ctx.rivalryRecordSummary ? ` ${ctx.rivalryRecordSummary}.` : ''}${ctx.historicalContextNote ? ` Contexto recente: ${ctx.historicalContextNote}.` : ''}`,
     };
   }
 
@@ -137,7 +137,7 @@ function buildPressHeadlineAndBody(ctx: PostMatchNarrativeContext): {
         `Derrota no clássico amplia cobrança sobre o ${userClub.shortName}`,
         `${oppClub.shortName} vence o rival e expõe falhas do ${userClub.shortName} em ${fullScore}`,
       ]),
-      text: `Perder para o ${oppClub.name} sempre cobra um preço maior. ${ctx.redCardUsers[0] ? `A expulsão de ${ctx.redCardUsers[0].playerName} desequilibrou o confronto.` : `O ${userClub.shortName} cedeu ${oppStats.xg.toFixed(2)} de xG e não conseguiu responder à intensidade do adversário.`}${ctx.coachUnderPressure ? ` A pressão sobre ${ctx.coachName} cresce imediatamente.` : ''}`,
+      text: `Perder para o ${oppClub.name} sempre cobra um preço maior. ${ctx.redCardUsers[0] ? `A expulsão de ${ctx.redCardUsers[0].playerName} desequilibrou o confronto.` : `O ${userClub.shortName} cedeu ${oppStats.xg.toFixed(2)} de xG e não conseguiu responder à intensidade do adversário.`}${ctx.coachUnderPressure ? ` A pressão sobre ${ctx.coachName} cresce imediatamente.` : ''}${ctx.rivalryRecordSummary ? ` ${ctx.rivalryRecordSummary}.` : ''}${ctx.historicalContextNote ? ` Contexto recente: ${ctx.historicalContextNote}.` : ''}`,
     };
   }
 

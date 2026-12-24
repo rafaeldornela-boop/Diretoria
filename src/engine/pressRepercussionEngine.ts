@@ -23,6 +23,10 @@ import type {
 import { evaluateAIActionProposals } from '../ai/aiActionGateway';
 import { canExecuteMarketOperation } from './transferWindowRules';
 import { isSeniorSquadPlayer } from './worldPopulationEngine';
+import {
+  getClubHistoricalSummary,
+  getClubRivalrySnapshot,
+} from './livingUniverseEngine';
 import { formatMoney } from '../utils/format';
 
 const MAX_PENDING_REPERCUSSIONS = 12;
@@ -1796,7 +1800,53 @@ export function computeContextualEditorialLeads(state: GameState): PressEditoria
     });
   }
 
-  // 5. Gazeta do Gramado: tactical / positional competition
+  // 5. Gazeta do Gramado: tactical / positional competition or rivalry preview
+  const nextUserFixture = (state.fixtures || []).find(
+    (f) =>
+      !f.played &&
+      f.round >= state.currentRound &&
+      (f.homeClubId === club.id || f.awayClubId === club.id),
+  );
+  const nextOppId = nextUserFixture
+    ? nextUserFixture.homeClubId === club.id
+      ? nextUserFixture.awayClubId
+      : nextUserFixture.homeClubId
+    : null;
+  const nextRiv = nextOppId ? getClubRivalrySnapshot(state, club.id, nextOppId) : null;
+  const userHistNote = getClubHistoricalSummary(state, club.id);
+  const nextOppClub = nextOppId ? state.clubs[nextOppId] : null;
+
+  if (nextRiv && nextRiv.isDerby && nextOppClub) {
+    leads.push({
+      id: `lead_arena_rivalry_r${state.currentRound}_${nextOppClub.id}`,
+      outlet: 'Arena 360',
+      journalistId: 'journ_arena',
+      journalistName: 'Eduardo Salles',
+      category: 'desempenho',
+      reasonKind: 'vitoria_grande',
+      headlineHint: `Clássico à vista: ${club.shortName} x ${nextOppClub.shortName} mobiliza bastidores`,
+      contextNote:
+        nextRiv.recordSummary ||
+        nextRiv.reasons[0] ||
+        `Confronto de peso na Sem. ${nextUserFixture!.round}.`,
+      eventId: `evt_rivalry_${nextOppClub.id}_r${state.currentRound}`,
+      round: state.currentRound,
+    });
+  } else if (userHistNote) {
+    leads.push({
+      id: `lead_diario_history_s${state.season}_r${state.currentRound}`,
+      outlet: 'Diário da Bola BR',
+      journalistId: 'journ_diario',
+      journalistName: 'Patrícia Nogueira',
+      category: 'diretoria',
+      reasonKind: 'crise_financeira',
+      headlineHint: `Peso da história recente no ${club.shortName}`,
+      contextNote: userHistNote,
+      eventId: `evt_history_s${state.season}_r${state.currentRound}`,
+      round: state.currentRound,
+    });
+  }
+
   const byPos = new Map<string, number>();
   for (const p of squad) {
     byPos.set(p.position, (byPos.get(p.position) || 0) + 1);

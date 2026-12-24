@@ -47,6 +47,10 @@ import {
   persistOpponentIntel,
   prepareNextMatchOpponentIntel,
 } from './opponentScoutingEngine';
+import {
+  advanceLivingUniverseRound,
+  finalizeLivingUniverseSeasonRollover,
+} from './livingUniverseEngine';
 import { clamp } from './deterministicRng';
 import {
   advancePlayerInjuryRecovery,
@@ -1038,9 +1042,15 @@ export function advanceRoundAndSimulateOthers(
   const roundNews = generateRoundNewsArticles(afterProposalExpiry, working.currentRound);
   afterProposalExpiry.newsFeed = prependNewsArticles(afterProposalExpiry.newsFeed, roundNews);
 
+  // Etapa 3.3 + 5.1: Living Universe (92 clubs) & dynamic multi-outlet press coverage
+  const afterLivingUniverse = advanceLivingUniverseRound(
+    afterProposalExpiry,
+    working.currentRound,
+  );
+
   // Etapa 5: Deterministic, offline press repercussion & contextual editorial cycle (zero Gemini calls)
   const afterPress = advancePressRepercussionsRound(
-    migratePressAIState(afterProposalExpiry),
+    migratePressAIState(afterLivingUniverse),
     working.currentRound,
   );
 
@@ -1310,7 +1320,24 @@ export function startNextSeason(state: GameState): GameState {
     finishedAwards: [userLeagueAward],
     newlyPromotedPlayerIds: youthPre.promotedToSeniorIds,
   });
-  const afterNegs = processAnnualNegotiationCommitments(afterEcosystem, {
+  const afterLivingSeason = finalizeLivingUniverseSeasonRollover(
+    afterEcosystem,
+    state.season,
+    {
+      championClubIds: Array.from(championClubIds),
+      promotedClubIds: movedUp.map((m) => ({
+        clubId: m.id,
+        fromLeagueId: state.clubs[m.id]?.leagueId || '',
+        toLeagueId: m.toLeague,
+      })),
+      relegatedClubIds: movedDown.map((m) => ({
+        clubId: m.id,
+        fromLeagueId: state.clubs[m.id]?.leagueId || '',
+        toLeagueId: m.toLeague,
+      })),
+    },
+  );
+  const afterNegs = processAnnualNegotiationCommitments(afterLivingSeason, {
     finishedSeason: state.season,
     nextSeason: nextSeasonNum,
     userWonLeague: leagueRank === 1,

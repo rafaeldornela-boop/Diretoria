@@ -2138,6 +2138,10 @@ export interface SeasonEcosystemChronicle {
   avgSeniorMarketValue: number;
   topTransferHeadline?: string;
   topRevelationHeadline?: string;
+  /** Optional Stage 5.2 historical integration fields from livingUniverseEngine. */
+  topRivalryHeadline?: string;
+  majorClubCrisisHeadline?: string;
+  coachChangesCount?: number;
 }
 
 export interface WorldFootballHistory {
@@ -3785,6 +3789,7 @@ export interface GameState {
   pressAI?: PressAISystemState;
   agentAI?: import('../ai/agentAI').AgentAIState;
   opponentScouting?: import('../engine/opponentScoutingEngine').OpponentScoutingState;
+  livingUniverse?: import('../engine/livingUniverseEngine').LivingUniverseState;
   governance?: GovernanceState;
   staffMarket?: StaffMarketState;
   lastProTrainingInjurySeason?: number;
