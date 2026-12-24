@@ -2,10 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   ALL_SCOUTING_REGIONS,
-  FIRST_NAMES_BY_REGION,
-  LAST_NAMES_BY_REGION,
   NATIONALITIES_BY_REGION,
 } from '../data/worldDatabase';
+import { isNameCoherentWithNationality } from '../data/nameDatabase';
 import { GameState, Position } from '../types/game';
 import { createSeededRng } from './playerIdentityEngine';
 import {
@@ -117,19 +116,13 @@ test('1. Annual player generation produces unique stable IDs and coherent player
     assert.ok(p.personality && p.specialTraits.length > 0 && p.ambition);
     assert.ok(Array.isArray(p.careerHistory));
 
-    const [firstName, ...lastParts] = p.name.split(' ');
-    const lastName = lastParts.join(' ');
-    assert.ok(
-      FIRST_NAMES_BY_REGION[p.region].includes(firstName),
-      `First name "${firstName}" not coherent with region ${p.region}`,
-    );
-    assert.ok(
-      LAST_NAMES_BY_REGION[p.region].includes(lastName),
-      `Last name "${lastName}" not coherent with region ${p.region}`,
-    );
     assert.ok(
       NATIONALITIES_BY_REGION[p.region].includes(p.nationality),
       `Nationality "${p.nationality}" not coherent with region ${p.region}`,
+    );
+    assert.ok(
+      isNameCoherentWithNationality(p.name, p.nationality),
+      `Name "${p.name}" not coherent with nationality "${p.nationality}"`,
     );
 
     if (p.clubId) {

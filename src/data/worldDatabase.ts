@@ -31,6 +31,10 @@ import {
   ClubSeed,
   CONMEBOL_CLUB_SEEDS,
 } from './brazilianClubsData';
+import {
+  buildRegionNameList,
+  generatePersonNameForNationality,
+} from './nameDatabase';
 
 function createRng(seed: number) {
   let s = seed >>> 0;
@@ -863,24 +867,6 @@ export const ALL_SCOUTING_REGIONS: ScoutingRegion[] = [
   'América do Norte',
 ];
 
-export const FIRST_NAMES_BY_REGION: Record<ScoutingRegion, string[]> = {
-  'América do Sul': ['Gabriel', 'Lucas', 'Matheus', 'Enzo', 'Thiago', 'Rafael', 'Julián', 'Santiago', 'Diego', 'Cauã', 'João', 'Bruno', 'Vinícius', 'Rodrigo'],
-  'Europa Ocidental': ['Léo', 'Hugo', 'Liam', 'Oliver', 'Marco', 'Matteo', 'Lukas', 'Julian', 'Pablo', 'Carlos', 'Jules', 'Noah', 'Tomás', 'Diogo'],
-  'Europa Oriental': ['Luka', 'Nikola', 'Stefan', 'Marko', 'Aleksandar', 'Piotr', 'Jan', 'Filip', 'Jakub', 'Ivan', 'Marek', 'Davit'],
-  'África': ['Sadio', 'Moussa', 'Ibrahim', 'Koffi', 'Amadou', 'Youssef', 'Cheikh', 'Tarek', 'Victor', 'Pape', 'Oumar', 'Kelechi'],
-  'Ásia & Oceania': ['Haruto', 'Ren', 'Min-jae', 'Ji-hoon', 'Kento', 'Sora', 'Daiki', 'Lachlan', 'Callum', 'Ali', 'Mehdi'],
-  'América do Norte': ['Tyler', 'Weston', 'Christian', 'Alphonso', 'Jonathan', 'Diego', 'Mateo', 'Caleb', 'Brenden', 'Liam'],
-};
-
-export const LAST_NAMES_BY_REGION: Record<ScoutingRegion, string[]> = {
-  'América do Sul': ['Silva', 'Santos', 'Oliveira', 'Pereira', 'Costa', 'Almeida', 'Fernández', 'González', 'Ríos', 'Gómez', 'Moreira', 'Cardozo', 'Mendes'],
-  'Europa Ocidental': ['Dupont', 'Moreau', 'Rossi', 'Conti', 'Weber', 'Keller', 'García', 'Ruiz', 'Smith', 'Taylor', 'Ferreira', 'Sousa', 'De Vries'],
-  'Europa Oriental': ['Petrović', 'Kovačić', 'Nowak', 'Zieliński', 'Novák', 'Horváth', 'Modrić', 'Vlahović', 'Popescu', 'Kvaratskhelia', 'Džeko'],
-  'África': ['Diallo', 'Traoré', 'Koulibaly', 'Osimhen', 'Bennacer', 'Ziyech', 'Kessié', 'Ndiaye', 'Mensah', 'Baleba', 'Konaté'],
-  'Ásia & Oceania': ['Tanaka', 'Mitoma', 'Kim', 'Lee', 'Suzuki', 'Kubo', 'Ito', 'Irvine', 'Souttar', 'Taremi', 'Al-Dawsari'],
-  'América do Norte': ['Adams', 'McKennie', 'Pulisic', 'Davies', 'Reyna', 'Giménez', 'Álvarez', 'Lozano', 'Pepi', 'Aaronson'],
-};
-
 export const NATIONALITIES_BY_REGION: Record<ScoutingRegion, string[]> = {
   'América do Sul': ['Brasil', 'Argentina', 'Uruguai', 'Colômbia', 'Equador', 'Paraguai'],
   'Europa Ocidental': ['França', 'Espanha', 'Inglaterra', 'Itália', 'Alemanha', 'Portugal', 'Holanda'],
@@ -888,6 +874,24 @@ export const NATIONALITIES_BY_REGION: Record<ScoutingRegion, string[]> = {
   'África': ['Marrocos', 'Senegal', 'Nigéria', 'Costa do Marfim', 'Camarões', 'Gana'],
   'Ásia & Oceania': ['Japão', 'Coreia do Sul', 'Austrália', 'Irã', 'Arábia Saudita'],
   'América do Norte': ['Estados Unidos', 'Canadá', 'México'],
+};
+
+export const FIRST_NAMES_BY_REGION: Record<ScoutingRegion, string[]> = {
+  'América do Sul': buildRegionNameList(NATIONALITIES_BY_REGION['América do Sul'], 'firstNames'),
+  'Europa Ocidental': buildRegionNameList(NATIONALITIES_BY_REGION['Europa Ocidental'], 'firstNames'),
+  'Europa Oriental': buildRegionNameList(NATIONALITIES_BY_REGION['Europa Oriental'], 'firstNames'),
+  'África': buildRegionNameList(NATIONALITIES_BY_REGION['África'], 'firstNames'),
+  'Ásia & Oceania': buildRegionNameList(NATIONALITIES_BY_REGION['Ásia & Oceania'], 'firstNames'),
+  'América do Norte': buildRegionNameList(NATIONALITIES_BY_REGION['América do Norte'], 'firstNames'),
+};
+
+export const LAST_NAMES_BY_REGION: Record<ScoutingRegion, string[]> = {
+  'América do Sul': buildRegionNameList(NATIONALITIES_BY_REGION['América do Sul'], 'lastNames'),
+  'Europa Ocidental': buildRegionNameList(NATIONALITIES_BY_REGION['Europa Ocidental'], 'lastNames'),
+  'Europa Oriental': buildRegionNameList(NATIONALITIES_BY_REGION['Europa Oriental'], 'lastNames'),
+  'África': buildRegionNameList(NATIONALITIES_BY_REGION['África'], 'lastNames'),
+  'Ásia & Oceania': buildRegionNameList(NATIONALITIES_BY_REGION['Ásia & Oceania'], 'lastNames'),
+  'América do Norte': buildRegionNameList(NATIONALITIES_BY_REGION['América do Norte'], 'lastNames'),
 };
 
 const TRAITS = [
@@ -1214,13 +1218,17 @@ export function generateWorldDatabase(customClub?: CustomClubOptions) {
               : Math.max(58, seed.baseOvr - 16);
     const depthMaxOvr = Math.max(depthMinOvr, seed.baseOvr - 3);
 
+    const usedClubNames = new Set<string>(clubPlayers.map((p) => p.name));
     const buildProceduralClubPlayer = (pos: Position, isDepthSlot: boolean): Player => {
       const id = `p_${playerSeq++}`;
-      const firstNames = FIRST_NAMES_BY_REGION[seed.region];
-      const lastNames = LAST_NAMES_BY_REGION[seed.region];
       const nats = NATIONALITIES_BY_REGION[seed.region];
-      const name = `${firstNames[Math.floor(rand() * firstNames.length)]} ${lastNames[Math.floor(rand() * lastNames.length)]}`;
-      const nat = rand() < 0.84 ? seed.country : nats[Math.floor(rand() * nats.length)];
+      const localChance = seed.country === 'Brasil' ? 0.92 : 0.84;
+      const nat = rand() < localChance ? seed.country : nats[Math.floor(rand() * nats.length)];
+      const name = generatePersonNameForNationality(nat, rand, {
+        allowNickname: true,
+        usedNames: usedClubNames,
+      });
+      usedClubNames.add(name);
 
       let age: number;
       if (isDepthSlot) {
@@ -1459,14 +1467,17 @@ export function generateWorldDatabase(customClub?: CustomClubOptions) {
   ];
   const prospectPositions: Position[] = ['ATA', 'MEI', 'PD', 'PE', 'MC', 'VOL', 'ZAG', 'LD', 'LE', 'GOL'];
 
+  const usedGemNames = new Set<string>();
   for (const region of regions) {
     for (let i = 0; i < 8; i++) {
       const id = `p_gem_${playerSeq++}`;
-      const firstNames = FIRST_NAMES_BY_REGION[region];
-      const lastNames = LAST_NAMES_BY_REGION[region];
       const nats = NATIONALITIES_BY_REGION[region];
-      const name = `${firstNames[Math.floor(rand() * firstNames.length)]} ${lastNames[Math.floor(rand() * lastNames.length)]}`;
-      const nat = region === 'América do Sul' && i < 4 ? 'Brasil' : nats[Math.floor(rand() * nats.length)];
+      const nat = region === 'América do Sul' && i < 5 ? 'Brasil' : nats[Math.floor(rand() * nats.length)];
+      const name = generatePersonNameForNationality(nat, rand, {
+        allowNickname: true,
+        usedNames: usedGemNames,
+      });
+      usedGemNames.add(name);
       const age = 17 + Math.floor(rand() * 5);
       const pos = prospectPositions[(i + regions.indexOf(region)) % prospectPositions.length];
       // Probabilistic global prospect pool (mix of affordable lower-tier gems, solid youths & rare wonderkids)

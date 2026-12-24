@@ -3,11 +3,13 @@ import {
   buildAttributesForPosition,
   calculateMarketValue,
   calculateWeeklyWage,
-  FIRST_NAMES_BY_REGION,
-  LAST_NAMES_BY_REGION,
   NATIONALITIES_BY_REGION,
   SQUAD_POSITION_TEMPLATE,
 } from '../data/worldDatabase';
+import {
+  generatePersonNameForNationality,
+  pickNationalityForRegion,
+} from '../data/nameDatabase';
 import {
   Club,
   League,
@@ -324,19 +326,19 @@ export function generateProceduralPlayer(params: GenerateProceduralPlayerParams)
   } = params;
 
   const profile = REGIONAL_PRODUCTION_PROFILES[region];
-  const firstNames = FIRST_NAMES_BY_REGION[region];
-  const lastNames = LAST_NAMES_BY_REGION[region];
-  const nats = NATIONALITIES_BY_REGION[region];
 
-  const firstName = firstNames[Math.floor(rng() * firstNames.length)];
-  const lastName = lastNames[Math.floor(rng() * lastNames.length)];
-  const name = `${firstName} ${lastName}`;
-
-  // Preserve club country coherence for local intakes while allowing regional diversity
-  const nationality =
-    clubCountry && COUNTRY_TO_REGION[clubCountry] === region && rng() < 0.82
-      ? clubCountry
-      : nats[Math.floor(rng() * nats.length)];
+  // Determine nationality FIRST so the generated name is strictly coherent with it.
+  // Brazil stays strongly dominant for Brazilian clubs and South America in general.
+  const nationality = pickNationalityForRegion(
+    region,
+    NATIONALITIES_BY_REGION,
+    rng,
+    clubCountry,
+    COUNTRY_TO_REGION,
+  );
+  const name = generatePersonNameForNationality(nationality, rng, {
+    allowNickname: true,
+  });
 
   // Coherent entry age by origin
   let age = ageOverride ?? 17;

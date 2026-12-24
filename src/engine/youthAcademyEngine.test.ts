@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  FIRST_NAMES_BY_REGION,
-  LAST_NAMES_BY_REGION,
   NATIONALITIES_BY_REGION,
 } from '../data/worldDatabase';
+import { isNameCoherentWithNationality } from '../data/nameDatabase';
 import { GameState, Player, YouthCategoryId } from '../types/game';
 import { createSeededRng } from './playerIdentityEngine';
 import {
@@ -177,11 +176,11 @@ test('2. Youth generation reuses worldPopulationEngine with category-coherent ag
       assert.ok(yp.playingProfile.length > 0);
       assert.ok(yp.personality && yp.specialTraits.length > 0);
 
-      const [firstName, ...lastParts] = yp.name.split(' ');
-      const lastName = lastParts.join(' ');
-      assert.ok(FIRST_NAMES_BY_REGION[yp.region].includes(firstName));
-      assert.ok(LAST_NAMES_BY_REGION[yp.region].includes(lastName));
       assert.ok(NATIONALITIES_BY_REGION[yp.region].includes(yp.nationality));
+      assert.ok(
+        isNameCoherentWithNationality(yp.name, yp.nationality),
+        `Youth player name "${yp.name}" not coherent with nationality "${yp.nationality}"`,
+      );
 
       if (yp.position === 'GOL') {
         assert.ok(yp.attributes.goalkeeping > yp.attributes.finishing);

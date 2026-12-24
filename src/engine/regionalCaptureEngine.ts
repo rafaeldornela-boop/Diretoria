@@ -1,9 +1,8 @@
 import {
   calculateMarketValue,
   calculateWeeklyWage,
-  FIRST_NAMES_BY_REGION,
-  LAST_NAMES_BY_REGION,
 } from '../data/worldDatabase';
+import { generatePersonNameForNationality } from '../data/nameDatabase';
 import {
   CaptureLocation,
   CaptureOfferTier,
@@ -441,12 +440,16 @@ export function buildClubCaptureScouts(
   locations: CaptureLocation[],
 ): CaptureScout[] {
   const rng = createSeededRng(`cap_scouts_${club.id}`);
-  const region = inferClubRegion(club);
-  const firsts = FIRST_NAMES_BY_REGION[region];
-  const lasts = LAST_NAMES_BY_REGION[region];
   const econScale = getClubEconomyScale(club);
-  const pickName = () =>
-    `${firsts[Math.floor(rng() * firsts.length)]} ${lasts[Math.floor(rng() * lasts.length)]}`;
+  const usedScoutNames = new Set<string>();
+  const pickName = () => {
+    const name = generatePersonNameForNationality(club.country || 'Brasil', rng, {
+      allowNickname: false,
+      usedNames: usedScoutNames,
+    });
+    usedScoutNames.add(name);
+    return name;
+  };
 
   const specs: Array<{
     suffix: string;

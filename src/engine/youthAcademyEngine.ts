@@ -1,9 +1,8 @@
 import {
   calculateMarketValue,
   calculateWeeklyWage,
-  FIRST_NAMES_BY_REGION,
-  LAST_NAMES_BY_REGION,
 } from '../data/worldDatabase';
+import { generatePersonNameForNationality } from '../data/nameDatabase';
 import {
   AttributeRange,
   Club,
@@ -310,10 +309,9 @@ export function buildYouthCategoryStaff(
   seedSuffix = '',
 ): YouthCategoryStaff {
   const rng = createSeededRng(`ystaff_${club.id}_${categoryId}_${tier}_${seedSuffix}`);
-  const region = inferClubRegion(club);
-  const firsts = FIRST_NAMES_BY_REGION[region];
-  const lasts = LAST_NAMES_BY_REGION[region];
-  const headName = `${firsts[Math.floor(rng() * firsts.length)]} ${lasts[Math.floor(rng() * lasts.length)]}`;
+  const headName = generatePersonNameForNationality(club.country || 'Brasil', rng, {
+    allowNickname: false,
+  });
   const spec = YOUTH_STAFF_TIERS[tier];
   const [lo, hi] = spec.ratingRange;
   const rollStat = () => Math.round(lo + rng() * (hi - lo));
