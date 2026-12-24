@@ -26,10 +26,18 @@ import {
 } from './playerBehaviorCore';
 import { LEGAL_STATUS_LABELS, evaluatePersonalDisclosureReadiness } from './playerPersonalLifeEngine';
 import {
+  createInitiativeReferral,
   isPendingSituationStillValid,
   makeInitiativeCooldownKey,
   recordInitiativeCooldown,
+  upsertInitiativeReferral,
 } from './playerInitiativeEngine';
+import {
+  deriveAgentProfile,
+  isAgentOutreachStillValid,
+  makeAgentOutreachCooldownKey,
+  recordAgentOutreachCooldown,
+} from './agentRelationshipEngine';
 
 /**
  * Multi-turn chained dialogue engine for player situations, agent pitches,
@@ -281,26 +289,26 @@ function getPlayerSituationChoices(
           {
             id: 'c_negociar',
             intent: 'negociar_solucao',
-            label: 'Sinalizar abertura para conversar termos com a diretoria',
-            previewHint: 'Fortalece vínculo sem alterar salário automaticamente',
+            label: 'Abrir sinalização para negociar renovação nos termos oficiais',
+            previewHint: 'Encaminha para a mesa oficial sem alterar salário automaticamente',
           },
           {
-            id: 'c_elogiar',
-            intent: 'elogiar',
-            label: 'Valorizar o atleta e prometer análise no momento oportuno',
-            previewHint: 'Reforça estima e ganha tempo com clareza',
+            id: 'c_tempo',
+            intent: 'pedir_tempo',
+            label: 'Pedir tempo até a próxima avaliação do elenco',
+            previewHint: 'Mantém governança orçamentária — perfis impacientes podem resistir',
           },
           {
             id: 'c_explicar',
             intent: 'explicar_decisao',
-            label: 'Explicar que a renovação dependerá da avaliação da temporada',
-            previewHint: 'Mantém governança orçamentária com franqueza',
+            label: 'Explicar limites financeiros e critérios de renovação do clube',
+            previewHint: 'Transparência institucional com controle de folha',
           },
           {
-            id: 'c_profissionalismo',
-            intent: 'profissionalismo',
-            label: 'Adiar a conversa e pedir foco exclusivo em campo',
-            previewHint: 'Pode gerar insegurança sobre estabilidade futura',
+            id: 'c_recusar',
+            intent: 'recusar_justificativa',
+            label: 'Informar com franqueza que não há plano de renovação agora',
+            previewHint: 'Clareza direta — pode reduzir identificação e motivação',
           },
         ];
       case 'sugestao_funcao_tatica':
@@ -407,7 +415,13 @@ function getPlayerSituationChoices(
   ];
 }
 
-function getAgentChoices(kind: DialogueSituationKind, turn: number): DialogueChoiceOption[] {
+function getAgentChoices(
+  kind: DialogueSituationKind,
+  turn: number,
+  outreachKind?: string,
+  hasPlayer?: boolean,
+  infoRevealed?: boolean,
+): DialogueChoiceOption[] {
   if (kind === 'convite_empresario' && turn === 1) {
     return [
       {
@@ -417,66 +431,116 @@ function getAgentChoices(kind: DialogueSituationKind, turn: number): DialogueCho
         previewHint: 'Melhora abertura com o empresário e rede de contatos',
       },
       {
-        id: 'ag_negociar',
-        intent: 'negociar_solucao',
-        label: 'Agradecer e propor reunião objetiva no CT',
-        previewHint: 'Postura institucional equilibrada',
+        id: 'ag_tempo',
+        intent: 'pedir_tempo',
+        label: 'Agradecer e pedir para remarcar após a rodada',
+        previewHint: 'Mantém respeito preservando foco no calendário',
       },
       {
         id: 'ag_recusar',
         intent: 'recusar_convite',
-        label: 'Recusar educadamente por foco no calendário',
-        previewHint: 'Mantém independência sem gerar grandes custos',
+        label: 'Recusar educadamente por foco no clube',
+        previewHint: 'Mantém independência com impacto leve',
       },
     ];
   }
 
   if (turn === 1) {
-    return [
-      {
-        id: 'ag_explicar',
-        intent: 'explicar_decisao',
-        label: 'Explicar o planejamento esportivo do clube',
-        previewHint: 'Transparência institucional com o representante',
-      },
-      {
+    const choices: DialogueChoiceOption[] = [];
+    if (hasPlayer && (outreachKind === 'apresentar_jogador' || outreachKind === 'sondar_renovacao' || outreachKind === 'sugerir_transferencia')) {
+      choices.push({
+        id: 'ag_negociar',
+        intent: 'encaminhar_negociacao',
+        label:
+          outreachKind === 'sondar_renovacao'
+            ? 'Demonstrar interesse e abrir conversa contratual oficial'
+            : outreachKind === 'sugerir_transferencia'
+              ? 'Avaliar condições de saída com o departamento de futebol'
+              : 'Abrir análise para possível negociação oficial',
+        previewHint: 'Mantém o fluxo oficial de negociação sem fechar termos no diálogo',
+      });
+    } else {
+      choices.push({
         id: 'ag_negociar',
         intent: 'negociar_solucao',
         label: 'Mostrar abertura para construir uma solução conjunta',
-        previewHint: 'Aproxima o agente e melhora relacionamento',
+        previewHint: 'Aproxima o representante preservando interesses do clube',
+      });
+    }
+    if (!infoRevealed) {
+      choices.push({
+        id: 'ag_info',
+        intent: 'solicitar_informacoes',
+        label: 'Pedir detalhes concretos e origem da informação',
+        previewHint: 'Testa a credibilidade do empresário e revela novos dados',
+      });
+    }
+    choices.push(
+      {
+        id: 'ag_tempo',
+        intent: 'pedir_tempo',
+        label: 'Pedir tempo para consultar comissão técnica e finanças',
+        previewHint: 'Prudência executiva — agentes impacientes podem pressionar',
       },
       {
-        id: 'ag_profissionalismo',
-        intent: 'profissionalismo',
-        label: 'Deixar claro que decisões técnicas são do clube',
-        previewHint: 'Marca autoridade — agentes duros podem resistir',
+        id: 'ag_limites',
+        intent: 'estabelecer_limites',
+        label: 'Estabelecer limites claros e reafirmar a política do clube',
+        previewHint: 'Protege o orçamento — agentes comerciais podem endurecer',
+      },
+    );
+    return choices;
+  }
+
+  if (turn === 2) {
+    return [
+      {
+        id: 'ag_t2_contra',
+        intent: 'contraproposta',
+        label: 'Apresentar contraproposta dentro do teto do clube',
+        previewHint: 'Busca meio-termo realista respeitando o caixa',
       },
       {
-        id: 'ag_encerrar',
-        intent: 'encerrar',
-        label: 'Agradecer o contato e encerrar por enquanto',
-        previewHint: 'Encerra sem compromisso',
+        id: 'ag_t2_explicar',
+        intent: 'explicar_decisao',
+        label: 'Detalhar o planejamento esportivo e o papel do atleta',
+        previewHint: 'Valoriza transparência — mais forte com perfis de carreira',
+      },
+      {
+        id: 'ag_t2_recusar',
+        intent: 'recusar_justificativa',
+        label: 'Recusar com justificativa institucional e encerrar',
+        previewHint: 'Decisão firme com explicação clara',
+      },
+      {
+        id: 'ag_t2_limites',
+        intent: 'estabelecer_limites',
+        label: 'Reforçar que não faremos leilão nem promessas vazias',
+        previewHint: 'Alta firmeza — testa paciência do agente',
       },
     ];
   }
 
+  // Turn 3 — closing round (never allows infinite loops)
   return [
     {
-      id: 'ag_t2_aproximar',
-      intent: 'negociar_solucao',
-      label: 'Manter canal aberto para a próxima janela',
-      previewHint: 'Fecha com cordialidade e confiança',
+      id: 'ag_t3_acordo',
+      intent: hasPlayer ? 'encaminhar_negociacao' : 'negociar_solucao',
+      label: hasPlayer
+        ? 'Encaminhar tratativa para a mesa oficial e encerrar'
+        : 'Manter canal aberto para a próxima janela',
+      previewHint: 'Conclui a conversa com encaminhamento claro',
     },
     {
-      id: 'ag_t2_firme',
-      intent: 'profissionalismo',
-      label: 'Reforçar os limites do clube e encerrar',
-      previewHint: 'Encerra em tom firme',
+      id: 'ag_t3_recusar',
+      intent: 'recusar_justificativa',
+      label: 'Encerrar recusando as condições apresentadas',
+      previewHint: 'Fecha sem acordo e registra postura do clube',
     },
     {
-      id: 'ag_t2_encerrar',
+      id: 'ag_t3_encerrar',
       intent: 'encerrar',
-      label: 'Encerrar conversa',
+      label: 'Encerrar conversa por agora',
       previewHint: 'Finaliza imediatamente',
     },
   ];
@@ -698,6 +762,19 @@ export function startChainedDialogue(
       ],
       availableChoices: getPlayerSituationChoices(kind, 1, player, Boolean(brokenMemory)),
       chosenIntents: [],
+      expiresRound: pending?.expiresRound ?? migrated.currentRound + 3,
+      suggestedNegotiationPlayerId:
+        kind === 'pedido_renovacao' || kind === 'pedido_emprestimo' || kind === 'pedido_transferencia'
+          ? player.id
+          : undefined,
+      suggestedNegotiationMode:
+        kind === 'pedido_renovacao'
+          ? 'renewal'
+          : kind === 'pedido_emprestimo'
+            ? 'loan'
+            : kind === 'pedido_transferencia'
+              ? 'transfer'
+              : undefined,
     };
 
     return {
@@ -724,27 +801,63 @@ export function startChainedDialogue(
     ? system.agentOutreaches.find((o) => o.id === params.situationId)
     : system.agentOutreaches.find((o) => o.agentId === agent.id && o.status === 'pendente');
 
+  if (params.situationId && !outreach) {
+    return {
+      state: migrated,
+      session: null,
+      error: 'Este contato do empresário não está mais disponível.',
+    };
+  }
+  if (outreach) {
+    const validity = isAgentOutreachStillValid(migrated, outreach);
+    if (!validity.valid) {
+      return {
+        state: migrated,
+        session: null,
+        error: validity.reason || 'Este contato do empresário não é mais válido.',
+      };
+    }
+  }
+
+  const profile = deriveAgentProfile(agent);
   const kind: DialogueSituationKind =
     outreach?.kind === 'convite_social' ? 'convite_empresario' : 'abordagem_empresario';
-  const relatedPlayer = outreach?.playerId ? migrated.players[outreach.playerId] : undefined;
-  const agRel = migrated.negotiations?.agentRelations?.[agent.id]?.score ?? 55;
+  const relatedPlayerId = params.relatedPlayerId || outreach?.playerId;
+  const relatedPlayer = relatedPlayerId ? migrated.players[relatedPlayerId] : undefined;
+  const agRelRecord = migrated.negotiations?.agentRelations?.[agent.id];
+  const agRel = agRelRecord?.score ?? 55;
+  const hasBrokenHistory = (agRelRecord?.promisesBroken ?? 0) > 0;
+  const hasGoodHistory = (agRelRecord?.completedDeals ?? 0) > 0 || (agRelRecord?.promisesKept ?? 0) > 0;
 
   let openingText: string;
   if (outreach?.kind === 'convite_social') {
-    openingText = `Olá, Presidente. Estou reunindo alguns dirigentes e parceiros de mercado esta semana e seria ótimo contar com a presença do ${userClub.shortName} para estreitarmos laços.`;
+    openingText = `Olá, Presidente. Estou reunindo dirigentes e parceiros de mercado esta semana e seria ótimo contar com o ${userClub.shortName} para fortalecer a ponte da ${agent.agencyName}.`;
   } else if (outreach?.kind === 'apresentar_jogador' && relatedPlayer) {
-    openingText = `Trago uma oportunidade que encaixa no perfil do ${userClub.shortName}: ${relatedPlayer.name} (${relatedPlayer.position}, ${relatedPlayer.age} anos). Se houver interesse, posso facilitar a ponte.`;
-  } else if (outreach?.kind === 'sugerir_transferencia' && relatedPlayer) {
-    openingText = `Precisamos ser pragmáticos sobre ${relatedPlayer.name}. O mercado já me procurou e, se ele não tiver espaço real aqui, talvez seja melhor trabalharmos uma saída organizada.`;
-  } else if (outreach?.kind === 'questionar_situacao' && relatedPlayer) {
-    openingText = `Estou acompanhando de perto a situação de ${relatedPlayer.name}. Ele quer ajudar, mas está preocupado com a falta de sequência. Qual é o plano do clube?`;
-  } else {
     openingText =
-      agRel >= 65
-        ? `Sempre um prazer falar com o ${userClub.shortName}. Nossa agência valoriza a transparência de vocês — como podemos colaborar nesta janela?`
-        : agRel <= 42
-          ? `Espero que desta vez possamos ser mais objetivos. Nossas últimas conversas deixaram certa desconfiança, mas estou ouvindo.`
-          : `Boa tarde, Presidente. A ${agent.agencyName} está atenta aos movimentos do ${userClub.shortName}. Sobre o que deseja tratar?`;
+      profile.archetype === 'comercial_agressivo'
+        ? `Trago uma oportunidade quente: ${relatedPlayer.name} (${relatedPlayer.position}, ${relatedPlayer.age} anos). Já há outros interessados sondando, então vale o ${userClub.shortName} avaliar rápido.`
+        : `Pensei no ${userClub.shortName} para ${relatedPlayer.name} (${relatedPlayer.position}, ${relatedPlayer.age} anos). Acredito que encaixa no projeto esportivo de vocês.`;
+  } else if (outreach?.kind === 'sondar_renovacao' && relatedPlayer) {
+    openingText =
+      profile.archetype === 'conciliador'
+        ? `O vínculo de ${relatedPlayer.name} entra na reta final e a prioridade dele é ouvir o ${userClub.shortName} com calma. Podemos abrir a conversa de renovação?`
+        : `Com o contrato de ${relatedPlayer.name} acabando, preciso definir o futuro dele. O ${userClub.shortName} vai apresentar proposta de renovação ou devo ouvir o mercado?`;
+  } else if (outreach?.kind === 'interesse_mercado' && relatedPlayer) {
+    openingText = `Quero ser direto: recebi consultas sobre ${relatedPlayer.name}${outreach.interestedClubName ? `, incluindo sondagem ligada ao ${outreach.interestedClubName}` : ''}. Quero saber como o clube avalia o cenário.`;
+  } else if (outreach?.kind === 'alerta_insatisfacao' && relatedPlayer) {
+    openingText = hasBrokenHistory
+      ? `Já tivemos promessas que não saíram do papel antes, e agora ${relatedPlayer.name} está claramente desgastado. Preciso de uma resposta concreta da diretoria.`
+      : `Falei com ${relatedPlayer.name} nesta semana e ele está preocupado com o rumo no clube. Vim buscar um alinhamento claro antes que o ambiente piore.`;
+  } else if (outreach?.kind === 'sugerir_transferencia' && relatedPlayer) {
+    openingText = `Precisamos ser pragmáticos sobre ${relatedPlayer.name}. O mercado já me procurou e, se ele não tiver espaço real aqui, talvez seja hora de trabalhar uma saída organizada.`;
+  } else if (outreach?.kind === 'questionar_situacao' && relatedPlayer) {
+    openingText = `Estou acompanhando de perto a situação de ${relatedPlayer.name}. Ele quer ajudar, mas sente falta de sequência. Qual é o plano real do clube?`;
+  } else if (hasBrokenHistory || agRel <= 42) {
+    openingText = `Espero que desta vez tenhamos clareza objetiva. Nosso histórico recente deixou desconfiança na ${agent.agencyName}, mas estou ouvindo.`;
+  } else if (hasGoodHistory || agRel >= 68) {
+    openingText = `Sempre bom conversar com o ${userClub.shortName}. Temos histórico positivo e valorizo transparência — qual tema quer tratar hoje?`;
+  } else {
+    openingText = `Boa tarde, Presidente. A ${agent.agencyName} (${profile.archetypeLabel.toLowerCase()}) está atenta ao mercado. Em que posso ajudar?`;
   }
 
   const session: ChainedDialogueSession = {
@@ -752,7 +865,7 @@ export function startChainedDialogue(
     targetType: 'agent',
     entityId: agent.id,
     entityName: agent.name,
-    entitySubtitle: `${agent.agencyName} · Empresário`,
+    entitySubtitle: `${agent.agencyName} · ${profile.archetypeLabel}`,
     relatedPlayerId: relatedPlayer?.id,
     situationKind: kind,
     situationId: outreach?.id,
@@ -761,7 +874,7 @@ export function startChainedDialogue(
     season: migrated.season,
     round: migrated.currentRound,
     turn: 1,
-    maxTurns: 2,
+    maxTurns: kind === 'convite_empresario' ? 2 : 3,
     status: 'ativa',
     messages: [
       {
@@ -772,8 +885,19 @@ export function startChainedDialogue(
         text: openingText,
       },
     ],
-    availableChoices: getAgentChoices(kind, 1),
+    availableChoices: getAgentChoices(kind, 1, outreach?.kind, Boolean(relatedPlayer), false),
     chosenIntents: [],
+    expiresRound: outreach?.expiresRound ?? migrated.currentRound + 3,
+    suggestedNegotiationPlayerId: relatedPlayer?.id,
+    suggestedNegotiationMode:
+      outreach?.kind === 'sondar_renovacao'
+        ? 'renewal'
+        : outreach?.kind === 'sugerir_transferencia' ||
+            outreach?.kind === 'apresentar_jogador' ||
+            outreach?.kind === 'interesse_mercado'
+          ? 'transfer'
+          : undefined,
+    infoRevealed: false,
   };
 
   return {
@@ -808,8 +932,40 @@ export function advanceChainedDialogueTurn(
     return { state: migrated, session, impactSummary: '' };
   }
 
-  const isClosing = choice.intent === 'encerrar' || session.turn >= session.maxTurns;
+  const isClosing =
+    choice.intent === 'encerrar' ||
+    choice.intent === 'recusar_justificativa' ||
+    choice.intent === 'encaminhar_negociacao' ||
+    session.turn >= session.maxTurns;
   const nextTurn = session.turn + 1;
+
+  // Reject expired conversations before executing any mutation
+  if (
+    session.expiresRound !== undefined &&
+    migrated.currentRound > session.expiresRound &&
+    migrated.season >= session.season
+  ) {
+    const expiredSession: ChainedDialogueSession = {
+      ...session,
+      status: 'concluida',
+      availableChoices: [],
+      outcomeSummary: 'Conversa expirada — nenhuma alteração foi aplicada.',
+    };
+    return {
+      state: {
+        ...migrated,
+        behaviorSystem: {
+          ...system,
+          activeDialogues: {
+            ...system.activeDialogues,
+            [entityId]: expiredSession,
+          },
+        },
+      },
+      session: expiredSession,
+      impactSummary: expiredSession.outcomeSummary || '',
+    };
+  }
 
   // Revalidate linked pending situation before executing any resolution mutation
   if (session.targetType === 'player' && session.situationId) {
@@ -822,6 +978,36 @@ export function advanceChainedDialogueTurn(
           status: 'concluida',
           availableChoices: [],
           outcomeSummary: validity.reason || 'Solicitação invalidada antes da resolução.',
+        };
+        return {
+          state: {
+            ...migrated,
+            behaviorSystem: {
+              ...system,
+              activeDialogues: {
+                ...system.activeDialogues,
+                [entityId]: closedInvalid,
+              },
+            },
+          },
+          session: closedInvalid,
+          impactSummary: closedInvalid.outcomeSummary || '',
+        };
+      }
+    }
+  }
+
+  // Revalidate linked agent outreach before executing any resolution mutation
+  if (session.targetType === 'agent' && session.situationId) {
+    const linkedOutreach = system.agentOutreaches.find((o) => o.id === session.situationId);
+    if (linkedOutreach) {
+      const validity = isAgentOutreachStillValid(migrated, linkedOutreach);
+      if (!validity.valid) {
+        const closedInvalid: ChainedDialogueSession = {
+          ...session,
+          status: 'concluida',
+          availableChoices: [],
+          outcomeSummary: validity.reason || 'Contato do empresário invalidado antes da resolução.',
         };
         return {
           state: {
@@ -863,9 +1049,12 @@ export function advanceChainedDialogueTurn(
   let characterReply: string;
   let toneTag: string;
   let impactSummary: string;
+  let nextInfoRevealed = session.infoRevealed ?? false;
+  let nextInitiativeReferrals = system.initiativeReferrals;
 
   if (session.targetType === 'player') {
     let player = nextPlayers[entityId];
+    const playerBeforeDialogue = player;
     if (!player || !player.behavior) {
       return { state: migrated, session: null, impactSummary: '' };
     }
@@ -1033,7 +1222,7 @@ export function advanceChainedDialogueTurn(
         }
         break;
 
-      case 'prometer_oportunidades':
+      case 'prometer_oportunidades': {
         if (hasBrokenPromise) {
           trustDelta = -3;
           fairnessDelta = -2;
@@ -1058,7 +1247,14 @@ export function advanceChainedDialogueTurn(
               : 'Recebeu promessa de oportunidades nas próximas 3 rodadas.';
           memorySentiment = 'positivo';
         }
-        if (!player.behavior.activePromises.some((pr) => pr.status === 'ativa')) {
+        const canMakeOpportunityPromise =
+          !player.isTransferListed &&
+          !player.activeLoan &&
+          migrated.totalRounds - migrated.currentRound >= 2;
+        if (
+          canMakeOpportunityPromise &&
+          !player.behavior.activePromises.some((pr) => pr.status === 'ativa')
+        ) {
           const promiseKind: BehavioralPromiseKind =
             player.squadLevel === 'youth' ? 'espaco_base' : 'mais_minutos';
           const deadlineRound = Math.min(migrated.totalRounds, migrated.currentRound + 3);
@@ -1079,6 +1275,7 @@ export function advanceChainedDialogueTurn(
           };
         }
         break;
+      }
 
       case 'explicar_decisao':
         if (traits.vanity >= 76 && traits.temperament <= 46) {
@@ -1186,6 +1383,40 @@ export function advanceChainedDialogueTurn(
           memorySummary = 'Alinhou solução prática em conversa direta com o comando.';
         }
         memorySentiment = 'positivo';
+        break;
+
+      case 'pedir_tempo':
+        trustDelta = traits.professionalism >= 68 ? 1 : -1;
+        respectDelta = 2;
+        moraleDelta = traits.temperament <= 46 ? -2 : 0;
+        toneTag = 'Aguardando';
+        characterReply =
+          traits.professionalism >= 68
+            ? `Entendo que o clube precisa avaliar com calma. Vou seguir treinando e aguardo um retorno concreto.`
+            : `Tudo bem, mas espero que esse tempo não vire esquecimento como às vezes acontece.`;
+        memorySummary = 'CEO pediu tempo para avaliar a situação antes de decidir.';
+        memorySentiment = 'neutro';
+        break;
+
+      case 'recusar_justificativa':
+        trustDelta = traits.loyalty >= 70 || traits.professionalism >= 72 ? -2 : -6;
+        respectDelta = 1;
+        fairnessDelta = 1;
+        moraleDelta = traits.temperament <= 48 ? -5 : -2;
+        toneTag = 'Contrariado';
+        characterReply = `Não era a resposta que eu esperava, mas pelo menos você falou a verdade sem enrolar. Vou assimilar e pensar nos próximos passos.`;
+        memorySummary = 'Recebeu recusa franca com justificativa do clube.';
+        memorySentiment = 'negativo';
+        break;
+
+      case 'estabelecer_limites':
+        respectDelta = 3;
+        trustDelta = traits.loyalty >= 68 ? 0 : -4;
+        moraleDelta = traits.temperament <= 45 ? -4 : -1;
+        toneTag = 'Firme';
+        characterReply = `Ficou claro o limite do clube. Respeito a diretriz, embora eu mantenha minha opinião sobre meu momento.`;
+        memorySummary = 'CEO estabeleceu limites institucionais claros durante a conversa.';
+        memorySentiment = 'neutro';
         break;
 
       case 'encerrar':
@@ -1306,53 +1537,163 @@ export function advanceChainedDialogueTurn(
       });
     }
 
+    // Route approved/acknowledged initiatives into real official flows (never auto-executes deals or lineups)
+    let createdReferralNote = '';
+    const shouldCreateReferral =
+      (session.situationKind === 'pedido_emprestimo' && choice.intent === 'negociar_solucao') ||
+      (session.situationKind === 'pedido_transferencia' && choice.intent === 'negociar_solucao') ||
+      (session.situationKind === 'pedido_renovacao' && choice.intent === 'negociar_solucao') ||
+      (session.situationKind === 'sugestao_funcao_tatica' && choice.intent === 'compreensao') ||
+      (session.situationKind === 'apoio_relacao_comissao' &&
+        (choice.intent === 'compreensao' || choice.intent === 'negociar_solucao'));
+    if (shouldCreateReferral) {
+      const referral = createInitiativeReferral({
+        state: { ...migrated, players: nextPlayers, negotiations: nextNegotiations },
+        player:
+          session.situationKind === 'apoio_relacao_comissao' && playerBeforeDialogue
+            ? playerBeforeDialogue
+            : player,
+        originInitiative: session.situationKind,
+        sourceSituationId: session.situationId,
+        sourceDialogueId: session.id,
+        season: migrated.season,
+        round: migrated.currentRound,
+      });
+      if (referral) {
+        nextInitiativeReferrals = upsertInitiativeReferral(nextInitiativeReferrals, referral);
+        createdReferralNote =
+          referral.kind === 'loan_evaluation'
+            ? 'Encaminhado ao avaliador oficial de empréstimos'
+            : referral.kind === 'transfer_evaluation'
+              ? 'Encaminhado para avaliação oficial de mercado'
+              : referral.kind === 'renewal_negotiation'
+                ? 'Encaminhado ao fluxo oficial de renovação'
+                : referral.kind === 'coach_tactical_suggestion'
+                  ? 'Sugestão enviada ao treinador (tática intacta)'
+                  : 'Acompanhamento enviado à comissão técnica';
+      }
+    }
+
     const parts: string[] = [];
     if (moraleDelta !== 0) parts.push(`Moral ${moraleDelta > 0 ? '+' : ''}${moraleDelta}`);
     if (trustDelta !== 0) parts.push(`Confiança ${trustDelta > 0 ? '+' : ''}${trustDelta}`);
     if (createdPromise) parts.push(`Promessa registrada até S${createdPromise.deadlineRound}`);
     if (memoryKind === 'reconciliacao') parts.push('Conflito resolvido no vestiário');
+    if (createdReferralNote) parts.push(createdReferralNote);
     impactSummary = parts.length > 0 ? parts.join(' · ') : 'Diálogo registrado';
   } else {
-    // Agent turn resolution
+    // Agent turn resolution (personality-, credibility-, finance- and history-aware)
     const agent = nextNegotiations?.agents?.[entityId];
     if (!agent || !nextNegotiations) {
       return { state: migrated, session: null, impactSummary: '' };
     }
-    let relDelta: number;
+    const profile = deriveAgentProfile(agent);
+    const prevRel = nextNegotiations.agentRelations?.[agent.id];
+    const hasBrokenHistory = (prevRel?.promisesBroken ?? 0) > 0;
+    const clubCashTight = userClub.balance < 1_000_000;
+    const relatedPlayer = session.relatedPlayerId ? nextPlayers[session.relatedPlayerId] : undefined;
+    const linkedOutreach = session.situationId
+      ? system.agentOutreaches.find((o) => o.id === session.situationId)
+      : undefined;
+
+    let rawDelta: number;
     switch (choice.intent) {
       case 'aceitar_convite':
-        relDelta = 9;
+        rawDelta = 9;
         toneTag = 'Parceria';
-        characterReply = `Excelente! O encontro foi produtivo e fortaleceu muito a ponte entre a ${agent.agencyName} e o ${userClub.shortName}. Conte comigo nas próximas janelas.`;
+        characterReply = `Excelente! O encontro fortaleceu a ponte entre a ${agent.agencyName} e o ${userClub.shortName}. Conte conosco nas próximas janelas.`;
         break;
       case 'recusar_convite':
-        relDelta = agent.patience >= 4 ? -1 : -4;
+        rawDelta = agent.patience >= 4 ? -1 : -4;
         toneTag = 'Formal';
         characterReply = `Compreendo a agenda apertada. Fica para uma próxima oportunidade — seguimos em contato profissional.`;
         break;
+      case 'solicitar_informacoes':
+        rawDelta = profile.credibility >= 68 ? 3 : -1;
+        nextInfoRevealed = true;
+        toneTag = profile.credibility >= 68 ? 'Transparente' : 'Vago';
+        if (profile.credibility < 52) {
+          characterReply = `Posso dizer que há consultas informais nos bastidores${linkedOutreach?.interestedClubName ? `, citam até o ${linkedOutreach.interestedClubName}` : ''}, mas ainda nada no papel. A diretoria precisa se antecipar se quiser segurar.`;
+        } else if (relatedPlayer) {
+          const wageNote = clubCashTight
+            ? 'sei que o orçamento do clube pede cuidado'
+            : 'há margem para estruturar uma conversa justa';
+          characterReply = `Sendo franco: a prioridade de ${relatedPlayer.name} é estabilidade e clareza de projeto (${profile.preferredMarkets.join(' / ')}). Como ${wageNote}, aceito avançar com transparência.`;
+        } else {
+          characterReply = `Trabalhamos principalmente com ${profile.preferredMarkets.join(' e ')}. Quando abrimos conversa, buscamos clareza sobre projeto esportivo e compromisso real.`;
+        }
+        break;
+      case 'pedir_tempo':
+        rawDelta = agent.patience >= 4 ? 1 : -3;
+        toneTag = agent.patience >= 4 ? 'Paciente' : 'Impaciente';
+        characterReply =
+          agent.patience >= 4
+            ? `Sem problema, Presidente. Entendo que decisões sérias passam por avaliação interna. Aguardo retorno em breve.`
+            : `Posso aguardar alguns dias, mas no mercado quem demora demais perde prioridade. Não conte com espera longa.`;
+        break;
+      case 'contraproposta':
+        rawDelta =
+          profile.archetype === 'comercial_agressivo'
+            ? clubCashTight
+              ? -2
+              : 2
+            : 5;
+        toneTag =
+          profile.archetype === 'comercial_agressivo' ? 'Calculista' : 'Receptivo';
+        characterReply =
+          profile.archetype === 'comercial_agressivo'
+            ? `Ouvi a contraproposta${clubCashTight ? ', ainda que enxuta diante do caixa apertado' : ''}. É um ponto de partida, mas os números finais precisam passar pela mesa oficial.`
+            : `Meio-termo honesto ajuda bastante. Vou alinhar com o atleta e podemos formalizar pelos canais oficiais.`;
+        break;
+      case 'estabelecer_limites':
+        rawDelta = profile.archetype === 'comercial_agressivo' ? -6 : -1;
+        toneTag = 'Tenso';
+        characterReply =
+          profile.archetype === 'comercial_agressivo'
+            ? `Respeito sua política, mas não espere que eu deixe dinheiro na mesa pelos meus clientes. O mercado continua girando.`
+            : `Anotado. Clareza sobre limites evita desgaste futuro — pelo menos sabemos exatamente até onde o clube vai.`;
+        break;
+      case 'recusar_justificativa':
+        rawDelta = agent.loyaltyBias >= 68 ? -2 : -5;
+        toneTag = 'Encerrado';
+        characterReply = `Agradeço a franqueza em vez de prometer o que não vai cumprir. Seguimos caminhos diferentes neste tema e mantenho o canal profissional.`;
+        break;
+      case 'encaminhar_negociacao':
+        rawDelta = hasBrokenHistory ? 3 : 6;
+        toneTag = 'Mesa Oficial';
+        characterReply = hasBrokenHistory
+          ? `Certo. Depois de promessas que ficaram pelo caminho antes, prefiro tratar tudo formalmente na mesa oficial de negociações.`
+          : `Ótimo passo. Vamos levar os termos para o fluxo oficial do clube e concluir tudo dentro das regras.`;
+        break;
       case 'negociar_solucao':
-        relDelta = 6;
+        rawDelta = 5;
         toneTag = 'Construtivo';
-        characterReply = `Ótimo ouvir abertura da diretoria. Vamos manter esse canal direto para construir boas operações para os dois lados.`;
+        characterReply = `Bom ouvir abertura da diretoria. Vamos manter o canal direto para construir boas operações para os dois lados.`;
         break;
       case 'explicar_decisao':
-        relDelta = agent.careerFocus >= 70 ? 4 : 1;
+        rawDelta = agent.careerFocus >= 70 ? 4 : 1;
         toneTag = 'Transparente';
-        characterReply = `Agradeço pela clareza sobre o projeto esportivo. Vou repassar essa leitura ao atleta e acompanhar a evolução nas próximas rodadas.`;
+        characterReply = `Agradeço pela clareza sobre o projeto esportivo. Vou repassar essa leitura ao atleta e acompanhar os próximos jogos.`;
         break;
       case 'profissionalismo':
-        relDelta = agent.loyaltyBias >= 68 ? -2 : -7;
+        rawDelta = agent.loyaltyBias >= 68 ? -2 : -7;
         toneTag = 'Tenso';
-        characterReply = `Respeito a autonomia do clube, mas também defendo a carreira dos meus clientes. Se o cenário não melhorar, o mercado tem outras portas.`;
+        characterReply = `Respeito a autonomia do clube, mas também defendo a carreira dos meus clientes. Se o cenário não evoluir, o mercado tem outras portas.`;
         break;
       default:
-        relDelta = 0;
+        rawDelta = 0;
         toneTag = 'Encerrado';
         characterReply = `Perfeito, seguimos conversando ao longo da temporada.`;
         break;
     }
 
-    const prevRel = nextNegotiations.agentRelations?.[agent.id];
+    const relDelta =
+      rawDelta > 0
+        ? Math.round(rawDelta * profile.trustGainSensitivity)
+        : rawDelta < 0
+          ? Math.round(rawDelta * profile.frictionSensitivity)
+          : 0;
+
     const nextScore = clamp((prevRel?.score ?? 55) + relDelta, 10, 100);
     nextNegotiations = {
       ...nextNegotiations,
@@ -1376,7 +1717,7 @@ export function advanceChainedDialogueTurn(
     };
     impactSummary =
       relDelta !== 0
-        ? `Relação com ${agent.name} ${relDelta > 0 ? '+' : ''}${relDelta} (${nextScore}/100)`
+        ? `Relação com ${agent.name} (${profile.archetypeLabel}) ajustada — ${toneTag}`
         : `Contato registrado com ${agent.agencyName}`;
   }
 
@@ -1389,7 +1730,11 @@ export function advanceChainedDialogueTurn(
     toneTag,
   };
 
-  const nextMessages = [...session.messages, managerMsg, charMsg];
+  const nextMessages = [...session.messages, managerMsg, charMsg].slice(-12);
+  const linkedOutreachForChoices =
+    session.targetType === 'agent' && session.situationId
+      ? system.agentOutreaches.find((o) => o.id === session.situationId)
+      : undefined;
   const nextChoices: DialogueChoiceOption[] = isClosing
     ? []
     : session.targetType === 'player'
@@ -1399,7 +1744,13 @@ export function advanceChainedDialogueTurn(
           nextPlayers[entityId],
           Boolean(nextPlayers[entityId]?.behavior?.memories.some((m) => m.kind === 'promessa_quebrada')),
         )
-      : getAgentChoices(session.situationKind, nextTurn);
+      : getAgentChoices(
+          session.situationKind,
+          nextTurn,
+          linkedOutreachForChoices?.kind,
+          Boolean(session.relatedPlayerId),
+          nextInfoRevealed,
+        );
 
   const updatedSession: ChainedDialogueSession = {
     ...session,
@@ -1409,6 +1760,7 @@ export function advanceChainedDialogueTurn(
     availableChoices: nextChoices,
     outcomeSummary: isClosing ? impactSummary : session.outcomeSummary,
     chosenIntents: [...session.chosenIntents, choice.intent],
+    infoRevealed: nextInfoRevealed,
   };
 
   // Mark linked situation / outreach resolved when closing
@@ -1461,6 +1813,21 @@ export function advanceChainedDialogueTurn(
         )
       : system.initiativeCooldowns;
 
+  const nextAgentCooldowns =
+    isClosing && session.targetType === 'agent' && linkedOutreachForChoices
+      ? recordAgentOutreachCooldown(
+          system.agentOutreachCooldowns,
+          linkedOutreachForChoices.cooldownKey ||
+            makeAgentOutreachCooldownKey(
+              entityId,
+              linkedOutreachForChoices.kind,
+              linkedOutreachForChoices.playerId,
+            ),
+          migrated.season,
+          migrated.currentRound,
+        )
+      : system.agentOutreachCooldowns;
+
   return {
     state: {
       ...migrated,
@@ -1482,6 +1849,8 @@ export function advanceChainedDialogueTurn(
         },
         recentDialogueSummaries: nextRecentSummaries,
         initiativeCooldowns: nextCooldowns,
+        initiativeReferrals: nextInitiativeReferrals,
+        agentOutreachCooldowns: nextAgentCooldowns,
       },
     },
     session: updatedSession,

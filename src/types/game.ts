@@ -1419,6 +1419,9 @@ export interface PlayerAgent {
   patience: number; // 2..5 negotiation rounds tolerance
   loyaltyBias: number; // 0..100 preference for long-term trusted clubs
   careerFocus: number; // 0..100 weight given to sporting step vs pure cash
+  /** Optional extended traits (derived deterministically when absent for legacy saves). */
+  credibility?: number; // 0..100 reliability of market rumors/info
+  preferredMarkets?: string[]; // e.g., ['Brasil', 'Europa']
 }
 
 export type PromisedSquadRole =
@@ -2497,6 +2500,12 @@ export type DialogueChoiceIntent =
   | 'prometer_oportunidades'
   | 'explicar_decisao'
   | 'negociar_solucao'
+  | 'pedir_tempo'
+  | 'contraproposta'
+  | 'recusar_justificativa'
+  | 'solicitar_informacoes'
+  | 'estabelecer_limites'
+  | 'encaminhar_negociacao'
   | 'elogiar'
   | 'mediar'
   | 'aceitar_convite'
@@ -2539,6 +2548,14 @@ export interface ChainedDialogueSession {
   availableChoices: DialogueChoiceOption[];
   outcomeSummary?: string;
   chosenIntents: DialogueChoiceIntent[];
+  /** Optional expiration round preventing stale multi-turn conversations from applying late effects. */
+  expiresRound?: number;
+  /** Optional player ID eligible to be routed into the official negotiation modal. */
+  suggestedNegotiationPlayerId?: string;
+  /** Optional suggested negotiation mode for UI handoff (never auto-executes). */
+  suggestedNegotiationMode?: 'transfer' | 'loan' | 'renewal';
+  /** Optional flag indicating the conversation revealed extra context mid-thread. */
+  infoRevealed?: boolean;
 }
 
 export interface PendingBehavioralSituation {
@@ -2572,6 +2589,9 @@ export type AgentOutreachKind =
   | 'apresentar_jogador'
   | 'questionar_situacao'
   | 'sugerir_transferencia'
+  | 'sondar_renovacao'
+  | 'interesse_mercado'
+  | 'alerta_insatisfacao'
   | 'reacao_negociacao'
   | 'convite_social';
 
@@ -2589,6 +2609,67 @@ export interface AgentOutreachItem {
   round: number;
   expiresRound: number;
   status: 'pendente' | 'respondida' | 'expirada';
+  /** Optional factual context explaining why the agent reached out. */
+  contextNote?: string;
+  /** Optional plain-language description of what the agent seeks. */
+  desiredOutcome?: string;
+  /** Optional qualitative reliability hint (derived from agent credibility). */
+  credibilityHint?: string;
+  /** Optional club name mentioned in external interest approaches. */
+  interestedClubName?: string;
+  /** Deterministic cooldown key for deduplication and cadence control. */
+  cooldownKey?: string;
+}
+
+export type InitiativeReferralKind =
+  | 'loan_evaluation'
+  | 'transfer_evaluation'
+  | 'renewal_negotiation'
+  | 'coach_tactical_suggestion'
+  | 'coach_relationship_followup';
+
+export type InitiativeReferralStatus =
+  | 'pendente'
+  | 'avaliada'
+  | 'aceita'
+  | 'rejeitada'
+  | 'encerrada';
+
+export interface PlayerInitiativeReferral {
+  id: string;
+  sourceSituationId?: string;
+  sourceDialogueId?: string;
+  playerId: string;
+  playerName: string;
+  kind: InitiativeReferralKind;
+  originInitiative: DialogueSituationKind;
+  status: InitiativeReferralStatus;
+  createdSeason: number;
+  createdRound: number;
+  updatedRound: number;
+  summary: string;
+  /** Official engine/staff channel that owns evaluation (never auto-executes deals or lineups). */
+  officialChannel:
+    | 'loan_engine'
+    | 'transfer_negotiation'
+    | 'contract_renewal'
+    | 'coach_staff';
+  /** Number of eligible loan destinations returned by getEligibleLoanDestinations. */
+  eligibleDestinationsCount?: number;
+  /** Read-only snapshot of top eligible loan destination club IDs. */
+  suggestedDestinationClubIds?: string[];
+  /** Whether official renewal gates currently block extending the contract. */
+  renewalBlocked?: boolean;
+  /** Plain-language note grounded in official evaluator checks (no invented offers). */
+  evaluationNote?: string;
+  /** Final coach assessment for tactical or relationship follow-up referrals. */
+  coachDecision?: {
+    coachName: string;
+    verdict: 'considerar' | 'rejeitar' | 'acompanhar';
+    reason: string;
+    decidedSeason: number;
+    decidedRound: number;
+  };
 }
 
 export interface ClubBehavioralSystemState {
@@ -2618,6 +2699,14 @@ export interface ClubBehavioralSystemState {
   initiativeLastEvaluatedKey?: string;
   /** Optional bounded list of expired situation IDs whose ignored consequence was already applied. */
   ignoredSituationIds?: string[];
+  /** Optional bounded list of real referrals routed from player initiatives to official flows/coach. */
+  initiativeReferrals?: PlayerInitiativeReferral[];
+  /** Optional deterministic cooldown map for proactive agent outreaches (bounded). */
+  agentOutreachCooldowns?: Record<string, { season: number; round: number }>;
+  /** Optional guard preventing reprocessing agent outreaches for the same season/round. */
+  agentOutreachLastEvaluatedKey?: string;
+  /** Optional bounded list of expired outreach IDs whose ignored consequence was already applied. */
+  ignoredOutreachIds?: string[];
 }
 
 // ============================================================

@@ -1967,6 +1967,7 @@ export default function App() {
                 getCareerSessionId={getCareerSessionId}
                 onInspectPlayer={setInspectedPlayer}
                 onOpenStaffMarket={handleOpenStaffManagement}
+                onOpenNegotiation={handleOpenNegotiation}
                 onResolveLeaveRequest={(requestId, decision) => {
                   setGameState((prev) => {
                     if (!prev) return prev;

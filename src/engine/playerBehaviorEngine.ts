@@ -63,6 +63,8 @@ export {
 
 export {
   computeIgnoredSituationOutcome,
+  createInitiativeReferral,
+  evaluateCoachTacticalSuggestion,
   evaluatePlayerInitiativesForRound,
   INITIATIVE_COOLDOWN_ROUNDS,
   isInitiativeOnCooldown,
@@ -70,6 +72,27 @@ export {
   makeInitiativeCooldownKey,
   MAX_IGNORED_SITUATION_IDS,
   MAX_INITIATIVE_COOLDOWN_ENTRIES,
+  MAX_INITIATIVE_REFERRALS,
+  processPendingCoachReferrals,
   pruneInitiativeCooldowns,
   recordInitiativeCooldown,
+  upsertInitiativeReferral,
 } from './playerInitiativeEngine';
+
+export {
+  AGENT_OUTREACH_COOLDOWN_ROUNDS,
+  computeIgnoredOutreachOutcome,
+  deriveAgentProfile,
+  evaluateAgentOutreachesForRound,
+  hasActiveOfficialNegotiation,
+  isAgentOutreachOnCooldown,
+  isAgentOutreachStillValid,
+  makeAgentOutreachCooldownKey,
+  MAX_AGENT_OUTREACH_COOLDOWN_ENTRIES,
+  MAX_IGNORED_OUTREACH_IDS,
+  MAX_RETAINED_OUTREACHES,
+  pruneAgentOutreachCooldowns,
+  recordAgentOutreachCooldown,
+  type AgentArchetypeId,
+  type DerivedAgentProfile,
+} from './agentRelationshipEngine';

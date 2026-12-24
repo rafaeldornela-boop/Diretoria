@@ -1,6 +1,4 @@
 import type {
-  AgentOutreachItem,
-  AgentOutreachKind,
   CoachRelationshipState,
   DressingRoomState,
   GameState,
@@ -25,7 +23,6 @@ import { createBehavioralNewsArticle, prependNewsArticles } from './newsEngine';
 import { evaluatePlayerMedicalBehaviorRound } from './playerMedicalBehaviorEngine';
 import {
   MAX_PENDING_SITUATIONS,
-  MAX_AGENT_OUTREACHES,
   getPersonalityTraits,
   deriveCoachRelationStatus,
   derivePlayerSituationTag,
@@ -54,9 +51,20 @@ import {
   isPendingSituationStillValid,
   makeInitiativeCooldownKey,
   MAX_IGNORED_SITUATION_IDS,
+  processPendingCoachReferrals,
   pruneInitiativeCooldowns,
   recordInitiativeCooldown,
 } from './playerInitiativeEngine';
+import {
+  computeIgnoredOutreachOutcome,
+  evaluateAgentOutreachesForRound,
+  isAgentOutreachStillValid,
+  makeAgentOutreachCooldownKey,
+  MAX_IGNORED_OUTREACH_IDS,
+  MAX_RETAINED_OUTREACHES,
+  pruneAgentOutreachCooldowns,
+  recordAgentOutreachCooldown,
+} from './agentRelationshipEngine';
 
 /**
  * Round-by-round and season-rollover behavioral simulation processors.
@@ -133,8 +141,44 @@ export function advanceBehavioralRound(state: GameState, completedRound: number)
   const pendingSituations: PendingBehavioralSituation[] = [];
   for (const sit of system.pendingSituations) {
     if (sit.resolved) continue;
+
+    // 1. Revalidate context FIRST against current player/club reality (ignoring deadline).
+    // Mirror post-match bench-streak reset on a read-only copy when the athlete actually started this round.
+    let validationPlayers = nextPlayers;
+    if (sit.targetType === 'player') {
+      const perfForSit = reportPlayers[sit.entityId];
+      const rawP = nextPlayers[sit.entityId];
+      if (perfForSit?.started && rawP?.behavior && rawP.behavior.coachRelation.consecutiveBenchRounds > 0) {
+        validationPlayers = {
+          ...nextPlayers,
+          [sit.entityId]: {
+            ...rawP,
+            behavior: {
+              ...rawP.behavior,
+              coachRelation: {
+                ...rawP.behavior.coachRelation,
+                consecutiveBenchRounds: 0,
+              },
+            },
+          },
+        };
+      }
+    }
+    const contextualValidity = isPendingSituationStillValid(
+      { ...migrated, players: validationPlayers },
+      sit,
+      { ignoreExpiration: true },
+    );
+    if (!contextualValidity.valid) {
+      // Situation lost validity (e.g. player won starting spot, renewed, transferred, promoted, injured).
+      // Close/remove WITHOUT any ignored-demand penalty and WITHOUT adding to ignoredSituationIds.
+      continue;
+    }
+
+    // 2. Only still-valid situations that exceeded their deadline incur calibrated ignored consequences.
     const isExpired =
-      sit.expiresRound < migrated.currentRound && migrated.season >= sit.createdSeason;
+      migrated.season > sit.createdSeason ||
+      (migrated.season === sit.createdSeason && migrated.currentRound > sit.expiresRound);
     if (isExpired) {
       if (sit.targetType === 'player' && !ignoredIdSet.has(sit.id)) {
         const p = nextPlayers[sit.entityId];
@@ -158,9 +202,8 @@ export function advanceBehavioralRound(state: GameState, completedRound: number)
       }
       continue;
     }
-    if (!isPendingSituationStillValid({ ...migrated, players: nextPlayers }, sit).valid) {
-      continue;
-    }
+
+    // 3. Keep valid, unexpired open situations within bounded cap.
     if (pendingSituations.length < MAX_PENDING_SITUATIONS) {
       pendingSituations.push(sit);
     }
@@ -1098,131 +1141,113 @@ export function advanceBehavioralRound(state: GameState, completedRound: number)
   dr.cohesionLabel = drMetrics.cohesionLabel;
   dr.recentSummary = drMetrics.recentSummary;
 
-  // 4. Proactive Agent Outreaches (controlled cadence: ~every 3-4 rounds)
+  // 4. Proactive Agent Outreaches (contextual, personality-driven, cooldown-gated)
+  let nextAgentCooldowns: Record<string, { season: number; round: number }> = {
+    ...(system.agentOutreachCooldowns || {}),
+  };
+  let nextIgnoredOutreachIds = [...(system.ignoredOutreachIds || [])];
+  const ignoredOutreachSet = new Set(nextIgnoredOutreachIds);
   let agentOutreaches = system.agentOutreaches
-    .map((o) =>
-      o.status === 'pendente' && o.expiresRound < migrated.currentRound
-        ? { ...o, status: 'expirada' as const }
-        : o,
-    )
+    .map((o) => {
+      if (o.status !== 'pendente') return o;
+      const isExpired = o.expiresRound < migrated.currentRound && migrated.season >= o.season;
+      if (isExpired) {
+        if (!ignoredOutreachSet.has(o.id) && nextNegotiations) {
+          const ag = nextNegotiations.agents?.[o.agentId];
+          if (ag) {
+            const updatedRel = computeIgnoredOutreachOutcome(
+              nextNegotiations.agentRelations?.[ag.id],
+              ag,
+              o,
+              migrated.season,
+              completedRound,
+            );
+            nextNegotiations = {
+              ...nextNegotiations,
+              agentRelations: {
+                ...(nextNegotiations.agentRelations || {}),
+                [ag.id]: updatedRel,
+              },
+            };
+            const cdKey = o.cooldownKey || makeAgentOutreachCooldownKey(ag.id, o.kind, o.playerId);
+            nextAgentCooldowns = recordAgentOutreachCooldown(
+              nextAgentCooldowns,
+              cdKey,
+              migrated.season,
+              completedRound,
+            );
+          }
+          ignoredOutreachSet.add(o.id);
+          nextIgnoredOutreachIds.push(o.id);
+        }
+        return { ...o, status: 'expirada' as const };
+      }
+      if (!isAgentOutreachStillValid({ ...migrated, players: nextPlayers }, o).valid) {
+        return { ...o, status: 'expirada' as const };
+      }
+      return o;
+    })
     .filter((o) => o.status === 'pendente' || completedRound - o.round <= 5)
-    .slice(0, 6);
+    .slice(0, MAX_RETAINED_OUTREACHES);
+
+  if (nextIgnoredOutreachIds.length > MAX_IGNORED_OUTREACH_IDS) {
+    nextIgnoredOutreachIds = nextIgnoredOutreachIds.slice(
+      nextIgnoredOutreachIds.length - MAX_IGNORED_OUTREACH_IDS,
+    );
+  }
 
   let lastAgentOutreachRound = system.lastAgentOutreachRound;
-  const pendingOutreachCount = agentOutreaches.filter((o) => o.status === 'pendente').length;
-  const shouldGenerateAgentOutreach =
-    nextNegotiations &&
-    pendingOutreachCount < MAX_AGENT_OUTREACHES &&
-    completedRound >= 2 &&
-    (completedRound - lastAgentOutreachRound >= 3 || completedRound - lastAgentOutreachRound < 0) &&
-    rng() < 0.62;
-
-  if (shouldGenerateAgentOutreach && nextNegotiations) {
-    const agents = Object.values(nextNegotiations.agents || {});
-    const restlessClient = refreshedSeniors.find(
-      (p) =>
-        p.agentId &&
-        nextNegotiations!.agents[p.agentId] &&
-        ((p.behavior?.coachRelation.consecutiveBenchRounds ?? 0) >= 2 ||
-          p.behavior?.coachRelation.status === 'inquieto' ||
-          p.behavior?.coachRelation.status === 'frustrado'),
-    );
-
-    let newOutreach: AgentOutreachItem | null = null;
-    if (restlessClient && restlessClient.agentId) {
-      const ag = nextNegotiations.agents[restlessClient.agentId];
-      const kind: AgentOutreachKind =
-        ag.loyaltyBias < 55 || restlessClient.behavior?.coachRelation.status === 'frustrado'
-          ? 'sugerir_transferencia'
-          : 'questionar_situacao';
-      newOutreach = {
-        id: `ag_out_${migrated.season}_${completedRound}_${ag.id}_${restlessClient.id}`,
-        agentId: ag.id,
-        agentName: ag.name,
-        agencyName: ag.agencyName,
-        kind,
-        playerId: restlessClient.id,
-        playerName: restlessClient.name,
-        headline:
-          kind === 'sugerir_transferencia'
-            ? `${ag.name} sugere avaliar mercado por ${restlessClient.name}`
-            : `${ag.name} questiona utilização de ${restlessClient.name}`,
-        summary:
-          kind === 'sugerir_transferencia'
-            ? `Representante de ${restlessClient.name} (${ag.agencyName}) procurou o clube sinalizando sondagens e perguntando se o atleta está nos planos.`
-            : `${ag.name} (${ag.agencyName}) pediu conversa para entender por que ${restlessClient.name} vem recebendo poucos minutos.`,
-        season: migrated.season,
-        round: completedRound,
-        expiresRound: migrated.currentRound + 3,
-        status: 'pendente',
-      };
-    } else if (agents.length > 0) {
-      const ag = agents[Math.floor(rng() * agents.length)];
-      const agRelScore = nextNegotiations.agentRelations?.[ag.id]?.score ?? 55;
-      const roll = rng();
-      if (roll < 0.55) {
-        // Pitch an external player represented by this agent
-        const pitchCandidate = Object.values(nextPlayers).find(
-          (p) =>
-            p.clubId !== userClub.id &&
-            isSeniorSquadPlayer(p) &&
-            !p.activeLoan &&
-            p.agentId === ag.id &&
-            p.overall >= Math.max(58, userClub.reputation - 8) &&
-            p.overall <= userClub.reputation + 8,
-        );
-        if (pitchCandidate) {
-          newOutreach = {
-            id: `ag_out_pitch_${migrated.season}_${completedRound}_${ag.id}`,
-            agentId: ag.id,
-            agentName: ag.name,
-            agencyName: ag.agencyName,
-            kind: 'apresentar_jogador',
-            playerId: pitchCandidate.id,
-            playerName: pitchCandidate.name,
-            headline: `${ag.name} oferece ${pitchCandidate.name} (${pitchCandidate.position}) ao clube`,
-            summary: `O empresário da ${ag.agencyName} colocou ${pitchCandidate.name} (${pitchCandidate.age} anos) no radar da diretoria como oportunidade de mercado.`,
-            season: migrated.season,
-            round: completedRound,
-            expiresRound: migrated.currentRound + 4,
-            status: 'pendente',
-          };
-        }
-      }
-      if (!newOutreach && agRelScore >= 48) {
-        newOutreach = {
-          id: `ag_out_event_${migrated.season}_${completedRound}_${ag.id}`,
-          agentId: ag.id,
-          agentName: ag.name,
-          agencyName: ag.agencyName,
-          kind: 'convite_social',
-          headline: `Convite de ${ag.name} (${ag.agencyName}) para encontro de mercado`,
-          summary: `${ag.name} convidou você para um jantar reservado com representantes e dirigentes para estreitar relacionamento e discutir tendências da janela.`,
-          season: migrated.season,
-          round: completedRound,
-          expiresRound: migrated.currentRound + 3,
-          status: 'pendente',
-        };
+  let nextAgentOutreachLastEvaluatedKey = system.agentOutreachLastEvaluatedKey;
+  if (nextNegotiations && migrated.fixtures.length > 0) {
+    const pendingOutreaches = agentOutreaches.filter((o) => o.status === 'pendente');
+    const outreachEval = evaluateAgentOutreachesForRound({
+      state: migrated,
+      system: {
+        ...system,
+        lastAgentOutreachRound,
+        agentOutreachCooldowns: nextAgentCooldowns,
+      },
+      negotiations: nextNegotiations,
+      players: nextPlayers,
+      userClubId: userClub.id,
+      completedRound,
+      existingPendingOutreaches: pendingOutreaches,
+    });
+    for (const item of outreachEval.outreaches) {
+      if (!agentOutreaches.some((o) => o.id === item.id)) {
+        agentOutreaches = [item, ...agentOutreaches].slice(0, MAX_RETAINED_OUTREACHES);
+        lastAgentOutreachRound = completedRound;
       }
     }
+    for (const [cdKey, stamp] of Object.entries(outreachEval.cooldownUpdates)) {
+      nextAgentCooldowns = recordAgentOutreachCooldown(
+        nextAgentCooldowns,
+        cdKey,
+        stamp.season,
+        stamp.round,
+      );
+    }
+    for (const art of outreachEval.newsArticles) {
+      pushUniqueNews(art);
+    }
+    nextAgentOutreachLastEvaluatedKey = outreachEval.evaluatedKey;
+  }
 
-    if (newOutreach && !agentOutreaches.some((o) => o.id === newOutreach!.id)) {
-      agentOutreaches = [newOutreach, ...agentOutreaches];
-      lastAgentOutreachRound = completedRound;
-      if (newOutreach.kind !== 'convite_social') {
-        pushUniqueNews(
-          createBehavioralNewsArticle({
-            id: `news_${newOutreach.id}`,
-            season: migrated.season,
-            round: completedRound,
-            category: 'mercado',
-            headline: `Bastidores: empresário ${newOutreach.agentName} procura a cúpula do ${userClub.shortName}`,
-            summary: newOutreach.summary,
-            relatedClubId: userClub.id,
-            relatedPlayerId: newOutreach.playerId,
-          }),
-        );
-      }
+  // Expire stale active multi-turn dialogues (bounded retention)
+  const nextActiveDialogues = { ...system.activeDialogues };
+  for (const [entId, dlg] of Object.entries(nextActiveDialogues)) {
+    if (
+      dlg.status === 'ativa' &&
+      dlg.expiresRound !== undefined &&
+      migrated.currentRound > dlg.expiresRound &&
+      migrated.season >= dlg.season
+    ) {
+      nextActiveDialogues[entId] = {
+        ...dlg,
+        status: 'concluida',
+        availableChoices: [],
+        outcomeSummary: 'Conversa encerrada por expiração de prazo.',
+      };
     }
   }
 
@@ -1243,6 +1268,7 @@ export function advanceBehavioralRound(state: GameState, completedRound: number)
       },
       pendingSituations,
       agentOutreaches,
+      activeDialogues: nextActiveDialogues,
       lastPersonalEventRound,
       lastAgentOutreachRound,
       processedEventIds: Array.from(processedIds).slice(-90),
@@ -1255,10 +1281,14 @@ export function advanceBehavioralRound(state: GameState, completedRound: number)
       initiativeCooldowns: nextCooldowns,
       initiativeLastEvaluatedKey: nextInitiativeLastEvaluatedKey,
       ignoredSituationIds: ignoredIds,
+      agentOutreachCooldowns: nextAgentCooldowns,
+      agentOutreachLastEvaluatedKey: nextAgentOutreachLastEvaluatedKey,
+      ignoredOutreachIds: nextIgnoredOutreachIds,
     },
   };
 
-  return processAutonomousDepartmentLeaveRequests(nextState, completedRound, true);
+  const withCoachReferrals = processPendingCoachReferrals(nextState, completedRound);
+  return processAutonomousDepartmentLeaveRequests(withCoachReferrals, completedRound, true);
 }
 
 
@@ -1409,6 +1439,19 @@ export function advanceBehavioralSeason(
       ),
       initiativeLastEvaluatedKey: undefined,
       ignoredSituationIds: [],
+      initiativeReferrals: system.initiativeReferrals
+        ? system.initiativeReferrals.filter(
+            (r) => r.status === 'pendente' && validIds.has(r.playerId),
+          )
+        : undefined,
+      agentOutreachCooldowns: pruneAgentOutreachCooldowns(
+        system.agentOutreachCooldowns,
+        new Set(Object.keys(migrated.negotiations?.agents || {})),
+        new Set(Object.keys(nextPlayers)),
+        nextSeason,
+      ),
+      agentOutreachLastEvaluatedKey: undefined,
+      ignoredOutreachIds: [],
     },
   };
 }

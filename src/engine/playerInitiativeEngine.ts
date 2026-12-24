@@ -5,18 +5,32 @@ import type {
   NewsArticle,
   PendingBehavioralSituation,
   Player,
+  PlayerInitiativeReferral,
 } from '../types/game';
+import {
+  ensureClubCoach,
+  ensureCoachCompetencies,
+  ensureCoachPersonalityTraits,
+} from './coachDecisionInfrastructure';
 import { clamp, createSeededRng } from './deterministicRng';
 import { isPlayerUnavailableDueToInjury } from './injuryEngine';
+import { getEligibleLoanDestinations } from './loanEligibility';
+import { isPlayerRefusingRenewalDueToPromise } from './negotiationEngine';
 import { createBehavioralNewsArticle } from './newsEngine';
 import {
   deriveCoachRelationStatus,
+  getBehavioralRenewalModifiers,
   getPersonalityTraits,
   MAX_PENDING_SITUATIONS,
   recordPlayerMemory,
 } from './playerBehaviorCore';
 import { isPlayerActive, isSeniorSquadPlayer } from './playerEligibility';
 import { roundsElapsedAcrossSeasons } from './playerPersonalLeaveEngine';
+import {
+  canClubReleaseSeniorGoalkeeper,
+  canClubReleaseSeniorPlayer,
+} from './tacticsEngine';
+import { canExecuteMarketOperation } from './transferWindowRules';
 
 /**
  * Player initiative & autonomy evaluation engine.
@@ -24,11 +38,13 @@ import { roundsElapsedAcrossSeasons } from './playerPersonalLeaveEngine';
  * personal life, and pendingSituations without duplicating any subsystem.
  *
  * Strict governance: this module ONLY creates/validates/expires dialogue
- * initiatives. It NEVER executes transfers, loans, renewals, lineups, or tactics.
+ * initiatives and routes referrals to official engines/coach. It NEVER executes
+ * transfers, loans, renewals, lineups, or tactics unilaterally.
  */
 
 export const MAX_INITIATIVE_COOLDOWN_ENTRIES = 120;
 export const MAX_IGNORED_SITUATION_IDS = 60;
+export const MAX_INITIATIVE_REFERRALS = 24;
 
 export const INITIATIVE_COOLDOWN_ROUNDS: Partial<Record<DialogueSituationKind, number>> = {
   reserva_insatisfeito: 6,
@@ -118,11 +134,15 @@ export function pruneInitiativeCooldowns(
 export function isPendingSituationStillValid(
   state: GameState,
   situation: PendingBehavioralSituation,
+  options?: { ignoreExpiration?: boolean },
 ): { valid: boolean; reason?: string } {
   if (situation.resolved) {
     return { valid: false, reason: 'Esta solicitação já foi resolvida anteriormente.' };
   }
-  if (state.currentRound > situation.expiresRound && state.season >= situation.createdSeason) {
+  const isExpired =
+    state.season > situation.createdSeason ||
+    (state.season === situation.createdSeason && state.currentRound > situation.expiresRound);
+  if (!options?.ignoreExpiration && isExpired) {
     return { valid: false, reason: 'O prazo desta solicitação já expirou.' };
   }
   if (situation.targetType !== 'player') {
@@ -178,6 +198,14 @@ export function isPendingSituationStillValid(
         return { valid: false, reason: 'O atleta está em recuperação médica.' };
       }
       break;
+    case 'apoio_relacao_comissao': {
+      const hasNegPersonal =
+        player.behavior?.personalLife.activeEffect?.sentiment === 'negativo';
+      if (!hasNegPersonal && rel?.status === 'aliado' && (rel?.trust ?? 0) >= 82) {
+        return { valid: false, reason: 'A relação do atleta com a comissão já está plenamente alinhada.' };
+      }
+      break;
+    }
     default:
       break;
   }
@@ -304,11 +332,24 @@ export function evaluatePlayerInitiativesForRound(params: {
 
   const openEntityIds = new Set(existingOpenSituations.map((s) => s.entityId));
   const cooldowns = system.initiativeCooldowns || {};
-  const rng = createSeededRng(
-    `init_round_${state.worldSeed || 1}_s${state.season}_r${completedRound}`,
-  );
 
-  // Deterministic order by player ID
+  // Build lookup of players with any prior initiative stamp (used only as gentle fairness tie-adjustment)
+  const playerHasRecentInitiative = new Set<string>();
+  for (const [cdKey, stamp] of Object.entries(cooldowns)) {
+    const entityId = cdKey.split(':')[0];
+    const elapsed = roundsElapsedAcrossSeasons(
+      stamp.season,
+      stamp.round,
+      state.season,
+      completedRound,
+      state.totalRounds || 38,
+    );
+    if (elapsed >= 0 && elapsed < 10) {
+      playerHasRecentInitiative.add(entityId);
+    }
+  }
+
+  // Filter eligible senior candidates (ID order is only used before independent per-player RNG draws)
   const seniorCandidates = Object.values(players)
     .filter(
       (p) =>
@@ -322,12 +363,27 @@ export function evaluatePlayerInitiativesForRound(params: {
     )
     .sort((a, b) => a.id.localeCompare(b.id));
 
-  const newSituations: Array<Omit<PendingBehavioralSituation, 'resolved'>> = [];
-  const newsArticles: NewsArticle[] = [];
-  const cooldownUpdates: Record<string, { season: number; round: number }> = {};
+  interface EligibleDraft {
+    player: Player;
+    kind: DialogueSituationKind;
+    urgency: 'alta' | 'media';
+    headline: string;
+    summary: string;
+    desiredOutcome: string;
+    contextNote: string;
+    consequencesPreview: string;
+    requiresCEODecision: boolean;
+    expiresDelta: number;
+    newsHeadline?: string;
+    priorityScore: number;
+    urgencyRank: number;
+    rotationTie: number;
+    newsRoll: number;
+  }
+
+  const eligibleDrafts: EligibleDraft[] = [];
 
   for (const player of seniorCandidates) {
-    if (newSituations.length >= availableSlots) break;
     const beh = player.behavior!;
     const rel = beh.coachRelation;
     const traits = getPersonalityTraits(player);
@@ -549,26 +605,40 @@ export function evaluatePlayerInitiativesForRound(params: {
     candidates.sort((a, b) => b.score - a.score || a.kind.localeCompare(b.kind));
     const best = candidates[0];
 
-    // Personality-calibrated probability gate (keeps quiet players reserved & prevents hyperactive spam)
+    // Personality-calibrated probability gate with independent per-player seeded RNG
+    // (adding/removing one athlete never shifts another athlete's roll)
+    const playerRng = createSeededRng(
+      `init_p_${state.worldSeed || 1}_s${state.season}_r${completedRound}_${player.id}`,
+    );
     const initiativeVoice =
       (traits.ambition - 55) * 0.002 +
       (55 - traits.temperament) * 0.001 +
       (traits.sociability - 55) * 0.001;
     const triggerChance = clamp(best.score * 0.55 + initiativeVoice, 0.06, 0.52);
-    if (rng() >= triggerChance) continue;
+    if (playerRng() >= triggerChance) continue;
 
-    const cooldownKey = makeInitiativeCooldownKey(player.id, best.kind);
     const sitId = `sit_init_${state.season}_${completedRound}_${best.kind}_${player.id}`;
-    if (existingOpenSituations.some((s) => s.id === sitId || (s.entityId === player.id && s.kind === best.kind))) {
+    if (
+      existingOpenSituations.some(
+        (s) => s.id === sitId || (s.entityId === player.id && s.kind === best.kind),
+      )
+    ) {
       continue;
     }
 
-    newSituations.push({
-      id: sitId,
-      targetType: 'player',
-      entityId: player.id,
-      entityName: player.name,
-      entitySubtitle: `${player.position} · ${player.age} anos`,
+    // Deterministic rotation score prevents permanent alphabetical ID bias while preserving urgency & relevance
+    const rotationRng = createSeededRng(
+      `init_rank_${state.worldSeed || 1}_s${state.season}_r${completedRound}_${player.id}`,
+    );
+    const rotationTie = rotationRng();
+    const urgencyRank = best.urgency === 'alta' ? 1 : 0;
+    const urgencyWeight = urgencyRank * 0.28;
+    const recentPenalty = playerHasRecentInitiative.has(player.id) ? -0.06 : 0;
+    const priorityScore = best.score + urgencyWeight + recentPenalty + rotationTie * 0.28;
+    const newsRoll = playerRng();
+
+    eligibleDrafts.push({
+      player,
       kind: best.kind,
       urgency: best.urgency,
       headline: best.headline,
@@ -577,24 +647,64 @@ export function evaluatePlayerInitiativesForRound(params: {
       contextNote: best.contextNote,
       consequencesPreview: best.consequencesPreview,
       requiresCEODecision: best.requiresCEODecision,
+      expiresDelta: best.expiresDelta,
+      newsHeadline: best.newsHeadline,
+      priorityScore,
+      urgencyRank,
+      rotationTie,
+      newsRoll,
+    });
+  }
+
+  // Sort by contextual relevance + urgency + deterministic round rotation (player.id is only the final fallback)
+  eligibleDrafts.sort(
+    (a, b) =>
+      b.priorityScore - a.priorityScore ||
+      b.urgencyRank - a.urgencyRank ||
+      a.rotationTie - b.rotationTie ||
+      a.player.id.localeCompare(b.player.id),
+  );
+
+  const newSituations: Array<Omit<PendingBehavioralSituation, 'resolved'>> = [];
+  const newsArticles: NewsArticle[] = [];
+  const cooldownUpdates: Record<string, { season: number; round: number }> = {};
+
+  for (const draft of eligibleDrafts.slice(0, availableSlots)) {
+    const cooldownKey = makeInitiativeCooldownKey(draft.player.id, draft.kind);
+    const sitId = `sit_init_${state.season}_${completedRound}_${draft.kind}_${draft.player.id}`;
+
+    newSituations.push({
+      id: sitId,
+      targetType: 'player',
+      entityId: draft.player.id,
+      entityName: draft.player.name,
+      entitySubtitle: `${draft.player.position} · ${draft.player.age} anos`,
+      kind: draft.kind,
+      urgency: draft.urgency,
+      headline: draft.headline,
+      summary: draft.summary,
+      desiredOutcome: draft.desiredOutcome,
+      contextNote: draft.contextNote,
+      consequencesPreview: draft.consequencesPreview,
+      requiresCEODecision: draft.requiresCEODecision,
       cooldownKey,
       createdSeason: state.season,
       createdRound: completedRound,
-      expiresRound: state.currentRound + best.expiresDelta,
+      expiresRound: state.currentRound + draft.expiresDelta,
     });
     cooldownUpdates[cooldownKey] = { season: state.season, round: completedRound };
 
-    if (best.newsHeadline && best.urgency === 'alta' && rng() < 0.35) {
+    if (draft.newsHeadline && draft.urgency === 'alta' && draft.newsRoll < 0.35) {
       newsArticles.push(
         createBehavioralNewsArticle({
           id: `news_${sitId}`,
           season: state.season,
           round: completedRound,
-          category: best.kind === 'pedido_transferencia' ? 'mercado' : 'diretoria',
-          headline: best.newsHeadline,
-          summary: best.summary,
+          category: draft.kind === 'pedido_transferencia' ? 'mercado' : 'diretoria',
+          headline: draft.newsHeadline,
+          summary: draft.summary,
           relatedClubId: userClub.id,
-          relatedPlayerId: player.id,
+          relatedPlayerId: draft.player.id,
         }),
       );
     }
@@ -606,4 +716,500 @@ export function evaluatePlayerInitiativesForRound(params: {
     cooldownUpdates,
     evaluatedKey,
   };
+}
+
+/**
+ * Keeps initiativeReferrals deduplicated and bounded (all pending prioritized + most recent resolved).
+ */
+export function upsertInitiativeReferral(
+  existing: PlayerInitiativeReferral[] | undefined,
+  referral: PlayerInitiativeReferral,
+): PlayerInitiativeReferral[] {
+  const base = (existing || []).filter(
+    (r) =>
+      r.id !== referral.id &&
+      !(r.status === 'pendente' && r.playerId === referral.playerId && r.kind === referral.kind),
+  );
+  const combined = [referral, ...base];
+  if (combined.length <= MAX_INITIATIVE_REFERRALS) return combined;
+  const pending = combined.filter((r) => r.status === 'pendente');
+  const resolved = combined
+    .filter((r) => r.status !== 'pendente')
+    .sort((a, b) => b.createdSeason - a.createdSeason || b.updatedRound - a.updatedRound);
+  return [...pending, ...resolved].slice(0, MAX_INITIATIVE_REFERRALS);
+}
+
+/**
+ * Routes an approved/acknowledged player initiative to the real official flow in the game state
+ * without executing unilateral deals, inventing financial offers, or mutating tactics/lineups.
+ */
+export function createInitiativeReferral(params: {
+  state: GameState;
+  player: Player;
+  originInitiative: DialogueSituationKind;
+  sourceSituationId?: string;
+  sourceDialogueId?: string;
+  season: number;
+  round: number;
+}): PlayerInitiativeReferral | null {
+  const { state, player, originInitiative, sourceSituationId, sourceDialogueId, season, round } =
+    params;
+  const userClub = state.clubs[state.userClubId];
+  if (!userClub) return null;
+
+  const baseId = `ref_${originInitiative}_${player.id}_${season}_${round}`;
+
+  if (originInitiative === 'pedido_emprestimo') {
+    const windowCheck = canExecuteMarketOperation(state, 'loan');
+    const destinations = getEligibleLoanDestinations(state, player.id);
+    const note = !windowCheck.allowed
+      ? `Encaminhado para a fila de empréstimos aguardando abertura da janela (${windowCheck.reason})`
+      : destinations.length > 0
+        ? `${destinations.length} clube(s) elegível(is) encontrado(s) pelo avaliador oficial de empréstimos. Aguardando decisão executiva sobre termos.`
+        : 'Avaliação oficial concluída: nenhum destino elegível encontrado no momento (restrição de elenco ou demanda).';
+
+    return {
+      id: baseId,
+      sourceSituationId,
+      sourceDialogueId,
+      playerId: player.id,
+      playerName: player.name,
+      kind: 'loan_evaluation',
+      originInitiative,
+      status: 'pendente',
+      createdSeason: season,
+      createdRound: round,
+      updatedRound: round,
+      summary: `Avaliação oficial de empréstimo aberta para ${player.name} após conversa com o CEO.`,
+      officialChannel: 'loan_engine',
+      eligibleDestinationsCount: destinations.length,
+      suggestedDestinationClubIds: destinations.slice(0, 5).map((d) => d.club.id),
+      evaluationNote: note,
+    };
+  }
+
+  if (originInitiative === 'pedido_transferencia') {
+    const windowCheck = canExecuteMarketOperation(state, 'transfer');
+    const squad = Object.values(state.players).filter(
+      (p) => p.clubId === userClub.id && isSeniorSquadPlayer(p),
+    );
+    const releaseCheck = canClubReleaseSeniorPlayer(squad, player, round, season);
+    const gkCheck = canClubReleaseSeniorGoalkeeper(squad, player, round, season);
+
+    let note: string;
+    if (!releaseCheck.allowed) {
+      note = `Restrição esportiva: o clube precisa manter ao menos 11 profissionais aptos (restariam ${releaseCheck.eligibleAfter}).`;
+    } else if (!gkCheck.allowed) {
+      note = 'Restrição esportiva: o clube precisa manter ao menos 1 goleiro profissional apto.';
+    } else if (!windowCheck.allowed) {
+      note = `Intenção registrada para avaliação na próxima janela (${windowCheck.reason})`;
+    } else {
+      note =
+        'Intenção encaminhada ao fluxo oficial de mercado. Nenhuma listagem ou venda foi executada automaticamente.';
+    }
+
+    return {
+      id: baseId,
+      sourceSituationId,
+      sourceDialogueId,
+      playerId: player.id,
+      playerName: player.name,
+      kind: 'transfer_evaluation',
+      originInitiative,
+      status: 'pendente',
+      createdSeason: season,
+      createdRound: round,
+      updatedRound: round,
+      summary: `Avaliação de saída registrada para ${player.name} sem alteração automática na lista de transferências.`,
+      officialChannel: 'transfer_negotiation',
+      evaluationNote: note,
+    };
+  }
+
+  if (originInitiative === 'pedido_renovacao') {
+    const windowCheck = canExecuteMarketOperation(state, 'renewal');
+    const promiseCheck = isPlayerRefusingRenewalDueToPromise(state, player.id);
+    const behavioralRenewal = getBehavioralRenewalModifiers(state, player.id);
+    const blocked = promiseCheck.refusing || behavioralRenewal.refusingRenewal;
+    const note = blocked
+      ? promiseCheck.reason || behavioralRenewal.refusalReason || 'Renovação temporariamente bloqueada por pendência de confiança.'
+      : windowCheck.allowed
+        ? 'Atleta apto para abertura da negociação contratual oficial (nenhum salário ou prazo foi alterado automaticamente).'
+        : windowCheck.reason;
+
+    return {
+      id: baseId,
+      sourceSituationId,
+      sourceDialogueId,
+      playerId: player.id,
+      playerName: player.name,
+      kind: 'renewal_negotiation',
+      originInitiative,
+      status: 'pendente',
+      createdSeason: season,
+      createdRound: round,
+      updatedRound: round,
+      summary: `Interesse de renovação de ${player.name} encaminhado ao fluxo oficial de contratos.`,
+      officialChannel: 'contract_renewal',
+      renewalBlocked: blocked,
+      evaluationNote: note,
+    };
+  }
+
+  if (originInitiative === 'sugestao_funcao_tatica') {
+    return {
+      id: baseId,
+      sourceSituationId,
+      sourceDialogueId,
+      playerId: player.id,
+      playerName: player.name,
+      kind: 'coach_tactical_suggestion',
+      originInitiative,
+      status: 'pendente',
+      createdSeason: season,
+      createdRound: round,
+      updatedRound: round,
+      summary: `Sugestão de ajuste de função de ${player.name} encaminhada para análise do treinador.`,
+      officialChannel: 'coach_staff',
+      evaluationNote: 'Aguardando avaliação técnica da comissão. Escalação e tática permanecem intactas.',
+    };
+  }
+
+  if (originInitiative === 'apoio_relacao_comissao') {
+    const rel = player.behavior?.coachRelation;
+    const hasNegPersonal =
+      player.behavior?.personalLife.activeEffect?.sentiment === 'negativo';
+    const needsFollowup = Boolean(
+      hasNegPersonal ||
+        !rel ||
+        rel.trust < 60 ||
+        rel.status === 'inquieto' ||
+        rel.status === 'frustrado' ||
+        rel.status === 'rompido',
+    );
+    if (!needsFollowup) return null;
+
+    return {
+      id: baseId,
+      sourceSituationId,
+      sourceDialogueId,
+      playerId: player.id,
+      playerName: player.name,
+      kind: 'coach_relationship_followup',
+      originInitiative,
+      status: 'pendente',
+      createdSeason: season,
+      createdRound: round,
+      updatedRound: round,
+      summary: `Acompanhamento relacional de ${player.name} encaminhado à comissão técnica.`,
+      officialChannel: 'coach_staff',
+      evaluationNote: hasNegPersonal
+        ? 'Situação pessoal delicada exige acolhimento no dia a dia do CT.'
+        : 'Comissão orientada a acompanhar a reaproximação nos treinamentos.',
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Evaluates a pending tactical role suggestion using the real club coach's profile,
+ * competencies, personality traits, playing system, squad depth, and player context.
+ *
+ * STRICT GOVERNANCE: NEVER modifies starterIds, formation, tactics, or player.position.
+ */
+export function evaluateCoachTacticalSuggestion(
+  state: GameState,
+  referralId: string,
+): {
+  state: GameState;
+  referral: PlayerInitiativeReferral | null;
+  verdict: 'considerar' | 'rejeitar' | null;
+} {
+  const sys = state.behaviorSystem;
+  const userClub = state.clubs[state.userClubId];
+  if (!sys?.initiativeReferrals || !userClub) {
+    return { state, referral: null, verdict: null };
+  }
+
+  const referral = sys.initiativeReferrals.find((r) => r.id === referralId);
+  if (!referral || referral.kind !== 'coach_tactical_suggestion' || referral.status !== 'pendente') {
+    return { state, referral: referral || null, verdict: null };
+  }
+
+  const player = state.players[referral.playerId];
+  if (!player || player.clubId !== userClub.id || !isPlayerActive(player)) {
+    const closedRef: PlayerInitiativeReferral = {
+      ...referral,
+      status: 'encerrada',
+      updatedRound: state.currentRound,
+      evaluationNote: 'Sugestão encerrada porque o atleta não está mais ativo no elenco.',
+    };
+    return {
+      state: {
+        ...state,
+        behaviorSystem: {
+          ...sys,
+          initiativeReferrals: upsertInitiativeReferral(sys.initiativeReferrals, closedRef),
+        },
+      },
+      referral: closedRef,
+      verdict: null,
+    };
+  }
+
+  const hydratedClub = ensureClubCoach(userClub);
+  const coach = ensureCoachPersonalityTraits(ensureCoachCompetencies(hydratedClub.staff.coach!));
+  const traits = coach.personalityTraits!;
+  const comps = coach.competencies!;
+  const playerTraits = getPersonalityTraits(player);
+  const isStarter = userClub.tactics.starterIds.includes(player.id);
+  const squad = Object.values(state.players).filter(
+    (p) => p.clubId === userClub.id && isSeniorSquadPlayer(p) && isPlayerActive(p),
+  );
+  const samePosCount = squad.filter((p) => p.position === player.position).length;
+  const hasSecondaryPos = (player.secondaryPositions?.length ?? 0) > 0;
+  const trust = player.behavior?.coachRelation.trust ?? 60;
+  const benchRounds = player.behavior?.coachRelation.consecutiveBenchRounds ?? 0;
+  const seasonProgress = clamp(state.currentRound / Math.max(1, state.totalRounds || 32), 0, 1);
+
+  // 1. Player characteristics (versatility, overall, morale, professionalism)
+  let score = 0;
+  if (hasSecondaryPos) score += 20;
+  if (player.overall >= 76) score += 10;
+  else if (player.overall <= 66) score -= 8;
+  if (playerTraits.professionalism >= 72) score += 8;
+
+  // 2. Tactical need (depth & bench opportunity)
+  if (!isStarter && benchRounds >= 2) score += 10;
+  if (samePosCount >= 4) score += 8; // crowded position incentivizes alternative role
+  else if (samePosCount <= 2) score -= 12; // thin sector restricts experimentation
+
+  // 3. Playing system compatibility
+  if (coach.style === 'Ofensivo' || coach.style === 'Posse & Base') score += 8;
+  else if (coach.style === 'Defesa Sólida') score -= 8;
+  if (userClub.tactics.mentality === 'Ofensiva' || userClub.tactics.mentality === 'Muito Ofensiva') {
+    score += 4;
+  }
+
+  // 4. Coach competency & personality
+  score += Math.round((traits.adaptability - 50) * 0.45);
+  score += Math.round((traits.riskAppetite - 50) * 0.22);
+  score += Math.round((traits.patience - 50) * 0.18);
+  score -= Math.round((traits.demandingness - 50) * 0.28);
+  score += Math.round((comps.judgment - 70) * 0.25);
+
+  // 5. Sporting context
+  score += Math.round((trust - 58) * 0.25);
+  if (seasonProgress >= 0.78) score -= 10; // late-season crunch favors stability
+
+  const verdict: 'considerar' | 'rejeitar' = score >= 14 ? 'considerar' : 'rejeitar';
+
+  const reasons: string[] = [];
+  if (verdict === 'considerar') {
+    if (hasSecondaryPos) reasons.push('versatilidade em mais de uma função');
+    if (traits.adaptability >= 60) reasons.push('abertura do treinador para testes táticos');
+    if (samePosCount >= 4) reasons.push('concorrência elevada no setor atual');
+    if (reasons.length === 0) reasons.push('encaixe plausível no modelo de jogo em treinos');
+  } else {
+    if (traits.adaptability < 50 || coach.style === 'Defesa Sólida') {
+      reasons.push('rigidez do modelo tático atual');
+    }
+    if (samePosCount <= 2) reasons.push('necessidade de manter o atleta na função de origem');
+    if (seasonProgress >= 0.78) reasons.push('momento decisivo da temporada exige estabilidade');
+    if (!hasSecondaryPos) reasons.push('baixo histórico em funções alternativas');
+    if (reasons.length === 0) reasons.push('prioridade técnica definida pela comissão');
+  }
+
+  const reasonText =
+    verdict === 'considerar'
+      ? `${coach.name} vai testar a sugestão nos treinos (${reasons.join(', ')}), mantendo a escalação atual intacta.`
+      : `${coach.name} optou por rejeitar a mudança agora (${reasons.join(', ')}) e manteve a função definida pela comissão.`;
+
+  const updatedReferral: PlayerInitiativeReferral = {
+    ...referral,
+    status: verdict === 'considerar' ? 'aceita' : 'rejeitada',
+    updatedRound: state.currentRound,
+    evaluationNote: reasonText,
+    coachDecision: {
+      coachName: coach.name,
+      verdict,
+      reason: reasonText,
+      decidedSeason: state.season,
+      decidedRound: state.currentRound,
+    },
+  };
+
+  let nextPlayer = player;
+  if (player.behavior) {
+    const rel = { ...player.behavior.coachRelation };
+    if (verdict === 'considerar') {
+      rel.trust = clamp(rel.trust + 2, 5, 100);
+      rel.respect = clamp(rel.respect + 3, 5, 100);
+      rel.fairnessPerception = clamp(rel.fairnessPerception + 2, 5, 100);
+    } else {
+      rel.respect = clamp(rel.respect + 1, 5, 100);
+      if (playerTraits.temperament <= 46 && playerTraits.professionalism < 70) {
+        nextPlayer = { ...nextPlayer, morale: clamp(nextPlayer.morale - 1, 18, 99) };
+      }
+    }
+    rel.lastUpdatedSeason = state.season;
+    rel.lastUpdatedRound = state.currentRound;
+    const derived = deriveCoachRelationStatus(rel);
+    nextPlayer = recordPlayerMemory(
+      {
+        ...nextPlayer,
+        behavior: {
+          ...player.behavior,
+          coachRelation: { ...rel, status: derived.status, statusLabel: derived.statusLabel },
+        },
+      },
+      {
+        id: `mem_tac_ref_${referral.id}`,
+        season: state.season,
+        round: state.currentRound,
+        kind: 'decisao',
+        summary: reasonText,
+        sentiment: verdict === 'considerar' ? 'positivo' : 'neutro',
+        impactWeight: 4,
+      },
+    );
+  }
+
+  return {
+    state: {
+      ...state,
+      players: {
+        ...state.players,
+        [nextPlayer.id]: nextPlayer,
+      },
+      behaviorSystem: {
+        ...sys,
+        initiativeReferrals: upsertInitiativeReferral(sys.initiativeReferrals, updatedReferral),
+      },
+    },
+    referral: updatedReferral,
+    verdict,
+  };
+}
+
+/**
+ * Evaluates pending coach-bound referrals (`coach_tactical_suggestion` and
+ * `coach_relationship_followup`) deterministically once per round.
+ * Never mutates tactics, formation, or starterIds.
+ */
+export function processPendingCoachReferrals(
+  state: GameState,
+  completedRound: number,
+): GameState {
+  const sys = state.behaviorSystem;
+  const userClub = state.clubs[state.userClubId];
+  if (!sys?.initiativeReferrals || sys.initiativeReferrals.length === 0 || !userClub) {
+    return state;
+  }
+
+  let current = state;
+  const pendingIds = sys.initiativeReferrals
+    .filter(
+      (r) =>
+        r.status === 'pendente' &&
+        (r.kind === 'coach_tactical_suggestion' || r.kind === 'coach_relationship_followup') &&
+        (current.season > r.createdSeason || completedRound >= r.createdRound),
+    )
+    .map((r) => r.id);
+
+  for (const refId of pendingIds) {
+    const curSys = current.behaviorSystem!;
+    const ref = (curSys.initiativeReferrals || []).find((r) => r.id === refId);
+    if (!ref || ref.status !== 'pendente') continue;
+
+    if (ref.kind === 'coach_tactical_suggestion') {
+      current = evaluateCoachTacticalSuggestion(current, refId).state;
+      continue;
+    }
+
+    // Relationship follow-up acknowledgment by coach
+    const player = current.players[ref.playerId];
+    if (!player || player.clubId !== userClub.id || !isPlayerActive(player)) {
+      const closedRef: PlayerInitiativeReferral = {
+        ...ref,
+        status: 'encerrada',
+        updatedRound: completedRound,
+        evaluationNote: 'Acompanhamento encerrado porque o atleta não está mais no elenco.',
+      };
+      current = {
+        ...current,
+        behaviorSystem: {
+          ...curSys,
+          initiativeReferrals: upsertInitiativeReferral(curSys.initiativeReferrals, closedRef),
+        },
+      };
+      continue;
+    }
+
+    const coach = ensureCoachPersonalityTraits(
+      ensureCoachCompetencies(ensureClubCoach(userClub).staff.coach!),
+    );
+    const patience = coach.personalityTraits!.patience;
+    const trustGain = patience >= 58 ? 2 : 1;
+    const note =
+      patience >= 58
+        ? `${coach.name} reforçou o acompanhamento próximo com ${player.name} nos treinos da semana.`
+        : `${coach.name} registrou o alinhamento e manteve postura profissional com ${player.name}.`;
+
+    const updatedRef: PlayerInitiativeReferral = {
+      ...ref,
+      status: 'avaliada',
+      updatedRound: completedRound,
+      evaluationNote: note,
+      coachDecision: {
+        coachName: coach.name,
+        verdict: 'acompanhar',
+        reason: note,
+        decidedSeason: current.season,
+        decidedRound: completedRound,
+      },
+    };
+
+    let nextPlayer = player;
+    if (player.behavior) {
+      const rel = { ...player.behavior.coachRelation };
+      rel.trust = clamp(rel.trust + trustGain, 5, 100);
+      rel.lastUpdatedSeason = current.season;
+      rel.lastUpdatedRound = completedRound;
+      const derived = deriveCoachRelationStatus(rel);
+      nextPlayer = recordPlayerMemory(
+        {
+          ...player,
+          behavior: {
+            ...player.behavior,
+            coachRelation: { ...rel, status: derived.status, statusLabel: derived.statusLabel },
+          },
+        },
+        {
+          id: `mem_coach_fu_${ref.id}`,
+          season: current.season,
+          round: completedRound,
+          kind: 'relacao',
+          summary: note,
+          sentiment: 'positivo',
+          impactWeight: 3,
+        },
+      );
+    }
+
+    current = {
+      ...current,
+      players: {
+        ...current.players,
+        [nextPlayer.id]: nextPlayer,
+      },
+      behaviorSystem: {
+        ...curSys,
+        initiativeReferrals: upsertInitiativeReferral(curSys.initiativeReferrals, updatedRef),
+      },
+    };
+  }
+
+  return current;
 }

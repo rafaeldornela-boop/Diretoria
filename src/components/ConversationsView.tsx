@@ -26,9 +26,12 @@ import {
   hasTalkedThisRound,
 } from '../engine/presidentConversationEngine';
 import {
+  deriveAgentProfile,
   getPlayerBehavioralOverview,
+  hasActiveOfficialNegotiation,
   PERSONAL_LEAVE_LABELS,
 } from '../engine/playerBehaviorEngine';
+import { getRelationshipQualitativeStatus } from '../engine/negotiationEngine';
 import type { PersonalLeaveRecipient } from '../types/game';
 import { CLUB_PRESIDENT_CONTACT_ID } from '../ai/presidentAI';
 import { TECHNICAL_MEETING_CONTACT_ID } from '../ai/staffAI';
@@ -70,6 +73,7 @@ interface ConversationsViewProps {
   getCareerSessionId?: () => number;
   onInspectPlayer: (player: Player) => void;
   onOpenStaffMarket: () => void;
+  onOpenNegotiation?: (player: Player) => void;
   onResolveLeaveRequest?: (
     requestId: string,
     decision: {
@@ -107,6 +111,7 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
   getCareerSessionId,
   onInspectPlayer,
   onOpenStaffMarket,
+  onOpenNegotiation,
   onResolveLeaveRequest,
 }) => {
   const [category, setCategory] = useState<ConversationsViewTab>(
@@ -330,6 +335,23 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
         : null,
     [activeAgent, pendingOutreaches],
   );
+  const activeAgentProfile = useMemo(
+    () => (activeAgent ? deriveAgentProfile(activeAgent) : null),
+    [activeAgent],
+  );
+  const activeAgentRelRecord = activeAgent
+    ? state.negotiations?.agentRelations?.[activeAgent.id]
+    : undefined;
+  const activeAgentRelStatus = useMemo(
+    () => getRelationshipQualitativeStatus(activeAgentRelRecord?.score ?? 55),
+    [activeAgentRelRecord?.score],
+  );
+  const suggestedNegPlayer = useMemo(() => {
+    const pid =
+      activeChainedDialogue?.suggestedNegotiationPlayerId ||
+      activeAgentOutreach?.playerId;
+    return pid ? state.players[pid] || null : null;
+  }, [activeChainedDialogue?.suggestedNegotiationPlayerId, activeAgentOutreach?.playerId, state.players]);
 
   const trustBarColor =
     activeTrust >= 75
@@ -526,13 +548,29 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
                 key={out.id}
                 type="button"
                 onClick={() => handleOpenPendingOutreach(out)}
-                className="text-left bg-white hover:bg-[#E9F7F0]/60 border border-amber-200 hover:border-emerald-300 rounded-lg px-3.5 py-2.5 transition-colors cursor-pointer"
+                className="text-left bg-white hover:bg-[#E9F7F0]/60 border border-amber-200 hover:border-emerald-300 rounded-lg px-3.5 py-2.5 transition-colors cursor-pointer space-y-1"
               >
                 <div className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-900">
                   <span className="truncate">{out.headline}</span>
                   <span className="text-[10px] font-bold text-sky-700 shrink-0">Empresário</span>
                 </div>
-                <p className="text-[11px] text-slate-600 mt-0.5 line-clamp-2">{out.summary}</p>
+                <p className="text-[11px] text-slate-600 line-clamp-2">{out.summary}</p>
+                {out.contextNote && (
+                  <p className="text-[10px] text-slate-500">
+                    <span className="font-semibold text-slate-700">Motivo:</span> {out.contextNote}
+                  </p>
+                )}
+                {out.desiredOutcome && (
+                  <p className="text-[10px] text-slate-500">
+                    <span className="font-semibold text-slate-700">Objetivo:</span> {out.desiredOutcome}
+                  </p>
+                )}
+                {out.credibilityHint && (
+                  <p className="text-[10px] text-slate-500">
+                    <span className="font-semibold text-slate-700">Confiabilidade:</span>{' '}
+                    {out.credibilityHint}
+                  </p>
+                )}
               </button>
             ))}
             {pendingLeaveRequests.map((req) => {
@@ -978,14 +1016,8 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
                     `Técnico Principal · Estilo ${owner.coach.style} · Esquema ${owner.coach.preferredFormation}`}
                   {category === 'staff' && activeEmployee &&
                     `${activeEmployee.role} · ${activeEmployee.specialty}`}
-                  {category === 'agents' && activeAgent &&
-                    `${activeAgent.agencyName} · Perfil ${
-                      activeAgent.loyaltyBias >= 72
-                        ? 'parceiro de longo prazo'
-                        : activeAgent.feeAppetite >= 0.12
-                          ? 'negociador duro'
-                          : 'pragmático de mercado'
-                    }`}
+                  {category === 'agents' && activeAgent && activeAgentProfile &&
+                    `${activeAgent.agencyName} · ${activeAgentProfile.archetypeLabel} · ${activeAgentProfile.credibilityLabel}`}
                   {category === 'players' && activePlayer && activeBehavioralOverview &&
                     `${activePlayer.position} · ${activePlayer.age} anos · ${activeBehavioralOverview.coachStatusLabel}`}
                 </div>
@@ -993,10 +1025,24 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
             </div>
 
             <div className="flex items-center gap-3">
-              {category !== 'players' ? (
+              {category === 'agents' ? (
                 <div className="text-right">
                   <div className="text-[10px] uppercase tracking-wider text-slate-500">
-                    {category === 'agents' ? 'Relação com Agência' : 'Confiança na Gestão'}
+                    Relação com Agência
+                  </div>
+                  <div className="text-xs font-semibold text-slate-900 mt-0.5">
+                    {activeAgentRelStatus.label}
+                  </div>
+                  {activeAgentRelRecord?.recentNote && (
+                    <div className="text-[10px] text-slate-500 max-w-[200px] truncate">
+                      {activeAgentRelRecord.recentNote}
+                    </div>
+                  )}
+                </div>
+              ) : category !== 'players' ? (
+                <div className="text-right">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-500">
+                    Confiança na Gestão
                   </div>
                   <div className="flex items-center gap-2 mt-0.5">
                     <div className="w-24 h-2 bg-[#E2E8E5] rounded-full overflow-hidden">
@@ -1236,9 +1282,24 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
 
                   {/* Outcome summary or Turn choices */}
                   {activeChainedDialogue.status === 'concluida' ? (
-                    <div className="px-3.5 py-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800 flex items-center gap-2">
-                      <CheckCircle2 className="w-4 h-4 shrink-0" />
-                      <span>{activeChainedDialogue.outcomeSummary || 'Conversa concluída.'}</span>
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800">
+                      <div className="flex items-center gap-2">
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                        <span>{activeChainedDialogue.outcomeSummary || 'Conversa concluída.'}</span>
+                      </div>
+                      {onOpenNegotiation &&
+                        suggestedNegPlayer &&
+                        suggestedNegPlayer.clubId !== club.id && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenNegotiation(suggestedNegPlayer)}
+                            className="px-3 py-1 rounded-md bg-[#0F764A] hover:bg-[#0B5E3A] text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                          >
+                            {hasActiveOfficialNegotiation(state, suggestedNegPlayer.id)
+                              ? 'Retomar Negociação Oficial'
+                              : `Abrir Mesa Oficial · ${suggestedNegPlayer.name}`}
+                          </button>
+                        )}
                     </div>
                   ) : (
                     <div className="space-y-2">

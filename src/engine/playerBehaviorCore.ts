@@ -767,6 +767,18 @@ export function migrateBehavioralSystemState(state: GameState): GameState {
     ignoredSituationIds: Array.isArray(existingSystem?.ignoredSituationIds)
       ? existingSystem!.ignoredSituationIds.slice(-60)
       : undefined,
+    initiativeReferrals: Array.isArray(existingSystem?.initiativeReferrals)
+      ? existingSystem!.initiativeReferrals.slice(0, 24)
+      : undefined,
+    agentOutreachCooldowns:
+      existingSystem?.agentOutreachCooldowns &&
+      typeof existingSystem.agentOutreachCooldowns === 'object'
+        ? existingSystem.agentOutreachCooldowns
+        : undefined,
+    agentOutreachLastEvaluatedKey: existingSystem?.agentOutreachLastEvaluatedKey,
+    ignoredOutreachIds: Array.isArray(existingSystem?.ignoredOutreachIds)
+      ? existingSystem!.ignoredOutreachIds.slice(-60)
+      : undefined,
   };
 
   return {
