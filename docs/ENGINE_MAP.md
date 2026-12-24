@@ -12,9 +12,9 @@ Inventário completo dos módulos de produção do repositório (**`51` em `src/
 
 | Arquivo | Linhas | Responsabilidade |
 | --- | ---: | --- |
-| `src/engine/matchSimulationEngine.ts` | 5.334 | Único motor oficial de partidas (`simulateMatch`). Gera placar, eventos, telemetria, lesões, notas e `MatchReport`. |
-| `src/engine/matchResultApplication.ts` | 245 | Simulação instantânea (`simulateMatchInstant`) e aplicação do resultado ao `GameState` (`applyMatchResultCore`, `applyMatchResultToState`). |
-| `src/engine/matchReportNarrative.ts` | 355 | Geração determinística de reações e narrativa pós-jogo (`generatePostMatchReactions`). |
+| `src/engine/matchSimulationEngine.ts` | 5.334 | Único motor oficial de partidas (`simulateMatch`). Gera placar, eventos, telemetria, lesões de partida (`origin: 'match'`), notas e `MatchReport`. |
+| `src/engine/matchResultApplication.ts` | 245 | Simulação instantânea (`simulateMatchInstant`) e aplicação do resultado ao `GameState` (`applyMatchResultCore`, `applyMatchResultToState`). Contém fallback de pênaltis com `Math.random()` na linha `68` quando `isKnockout && !result.winnerClubId` e há empate. |
+| `src/engine/matchReportNarrative.ts` | 355 | Geração de reações e narrativa pós-jogo (`generatePostMatchReactions`) sem chamadas de IA generativa. |
 | `src/engine/matchPresentationHelper.ts` | 349 | Reconstrução de snapshots minuto a minuto (`buildLiveMatchSnapshotAtMinute`) e decisões do treinador para `LiveMatchView` e `PostMatchReportView`. |
 | `src/engine/matchSeed.ts` | 24 | Derivação de seed por partida e PRNG reproduzível (`deriveMatchSeed`, `createMatchRng`). |
 | `src/engine/tacticsEngine.ts` | 1.191 | Formações, slots, compatibilidade papel/posição, adequação posicional, escalação automática e regras de liberação de atletas (`canClubReleaseSeniorPlayer`). |
@@ -26,10 +26,10 @@ Inventário completo dos módulos de produção do repositório (**`51` em `src/
 
 | Arquivo | Linhas | Responsabilidade |
 | --- | ---: | --- |
-| `src/engine/seasonEngine.ts` | 1.280 | Orquestrador central: `createNewGameState`, `advanceRoundAndSimulateOthers`, `startNextSeason`. Também reexporta APIs de `seasonCompetitions`, `matchResultApplication`, `seasonTransferActions` e `seasonScoutingActions`. |
-| `src/engine/seasonCompetitions.ts` | 606 | Tabela de ligas, chaves de copas, classificação, promoções/rebaixamentos e premiações (`TOTAL_SEASON_ROUNDS`, `generateLeagueSchedule`, `advanceCupBracketsAfterRound`, `computeSeasonAwards`). |
+| `src/engine/seasonEngine.ts` | 1.280 | Orquestrador central: `createNewGameState`, `advanceRoundAndSimulateOthers` (usa `Math.random()` em `900–901` na escolha de jogador para relatório passivo de olheiro) e `startNextSeason` (calcula acesso/rebaixamento inline em `1080–1148`). Reexporta APIs de `seasonCompetitions`, `matchResultApplication`, `seasonTransferActions` e `seasonScoutingActions`. |
+| `src/engine/seasonCompetitions.ts` | 606 | Tabela de ligas, chaves de copas, classificação, `computeBrazilianPromotionsAndRelegations` (usada internamente por `computeSeasonAwards` na linha `569`, não diretamente por `startNextSeason`) e premiações (`TOTAL_SEASON_ROUNDS`, `generateLeagueSchedule`, `advanceCupBracketsAfterRound`, `computeSeasonAwards`). |
 | `src/engine/seasonRoundFinances.ts` | 189 | Fechamento financeiro semanal e loop da cidade natal durante o avanço de rodada (`applyWeeklyClubFinancesAndTownLoop`). |
-| `src/engine/seasonTransferActions.ts` | 218 | Ações de transferência da camada de temporada (`evaluateTransferOffer`, `executeTransfer`, `sellUserPlayer`). |
+| `src/engine/seasonTransferActions.ts` | 218 | Ações de transferência da camada de temporada (`evaluateTransferOffer`, `executeTransfer`, `sellUserPlayer` — esta última usa `Math.random()` na linha `191` para escolher o comprador). |
 | `src/engine/seasonScoutingActions.ts` | 227 | Ações de observação e relatórios de olheiros (`toggleObservePlayer`, `deepenMissionCandidateObservation`, `requestScoutReportForPlayer`). |
 
 ### 1.3 Ecossistema, Mercado, Negociações e Empréstimos
@@ -62,7 +62,7 @@ Inventário completo dos módulos de produção do repositório (**`51` em `src/
 
 | Arquivo | Linhas | Responsabilidade |
 | --- | ---: | --- |
-| `src/engine/injuryEngine.ts` | 1.994 | Lesões, recorrência, risco por família/área anatômica, recuperação por rodada, lesões de treino profissional, suporte médico do clube e `migrateInjurySystemState`. |
+| `src/engine/injuryEngine.ts` | 1.994 | Lesões de partida (`origin: 'match'`) e de treinamento profissional (`origin: 'training'` via `advanceProTrainingInjuriesRound`), recorrência, risco por família/área anatômica, recuperação por rodada, suporte médico do clube e `migrateInjurySystemState`. |
 | `src/engine/physicalLoadEngine.ts` | 850 | Exposição recente de carga física, recomendações de treino e qualidade de dados de carga. |
 | `src/engine/returnToPlayEngine.ts` | 800 | Status clínico, fases de recondicionamento, liberação esportiva e contagem de jogos pós-liberação (RTP). |
 | `src/engine/medicalIntelligenceEngine.ts` | 1.243 | Lente de percepção médica (fato vs estimativa), nível de confiança, alertas qualitativos e recomendações para comissão/diretoria. |

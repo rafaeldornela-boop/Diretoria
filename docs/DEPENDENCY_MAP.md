@@ -15,6 +15,10 @@ Execução de componentes fortemente conexos (algoritmo de Tarjan) sobre o grafo
 
 **Status**: não existem dependências circulares em nenhuma camada do código de produção atual. A ausência de ciclos foi reforçada pelas extrações recentes (`playerEligibility.ts`, `playerBehaviorEngine.ts` como fachada, `saveMigration.ts`/`savePersistence.ts` e `loanEligibility.ts`).
 
+**Reverificação (Etapa 7.2) e limitações do método**:
+- Nova execução estática sobre os `128` arquivos de produção confirmou `0` divergências nas tabelas de Fan-In (Top 20) e Fan-Out (Top 12) e confirmou `70/70` arestas dos 3 sub-mapas Mermaid presentes como imports/reexports reais.
+- *Limitação*: a análise usa parsing estático de declarações `import`/`export ... from` relativas em arquivos `.ts`/`.tsx`; ela **não** rastreia imports dinâmicos (`import()`), caminhos não relativos ou dependências resolvidas apenas em runtime.
+
 ---
 
 ## 2. Métricas de Acoplamento (Verificadas)

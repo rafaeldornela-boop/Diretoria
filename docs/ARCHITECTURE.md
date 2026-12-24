@@ -10,7 +10,7 @@ Documentação técnica verificada diretamente contra o código-fonte atual do r
 
 - **Escopo**: simulador pessoal (*single-player*) de gestão de futebol com foco em profundidade de simulação, decisões administrativas e personagens com personalidade e memória.
 - **Motor oficial único de partidas**: `src/engine/matchSimulationEngine.ts` (`simulateMatch`). O antigo motor 3D foi removido; não há dependência de Three.js.
-- **Determinismo**: resultados esportivos, geração de mundo, decisões do treinador e ciclos autônomos usam PRNG determinístico por seed (`src/engine/matchSeed.ts`, `src/engine/deterministicRng.ts`, `worldSeed`).
+- **Determinismo e limites verificados**: grande parte dos motores centrais usa PRNG semeado (`src/engine/matchSeed.ts`, `src/engine/deterministicRng.ts`, `createSeededRng` em `src/engine/playerIdentityEngine.ts`, `worldSeed`), mas o código de produção ainda possui pontos com `Math.random()` não semeado (ver seção de delimitação em `docs/DATA_FLOW.md`). Por isso, não se deve classificar indistintamente todos os fluxos do jogo como reproduzíveis apenas por seed.
 - **Separação entre simulação e IA generativa**: o Gemini (`@google/genai`) atua exclusivamente no backend (`server/geminiProvider.ts`) para diálogo, interpretação e narrativa de personagens. Qualquer efeito sobre o `GameState` passa por validação determinística (`src/ai/aiActionGateway.ts`, `src/ai/aiStateGuard.ts`, `src/ai/aiStateTransaction.ts`).
 - **Persistência local-first**: o estado da carreira (`GameState`) é salvo localmente no navegador em IndexedDB com fallback para `localStorage` (`src/engine/savePersistence.ts`) e migração idempotente (`src/engine/saveMigration.ts`).
 
@@ -195,12 +195,12 @@ No cliente, toda proposta gerada por IA com potencial efeito em `GameState` pass
 ## 8. Classificação de Funcionalidades
 
 ### Implementadas e ativas em produção
-- Motor instantâneo determinístico (`matchSimulationEngine.ts`) e visualização pós-jogo (`PostMatchReportView.tsx`) / transmissão baseada em snapshots (`LiveMatchView.tsx` + `matchPresentationHelper.ts`).
+- Motor instantâneo baseado em seed (`matchSimulationEngine.ts`) e visualização pós-jogo (`PostMatchReportView.tsx`) / transmissão baseada em snapshots (`LiveMatchView.tsx` + `matchPresentationHelper.ts`).
 - Núcleo de decisão tática do treinador (`coachDecisionInfrastructure.ts`, `coachDecisionEngine.ts`, `coachLineupEngine.ts`) e motor tático (`tacticsEngine.ts`).
 - Ciclo completo de temporadas, ligas, copas, acessos/rebaixamentos e premiações (`seasonEngine.ts`, `seasonCompetitions.ts`).
 - Ecossistema de futebol, população mundial, base, desenvolvimento individual, captação regional e olheiros.
 - Mercado autônomo, negociações com promessas/bônus, empréstimos (simples, opção e obrigação) e elegibilidade desacoplada (`loanEligibility.ts`).
-- Sistema médico unificado (lesões, recorrência, carga física, inteligência médica, comportamento médico, retorno ao jogo/RTP).
+- Sistema médico unificado (lesões de partida e de treinamento profissional/base, recorrência, carga física, inteligência médica, comportamento médico, retorno ao jogo/RTP).
 - Camada comportamental modularizada com fachada (`playerBehaviorEngine.ts`), vida pessoal e licenças.
 - Governança, metas financeiras, gabinete executivo (`ceoCabinetEngine.ts`), mercado de comissão técnica e cidade natal.
 - Infraestrutura de IA client/server com validação de schemas, rate limits, guardião e transações atômicas.

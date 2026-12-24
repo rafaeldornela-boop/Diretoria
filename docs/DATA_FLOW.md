@@ -30,8 +30,9 @@ sequenceDiagram
   View-->>User: Exibição ao vivo (opcional) e relatório pós-jogo
 ```
 
-- Fonte única de verdade: placar, eventos, notas, telemetria e lesões nascem exclusivamente de `MatchReport`.
-- Reprodutibilidade: `src/engine/matchSeed.ts` (`deriveMatchSeed` / `createMatchRng`).
+- Fonte única de verdade **da partida**: placar, eventos, notas, telemetria e lesões ocorridas durante o jogo nascem de `MatchReport` (`origin: 'match'`).
+- **Outras origens de lesão**: existem também lesões decorrentes de treinamento registradas fora do `MatchReport` (`origin: 'training'`): no elenco profissional via `advanceProTrainingInjuriesRound` (`src/engine/injuryEngine.ts:1891–1970`) e nas categorias de base via `advanceYouthDevelopmentRound` (`src/engine/youthDevelopmentEngine.ts:1672–1681`).
+- Reprodutibilidade da partida: a simulação principal usa `src/engine/matchSeed.ts` (`deriveMatchSeed` / `createMatchRng`), porém há um fallback não semeado com `Math.random()` em `src/engine/matchResultApplication.ts:68` (desempate por pênaltis quando `targetBefore.isKnockout && !result.winnerClubId` e o placar termina empatado).
 
 ---
 
@@ -60,18 +61,32 @@ Ordem canônica verificada em `src/engine/seasonEngine.ts` (linhas `322–1013`)
 
 Ordem canônica verificada em `src/engine/seasonEngine.ts` (linhas `1015–1279`):
 
-1. Premiações da liga (`computeSeasonAwards`) e cálculo de acessos/rebaixamentos (`computeBrazilianPromotionsAndRelegations`).
-2. Desenvolvimento e IA anual da base (`runAnnualYouthDevelopmentAndAI`).
-3. Ciclo anual de população mundial e aposentadorias (`runAnnualWorldPopulationCycle`).
-4. Reposição das fornadas anuais da base (`replenishAnnualYouthIntakes`).
-5. Construção do `nextState` (`season + 1`, nova tabela/chaves, `lastProTrainingInjurySeason`, `populationSequence`, manchete de abertura e propostas iniciais).
-6. Manutenção anual de captação regional (`runAnnualCaptureMaintenance`).
-7. Encerramento/retorno/conversão de empréstimos de fim de temporada (`processSeasonEndLoans`).
-8. Ciclo anual do ecossistema de futebol (`runAnnualFootballEcosystemCycle`).
-9. Compromissos e bônus anuais de negociação (`processAnnualNegotiationCommitments`).
-10. Transição comportamental anual (`advanceBehavioralSeason`).
-11. Transição anual do mercado autônomo (`advanceAutonomousMarketSeason`).
-12. Cadeia de migrações e atualização de mercado de staff: `migrateClubPresidentState` → `migratePlayerAIDialoguesState` → `migrateStaffAIState` → `migratePressAIState` → `migrateGovernanceState` → `ensureFinancialGovernanceFields` → `refreshStaffMarket`.
+1. Premiações da liga via `computeSeasonAwards(state, userClub.leagueId)` (linha `1017`). **Nota importante**: `computeBrazilianPromotionsAndRelegations()` (`src/engine/seasonCompetitions.ts:486`) **não** é chamada diretamente por `startNextSeason()`; ela é invocada apenas internamente por `computeSeasonAwards()` (`src/engine/seasonCompetitions.ts:569`) para preencher os campos `promotions` e `relegations` do resumo `SeasonAward`.
+2. Coleta de `championClubIds` (líderes das ligas e campeões de copa), cálculo de `leagueRank` e `prizeMoney` (`1018–1035`).
+3. Desenvolvimento e IA anual da base via `runAnnualYouthDevelopmentAndAI` (`1041`).
+4. Ciclo anual de população mundial e aposentadorias via `runAnnualWorldPopulationCycle` (`1053`).
+5. Reposição das fornadas anuais da base via `replenishAnnualYouthIntakes` (`1068`).
+6. **Cálculo e aplicação inline de acesso e rebaixamento da pirâmide brasileira** diretamente em `src/engine/seasonEngine.ts` (`1080–1148`): usa `promotionMap` (`br_d→br_c`, `br_c→br_b`, `br_b→br_a`), `relegationMap` (`br_a→br_b`, `br_b→br_c`, `br_c→br_d`) e `tvMultipliers`; coleta os **3 primeiros** (`slice(0, 3)`) e os **3 últimos** (`slice(-3)`) de cada divisão de forma simultânea em `movedUp` / `movedDown`; e atualiza `leagueId`, `reputation`, `tvRightsWeekly` e `sponsorWeekly` em `nextClubs`.
+7. Crédito da premiação ao clube do usuário (`balance` e `transferBudget`), envelhecimento de `owner` e `heirs` (`+1` ano), criação de `nextStandings`, `nextFixtures` e chaves de copa (`buildInitialCupBrackets`), além do lançamento financeiro `fin_prize_s${nextSeasonNum}` (`1150–1197`).
+8. Construção do `nextState` (`season + 1`, `currentRound: 1`, `lastProTrainingInjurySeason`, `lastProTrainingInjuryRound: 0`, `populationSequence`), `generateRoundProposals(nextState)` e manchete de abertura (`1199–1242`).
+9. Manutenção anual de captação regional (`runAnnualCaptureMaintenance`, linha `1243`).
+10. Encerramento/retorno/conversão de empréstimos de fim de temporada (`processSeasonEndLoans`, linha `1245`, recebendo `relegatedClubIds` derivado de `movedDown`).
+11. Ciclo anual do ecossistema de futebol (`runAnnualFootballEcosystemCycle`, linha `1250`).
+12. Compromissos e bônus anuais de negociação (`processAnnualNegotiationCommitments`, linha `1257`).
+13. Transição comportamental anual (`advanceBehavioralSeason`, linha `1263`).
+14. Transição anual do mercado autônomo e cadeia final (`1264–1278`): `advanceAutonomousMarketSeason` → `migrateClubPresidentState` → `migratePlayerAIDialoguesState` → `migrateStaffAIState` → `migratePressAIState` → `migrateGovernanceState` → `ensureFinancialGovernanceFields` → `refreshStaffMarket`.
+
+---
+
+## 3.1 Delimitação do Determinismo e Fontes de Aleatoriedade
+
+Classificação verificada diretamente por inspeção de código (varredura de `Math.random(` em `src/`, `server/` e `server.ts`, excluindo `*.test.ts`):
+
+| Categoria | Onde ocorre no código | Comportamento |
+| --- | --- | --- |
+| **RNG semeado** | `src/engine/matchSeed.ts` (`deriveMatchSeed`, `createMatchRng`), `src/engine/deterministicRng.ts`, `createSeededRng` em `src/engine/playerIdentityEngine.ts`, e motores parametrizados por `worldSeed` (ex.: `worldPopulationEngine.ts`, `youthAcademyEngine.ts`, `coachLineupEngine.ts`, `matchSimulationEngine.ts`) | Reproduzível para a mesma seed e mesmo estado de entrada |
+| **Aleatoriedade não semeada (`Math.random()`)** | `src/engine/seasonEngine.ts:900–901` (seleção de jogador para criação/aprofundamento de relatório passivo de olheiro); `src/engine/matchResultApplication.ts:68` (fallback de pênaltis em mata-mata quando `result.winnerClubId` está ausente e o jogo empata); `src/engine/seasonTransferActions.ts:191` (escolha do comprador em `sellUserPlayer`); `src/ai/staffAI.ts:2841, 3293` (`idNonce`); `src/App.tsx:398, 414` (geração inicial de `careerSeed`); `src/components/TitleScreen.tsx:69` (sugestão visual de nome de CEO) | Não reproduzível apenas por seed quando o respectivo caminho é executado |
+| **Fluxos determinísticos condicionados a entradas/estado idênticos** | `loanEligibility.ts` (`getEligibleLoanDestinations`), `transferWindowRules.ts`, `saveMigration.ts` (`migrateParsedSave`), `matchPresentationHelper.ts`, `seasonCompetitions.ts` (ordenação/classificação/premiações), `aiActionGateway.ts` / `aiStateGuard.ts` / `aiStateTransaction.ts` | Sem RNG interno: produzem saída idêntica para entradas e estado idênticos |
 
 ---
 
