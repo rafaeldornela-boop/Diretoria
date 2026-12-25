@@ -272,7 +272,7 @@ export function buildPlayerReactions(ctx: PostMatchNarrativeContext): MatchReact
   push(ctx.superSubHero, 'super_sub', 95);
   if (ctx.debutUsers[0]) push(ctx.debutUsers[0].perf, 'debut', ctx.won || ctx.debutUsers[0].perf.goals > 0 ? 92 : 76);
   push(ctx.gkHero, 'gk_hero', ctx.outplayedByStats || ctx.userCleanSheet ? 91 : 80);
-  if (ctx.personalLifeUser && (ctx.won || ctx.personalLifeUser.perf.goals > 0)) {
+  if (ctx.personalLifeUser?.isPublicSafe && (ctx.won || ctx.personalLifeUser.perf.goals > 0)) {
     push(ctx.personalLifeUser.perf, 'personal_life', 89);
   }
   const braceScorer = ctx.scorerUsers.find((p) => p.goals >= 2);
@@ -310,11 +310,15 @@ export function buildPlayerReactions(ctx: PostMatchNarrativeContext): MatchReact
 
   if (primary) {
     const quote = composePlayerQuote(enrichedCtx, primary.perf, primary.tag);
+    const debutKind =
+      primary.tag === 'debut'
+        ? ctx.debutUsers.find((d) => d.perf.playerId === primary.perf.playerId)?.debutKind
+        : undefined;
     const roleDetail =
       primary.tag === 'super_sub'
         ? `${primary.perf.position} · ${primary.perf.minutes} min (saiu do banco) · Nota ${primary.perf.rating.toFixed(1)}`
         : primary.tag === 'debut'
-          ? `${primary.perf.position} · Estreante · Nota ${primary.perf.rating.toFixed(1)}`
+          ? `${primary.perf.position} · ${debutKind === 'club' ? 'Estreia pelo clube' : 'Estreante'} · Nota ${primary.perf.rating.toFixed(1)}`
           : `${primary.perf.position} · Nota ${primary.perf.rating.toFixed(1)}`;
     reactions.push({
       id: `react_player1_${ctx.report.fixtureId}`,

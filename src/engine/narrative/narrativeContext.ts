@@ -199,11 +199,13 @@ export interface PostMatchNarrativeContext {
   redCardUsers: MatchPlayerPerformance[];
   subFrictionUsers: MatchPlayerPerformance[];
   individualFailureUsers: MatchPlayerPerformance[];
-  debutUsers: Array<{ perf: MatchPlayerPerformance; player: Player }>;
+  debutUsers: Array<{ perf: MatchPlayerPerformance; player: Player; debutKind: DebutKind }>;
   departingUsers: Array<{ perf: MatchPlayerPerformance; player: Player }>;
   captainPerf?: MatchPlayerPerformance;
   personalLifeUser?: { perf: MatchPlayerPerformance; player: Player; kind: string; isPublicSafe: boolean };
 }
+
+export type DebutKind = 'pro' | 'club';
 
 export function hashString(input: string): number {
   let h = 2166136261 >>> 0;
@@ -470,13 +472,15 @@ function resolveClubFallback(clubId: string, name: string, shortName: string, st
   };
 }
 
-function isGenuineDebut(player: Player, userClub: Club, report: MatchReport): boolean {
+function classifyDebut(player: Player, userClub: Club, report: MatchReport): DebutKind | null {
+  const hasPriorCareer = (player.careerHistory?.length ?? 0) > 0;
+
   if (
     player.proDebutSeason === report.season &&
     player.seasonStats.matches === 1 &&
-    (player.careerHistory?.length ?? 0) === 0
+    !hasPriorCareer
   ) {
-    return true;
+    return 'pro';
   }
   const recentMilestone = player.careerMilestones?.some(
     (m) =>
@@ -484,7 +488,9 @@ function isGenuineDebut(player: Player, userClub: Club, report: MatchReport): bo
       m.season === report.season &&
       (m.round === undefined || Math.abs(m.round - report.round) <= 1),
   );
-  if (recentMilestone && player.seasonStats.matches <= 2) return true;
+  if (recentMilestone && player.seasonStats.matches <= 2) {
+    return hasPriorCareer ? 'club' : 'pro';
+  }
 
   const recentTransfer = player.transferHistory?.some(
     (t) =>
@@ -492,12 +498,11 @@ function isGenuineDebut(player: Player, userClub: Club, report: MatchReport): bo
       t.season === report.season &&
       t.round >= Math.max(1, report.round - 2),
   );
-  if (recentTransfer && player.seasonStats.matches <= 2) return true;
-
-  if (player.age <= 20 && player.seasonStats.matches === 1 && report.round > 5) {
-    return true;
+  if (recentTransfer && player.seasonStats.matches <= 2) {
+    return 'club';
   }
-  return false;
+
+  return null;
 }
 
 export function buildPostMatchContext(
@@ -688,15 +693,16 @@ export function buildPostMatchContext(
   const captainId = state.behaviorSystem?.dressingRooms?.[userClub.id]?.captainId;
   const captainPerf = captainId ? userPlayers.find((p) => p.playerId === captainId) : undefined;
 
-  const debutUsers: Array<{ perf: MatchPlayerPerformance; player: Player }> = [];
+  const debutUsers: Array<{ perf: MatchPlayerPerformance; player: Player; debutKind: DebutKind }> = [];
   const departingUsers: Array<{ perf: MatchPlayerPerformance; player: Player }> = [];
   let personalLifeUser: PostMatchNarrativeContext['personalLifeUser'];
 
   for (const perf of userPlayers) {
     const player = state.players?.[perf.playerId];
     if (!player) continue;
-    if (isGenuineDebut(player, userClub, report)) {
-      debutUsers.push({ perf, player });
+    const debutKind = classifyDebut(player, userClub, report);
+    if (debutKind) {
+      debutUsers.push({ perf, player, debutKind });
     }
     if (player.transferRequested || player.isTransferListed) {
       departingUsers.push({ perf, player });
@@ -704,12 +710,15 @@ export function buildPostMatchContext(
     const effect = player.behavior?.personalLife?.activeEffect;
     if (!personalLifeUser && effect && effect.kind === 'nascimento_filho') {
       const privacy = effect.privacy ?? 'clube';
-      personalLifeUser = {
-        perf,
-        player,
-        kind: effect.kind,
-        isPublicSafe: privacy === 'publico' || privacy === 'imprensa',
-      };
+      const isPublicSafe = privacy === 'publico' || privacy === 'imprensa';
+      if (isPublicSafe) {
+        personalLifeUser = {
+          perf,
+          player,
+          kind: effect.kind,
+          isPublicSafe,
+        };
+      }
     }
   }
 

@@ -752,3 +752,204 @@ test('14. Diversidade determinística entre cenários distintos e rotação de p
   assert.equal(headlines.size, scenarios.length, 'Each distinct scenario should produce a distinct press headline');
   assert.ok(firstProtagonists.size >= 4, `Expected varied player protagonists across scenarios, got ${firstProtagonists.size}`);
 });
+
+test('15. Jogador jovem com carreira anterior não é considerado estreante', () => {
+  const { state, userClub, oppClub, mid } = getBaseFixtureState();
+  state.players[mid.id] = {
+    ...state.players[mid.id],
+    age: 19,
+    proDebutSeason: state.season - 1,
+    seasonStats: { ...state.players[mid.id].seasonStats, matches: 1 },
+    careerHistory: [
+      {
+        season: state.season - 1,
+        clubName: oppClub.name,
+        leagueName: 'Brasileirão Série A',
+        matches: 14,
+        goals: 1,
+        assists: 2,
+        avgRating: 6.7,
+        xg: 1.4,
+      },
+    ],
+    careerMilestones: [],
+    transferHistory: [],
+  };
+
+  const report = makeBaseReport(state, userClub.id, oppClub.id, {
+    fixtureId: 'fx_young_non_debut',
+    round: 8,
+    homeGoals: 1,
+    awayGoals: 0,
+    players: { [mid.id]: makePerf(mid.id, mid.name, 'home', 'MC', { rating: 7.4 }) },
+  });
+
+  const reactions = generatePostMatchReactions(report, state);
+  const playerVoice = getBySource(reactions, 'jogador')[0];
+  assert.doesNotMatch(playerVoice.authorRole, /Estreante/i);
+  assert.doesNotMatch(playerVoice.text, /Estrear|estreia/i);
+});
+
+test('16. Estreia profissional comprovada é reconhecida como estreante', () => {
+  const { state, userClub, oppClub, mid } = getBaseFixtureState();
+  state.players[mid.id] = {
+    ...state.players[mid.id],
+    age: 18,
+    proDebutSeason: state.season,
+    seasonStats: { ...state.players[mid.id].seasonStats, matches: 1 },
+    careerHistory: [],
+    careerMilestones: [],
+    transferHistory: [],
+  };
+
+  const report = makeBaseReport(state, userClub.id, oppClub.id, {
+    fixtureId: 'fx_pro_debut',
+    round: 8,
+    homeGoals: 2,
+    awayGoals: 0,
+    players: { [mid.id]: makePerf(mid.id, mid.name, 'home', 'MC', { rating: 7.4 }) },
+  });
+
+  const reactions = generatePostMatchReactions(report, state);
+  const playerVoice = getBySource(reactions, 'jogador')[0];
+  assert.equal(playerVoice.relatedPlayerId, mid.id);
+  assert.match(playerVoice.authorRole, /Estreante/i);
+  assert.doesNotMatch(playerVoice.authorRole, /Estreia pelo clube/i);
+});
+
+test('17. Transferido recentemente com carreira anterior é tratado como estreia pelo clube e não profissional', () => {
+  const { state, userClub, oppClub, fwd } = getBaseFixtureState();
+  state.players[fwd.id] = {
+    ...state.players[fwd.id],
+    age: 24,
+    proDebutSeason: state.season - 4,
+    seasonStats: { ...state.players[fwd.id].seasonStats, matches: 1 },
+    careerHistory: [
+      {
+        season: state.season - 1,
+        clubName: oppClub.name,
+        leagueName: 'Brasileirão Série A',
+        matches: 28,
+        goals: 9,
+        assists: 4,
+        avgRating: 7.1,
+        xg: 8.2,
+      },
+    ],
+    transferHistory: [
+      {
+        id: 'tr_recent_debut',
+        season: state.season,
+        round: 7,
+        type: 'transferencia',
+        fromClubId: oppClub.id,
+        fromClubName: oppClub.name,
+        toClubId: userClub.id,
+        toClubName: userClub.name,
+        fee: 2_000_000,
+        isInternational: false,
+        solidarityDistributed: 0,
+      },
+    ],
+  };
+
+  const report = makeBaseReport(state, userClub.id, oppClub.id, {
+    fixtureId: 'fx_club_debut_transfer',
+    round: 8,
+    homeGoals: 2,
+    awayGoals: 0,
+    players: { [fwd.id]: makePerf(fwd.id, fwd.name, 'home', 'ATA', { goals: 1, rating: 7.8 }) },
+  });
+
+  const reactions = generatePostMatchReactions(report, state);
+  const playerVoice = getBySource(reactions, 'jogador')[0];
+  assert.equal(playerVoice.relatedPlayerId, fwd.id);
+  assert.match(playerVoice.authorRole, /Estreia pelo clube/i);
+  assert.doesNotMatch(playerVoice.authorRole, /Estreante/i);
+});
+
+test('18. Informação pessoal com privacidade "clube" não aparece em reação pública', () => {
+  const { state, userClub, oppClub, fwd } = getBaseFixtureState();
+  state.players[fwd.id] = {
+    ...state.players[fwd.id],
+    behavior: {
+      ...(state.players[fwd.id].behavior as NonNullable<typeof state.players[string]['behavior']>),
+      personalLife: {
+        maritalStatus: 'casado',
+        hasChildren: true,
+        childrenCount: 1,
+        cityAdaptation: 70,
+        familyStability: 80,
+        activeEffect: {
+          kind: 'nascimento_filho',
+          privacy: 'clube',
+          label: 'Nascimento de filho',
+          summary: 'Nascimento do primeiro filho.',
+          sentiment: 'positivo',
+          focusModifier: 0.01,
+          moraleModifier: 2,
+          roundsRemaining: 2,
+          startedSeason: state.season,
+          startedRound: 7,
+        },
+      },
+    },
+  };
+
+  const report = makeBaseReport(state, userClub.id, oppClub.id, {
+    fixtureId: 'fx_privacy_club',
+    round: 8,
+    homeGoals: 2,
+    awayGoals: 0,
+    players: { [fwd.id]: makePerf(fwd.id, fwd.name, 'home', 'ATA', { goals: 1, rating: 7.9 }) },
+  });
+
+  const reactions = generatePostMatchReactions(report, state);
+  for (const r of reactions) {
+    assert.doesNotMatch(r.text, /filho|nascer|família/i);
+  }
+});
+
+test('19. Privacidade "publico" ou "imprensa" permite narrativa de nascimento respeitando condições esportivas', () => {
+  for (const privacy of ['publico', 'imprensa'] as const) {
+    const { state, userClub, oppClub, fwd } = getBaseFixtureState();
+    state.players[fwd.id] = {
+      ...state.players[fwd.id],
+      behavior: {
+        ...(state.players[fwd.id].behavior as NonNullable<typeof state.players[string]['behavior']>),
+        personalLife: {
+          maritalStatus: 'casado',
+          hasChildren: true,
+          childrenCount: 1,
+          cityAdaptation: 70,
+          familyStability: 80,
+          activeEffect: {
+            kind: 'nascimento_filho',
+            privacy,
+            label: 'Nascimento de filho',
+            summary: 'Nascimento do primeiro filho.',
+            sentiment: 'positivo',
+            focusModifier: 0.01,
+            moraleModifier: 2,
+            roundsRemaining: 2,
+            startedSeason: state.season,
+            startedRound: 7,
+          },
+        },
+      },
+    };
+
+    const winReport = makeBaseReport(state, userClub.id, oppClub.id, {
+      fixtureId: `fx_privacy_${privacy}_win`,
+      round: 8,
+      homeGoals: 1,
+      awayGoals: 0,
+      players: { [fwd.id]: makePerf(fwd.id, fwd.name, 'home', 'ATA', { goals: 1, rating: 7.9 }) },
+    });
+
+    const winReactions = generatePostMatchReactions(winReport, state);
+    const winPlayerVoice = getBySource(winReactions, 'jogador')[0];
+    assert.equal(winPlayerVoice.relatedPlayerId, fwd.id);
+    assert.match(winPlayerVoice.text, /filho|nascer/i);
+  }
+});
