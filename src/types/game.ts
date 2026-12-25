@@ -3750,6 +3750,147 @@ export interface GovernanceState {
   seasonPlanCompletedSeason?: number;
 }
 
+// ============================================================
+// National Teams Foundation (Etapa B1)
+// ============================================================
+
+export type NationalTeamSector = 'GOL' | 'DEF' | 'MEI' | 'ATA';
+
+export type NationalTeamCoachStyle =
+  | 'equilibrado'
+  | 'ofensivo'
+  | 'defensivo'
+  | 'posicional'
+  | 'renovador'
+  | 'pragmatico';
+
+export type NationalTeamCallUpWindow =
+  | 'pre_season'
+  | 'mid_season'
+  | 'end_season'
+  | 'custom';
+
+export type NationalTeamCallUpCriterionTag =
+  | 'desempenho_clube'
+  | 'forma_recente'
+  | 'aptidao_tecnica'
+  | 'equilibrio_posicional'
+  | 'condicao_fisica'
+  | 'experiencia_internacional'
+  | 'potencial_renovacao'
+  | 'polivalencia'
+  | 'escassez_setor';
+
+export interface NationalTeamCoach {
+  id: string;
+  name: string;
+  nationality: string;
+  preferredStyle: NationalTeamCoachStyle;
+  trustInSquad: number; // 0..100
+  youthBias: number; // 0..1
+  formBias: number; // 0..1
+  experienceBias: number; // 0..1
+}
+
+export interface NationalTeamPoolSummary {
+  totalEligible: number;
+  availableForCallUp: number;
+  excludedInjured: number;
+  excludedUnavailable: number;
+  excludedYouth: number;
+  excludedRetired: number;
+  byPosition: Record<Position, number>;
+  bySector: Record<NationalTeamSector, number>;
+}
+
+export interface NationalTeamCallUpEntry {
+  playerId: string;
+  playerName: string;
+  nationality: string;
+  clubId: string | null; // read-only snapshot; never alters Player.clubId
+  primaryPosition: Position;
+  assignedPosition: Position;
+  assignedSector: NationalTeamSector;
+  age: number;
+  confidence: number; // 0..100
+  criteriaTags: NationalTeamCallUpCriterionTag[];
+  publicRationale: string;
+}
+
+export interface NationalTeamCallUpRecord {
+  id: string;
+  teamId: string;
+  nationality: string;
+  season: number;
+  round: number;
+  window: NationalTeamCallUpWindow;
+  coachId: string;
+  coachName: string;
+  seed: number;
+  targetSquadSize: number;
+  entries: NationalTeamCallUpEntry[];
+  playerIds: string[];
+  isComplete: boolean;
+  confidence: number; // 0..100
+  criteriaSummary: string[];
+  omittedReasons: string[];
+  shortageBySector: Record<NationalTeamSector, number>;
+  poolSummary: NationalTeamPoolSummary;
+  createdAtSeason: number;
+  createdAtRound: number;
+}
+
+export interface PlayerInternationalSeasonStats {
+  season: number;
+  nationality: string;
+  callUps: number;
+  caps: number;
+  goals: number;
+  assists: number;
+  yellowCards: number;
+  redCards: number;
+}
+
+export interface PlayerInternationalCareerStats {
+  playerId: string;
+  nationality: string;
+  callUps: number;
+  caps: number;
+  goals: number;
+  assists: number;
+  yellowCards: number;
+  redCards: number;
+  firstCalledUpSeason: number;
+  lastCalledUpSeason: number;
+  lastCalledUpWindow: NationalTeamCallUpWindow;
+  lastTeamId: string;
+  bySeason: Record<number, PlayerInternationalSeasonStats>;
+}
+
+export interface NationalTeam {
+  id: string;
+  nationality: string;
+  code: string;
+  name: string;
+  shortName: string;
+  region: ScoutingRegion;
+  reputation: number; // 1..100
+  coach: NationalTeamCoach;
+  currentCallUpId: string | null;
+  lastUpdatedSeason: number;
+  lastUpdatedRound: number;
+  poolSummary: NationalTeamPoolSummary;
+}
+
+export interface NationalTeamsState {
+  version: number;
+  teams: Record<string, NationalTeam>;
+  callUpHistory: NationalTeamCallUpRecord[];
+  playerInternationalStats: Record<string, PlayerInternationalCareerStats>;
+  lastUpdatedSeason: number;
+  lastUpdatedRound: number;
+}
+
 export interface GameState {
   season: number;
   currentRound: number;
@@ -3793,6 +3934,7 @@ export interface GameState {
   livingUniverse?: import('../engine/livingUniverseEngine').LivingUniverseState;
   governance?: GovernanceState;
   staffMarket?: StaffMarketState;
+  nationalTeams?: NationalTeamsState;
   lastProTrainingInjurySeason?: number;
   lastProTrainingInjuryRound?: number;
 }

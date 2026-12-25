@@ -26,6 +26,7 @@ import { migrateStaffAIState } from '../ai/staffAI';
 import { migratePressAIState } from '../ai/pressAI';
 import { migrateGovernanceState } from './governanceEngine';
 import { ensureFinancialGovernanceFields } from './financialGovernanceEngine';
+import { migrateNationalTeamsState } from './nationalTeamEngine';
 import {
   DEFAULT_WORLD_SEED,
   ensureMinimumProfessionalSquads,
@@ -128,17 +129,19 @@ export function migrateParsedSave(
             populationSequence: minSquadResult.populationSequence,
           };
 
-    const migrated = ensureStaffMarketState(
-      ensureFinancialGovernanceFields(
-        migrateGovernanceState(
-          migrateLivingUniverseState(
-            migrateOpponentScoutingState(
-              migratePressAIState(
-                migrateStaffAIState(
-                  migratePlayerAIDialoguesState(
-                    migrateClubPresidentState(
-                      migrateAutonomousMarketState(
-                        migrateBehavioralSystemState(withMinSquads),
+    const migrated = migrateNationalTeamsState(
+      ensureStaffMarketState(
+        ensureFinancialGovernanceFields(
+          migrateGovernanceState(
+            migrateLivingUniverseState(
+              migrateOpponentScoutingState(
+                migratePressAIState(
+                  migrateStaffAIState(
+                    migratePlayerAIDialoguesState(
+                      migrateClubPresidentState(
+                        migrateAutonomousMarketState(
+                          migrateBehavioralSystemState(withMinSquads),
+                        ),
                       ),
                     ),
                   ),

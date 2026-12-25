@@ -51,6 +51,10 @@ import {
   advanceLivingUniverseRound,
   finalizeLivingUniverseSeasonRollover,
 } from './livingUniverseEngine';
+import {
+  advanceNationalTeamsSeason,
+  initializeNationalTeamsState,
+} from './nationalTeamEngine';
 import { clamp } from './deterministicRng';
 import {
   advancePlayerInjuryRecovery,
@@ -310,15 +314,17 @@ export function createNewGameState(
   baseState.proposals = generateRoundProposals(baseState);
   baseState.conversations = createInitialConversations(baseState);
   baseState.newsFeed = createInitialNewsFeed(baseState);
-  return ensureStaffMarketState(
-    ensureFinancialGovernanceFields(
-      migrateGovernanceState(
-        migratePressAIState(
-          migrateStaffAIState(
-            migratePlayerAIDialoguesState(
-              migrateClubPresidentState(
-                initializeAutonomousMarketState(
-                  initializeBehavioralSystem(initializeFootballEcosystem(baseState)),
+  return initializeNationalTeamsState(
+    ensureStaffMarketState(
+      ensureFinancialGovernanceFields(
+        migrateGovernanceState(
+          migratePressAIState(
+            migrateStaffAIState(
+              migratePlayerAIDialoguesState(
+                migrateClubPresidentState(
+                  initializeAutonomousMarketState(
+                    initializeBehavioralSystem(initializeFootballEcosystem(baseState)),
+                  ),
                 ),
               ),
             ),
@@ -1344,7 +1350,7 @@ export function startNextSeason(state: GameState): GameState {
     userPromoted,
   });
   const afterBehaviorSeason = advanceBehavioralSeason(afterNegs, state.season, nextSeasonNum);
-  return refreshStaffMarket(
+  const refreshed = refreshStaffMarket(
     ensureFinancialGovernanceFields(
       migrateGovernanceState(
         migratePressAIState(
@@ -1359,4 +1365,5 @@ export function startNextSeason(state: GameState): GameState {
       ),
     ),
   );
+  return advanceNationalTeamsSeason(refreshed, state.season, nextSeasonNum);
 }
