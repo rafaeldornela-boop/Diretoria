@@ -543,3 +543,116 @@ test('10. Persistência após salvar e carregar o jogo (incluindo compatibilidad
   assert.ok(Array.isArray(migratedLegacy.pressAI!.pendingRepercussions));
   assert.ok(Array.isArray(migratedLegacy.pressAI!.correctionHistory));
 });
+
+test('11. Sondagem sem confirmação em applyNewsRepercussionOnCharacters não altera moral nem cria memória factual', () => {
+  let state = createBaseState();
+  const targetPlayer = Object.values(state.players).find(
+    (p) => p.clubId === state.userClubId && p.behavior,
+  ) || Object.values(state.players).find((p) => p.clubId === state.userClubId)!;
+  const initialMorale = targetPlayer.morale;
+  const initialCoachTrust = state.owner.coach.trust ?? 76;
+  const initialMemories = [...(targetPlayer.behavior?.memories || [])];
+
+  // Article without editorialKind/verificationStatus/verifiedEventRef describing an unconfirmed inquiry
+  const inquiryArticle: NewsArticle = {
+    id: `news_mkt_inquiry_iso_${state.season}_${state.currentRound}_${targetPlayer.id}`,
+    season: state.season,
+    round: state.currentRound,
+    dayLabel: 'T1 · Sem. 1',
+    category: 'mercado',
+    outlet: 'Portal Mercado FC',
+    headline: `Sondagem por destaque: clube rival observa ${targetPlayer.name}`,
+    summary: `As boas atuações de ${targetPlayer.name} despertam interesse, sem proposta oficial registrada.`,
+    relatedClubId: state.userClubId,
+    relatedPlayerId: targetPlayer.id,
+  };
+
+  assert.equal(resolveArticleVerificationStatus(inquiryArticle), 'especulacao');
+
+  state = { ...state, newsFeed: [inquiryArticle, ...state.newsFeed] };
+  const reactRes = applyNewsRepercussionOnCharacters(state, inquiryArticle);
+
+  // Must NOT alter player morale, coach trust, or create any factual memory
+  assert.equal(reactRes.state.players[targetPlayer.id].morale, initialMorale);
+  assert.equal(reactRes.state.owner.coach.trust ?? 76, initialCoachTrust);
+  assert.deepEqual(reactRes.state.players[targetPlayer.id].behavior?.memories || [], initialMemories);
+  assert.equal(
+    (reactRes.state.players[targetPlayer.id].behavior?.memories || []).some(
+      (m) => m.id === `pmem_news_${inquiryArticle.id}_${targetPlayer.id}`,
+    ),
+    false,
+    'Unconfirmed inquiry must NOT create a factual memory entry',
+  );
+});
+
+test('12. Negações comuns em português mantêm sondagem como especulação sem afetar negócios confirmados', () => {
+  const state = createBaseState();
+  const baseArticle = {
+    season: state.season,
+    round: state.currentRound,
+    dayLabel: 'T1 · Sem. 1',
+    category: 'mercado' as const,
+    outlet: 'Portal Mercado FC' as const,
+    relatedClubId: state.userClubId,
+  };
+
+  const negatedPhrases = [
+    'sem proposta oficial',
+    'sem qualquer proposta oficial',
+    'não há proposta oficial',
+    'não existe proposta oficial',
+    'não houve proposta oficial',
+    'sem negociação avançada',
+    'não há negociação avançada',
+    'não existe negociação avançada',
+    'não houve negociação avançada',
+    'sem transferência concluída',
+    'não há transferência concluída',
+    'não existe transferência concluída',
+    'não houve transferência concluída',
+  ];
+
+  for (let i = 0; i < negatedPhrases.length; i++) {
+    const phrase = negatedPhrases[i];
+    const art: NewsArticle = {
+      ...baseArticle,
+      id: `news_mkt_neg_${i}`,
+      headline: `Sondagem: clube rival monitora atacante do elenco`,
+      summary: `Interesse de bastidores, ${phrase} até o momento.`,
+    };
+    assert.equal(
+      resolveArticleVerificationStatus(art),
+      'especulacao',
+      `Expected '${phrase}' to remain 'especulacao'`,
+    );
+  }
+
+  const confirmedDeals: NewsArticle[] = [
+    {
+      ...baseArticle,
+      id: 'news_mkt_conf_1',
+      headline: 'Proposta oficial enviada por atacante',
+      summary: 'Diretoria formalizou proposta oficial pelo jogador.',
+    },
+    {
+      ...baseArticle,
+      id: 'news_mkt_conf_2',
+      headline: 'Negociação avançada por meia',
+      summary: 'Clubes estão em negociação avançada e ajustam últimos detalhes.',
+    },
+    {
+      ...baseArticle,
+      id: 'news_mkt_conf_3',
+      headline: 'Transferência concluída entre clubes',
+      summary: 'Operação fechada e transferência concluída com sucesso.',
+    },
+  ];
+
+  for (const art of confirmedDeals) {
+    assert.equal(
+      resolveArticleVerificationStatus(art),
+      'fato_confirmado',
+      `Expected confirmed deal '${art.headline}' to stay 'fato_confirmado'`,
+    );
+  }
+});

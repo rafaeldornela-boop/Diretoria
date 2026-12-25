@@ -828,6 +828,21 @@ describe('livingUniverseEngine (Etapa 3.3 + 5.1)', () => {
         a.relatedClubId === buyerId,
     );
     assert.equal(buyerPrimary.length, 1, 'Buyer primary article must not be duplicated');
+
+    const sellerCoverage = nextBuyerSeller.newsFeed.filter(
+      (a) =>
+        a.relatedPlayerId === 'p_rumor_deal' &&
+        a.relatedClubId === sellerId &&
+        a.verifiedEventRef === moveId,
+    );
+    assert.ok(
+      sellerCoverage.length >= 1,
+      'Seller coverage must still be generated and linked to the same verifiedEventRef when buyer primary exists',
+    );
+    assert.ok(
+      sellerCoverage.some((a) => a.outlet === 'Folha Regional'),
+      'Seller coverage should be published by Folha Regional when Portal Mercado FC already covered the buyer',
+    );
   });
 
   it('13. Rollover idempotency (Item G): running finalizeLivingUniverseSeasonRollover twice produces identical state', () => {

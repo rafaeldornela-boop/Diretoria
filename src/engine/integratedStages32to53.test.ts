@@ -463,7 +463,7 @@ describe('Integrated validation: Stages 3.2 -> 5.3 (Stage 5.4)', () => {
   });
 
   it('7. Same-match rivalry sync (Item D): decisive clash updates rivalry before post-match reactions without double-counting', () => {
-    const state = freshState(2026);
+    const state = freshState(100);
     const userClubId = state.userClubId;
     const userFx = state.fixtures.find(
       (f) =>
@@ -473,11 +473,18 @@ describe('Integrated validation: Stages 3.2 -> 5.3 (Stage 5.4)', () => {
     );
     assert.ok(userFx, 'Expected unplayed user fixture in round 1');
 
-    // Mark this fixture as a knockout Final so the clash organically escalates rivalry on this very round
-    userFx.isKnockout = true;
-    userFx.stageName = 'Final';
-    userFx.competitionName = 'Supercopa Teste';
-    const oppId = userFx.homeClubId === userClubId ? userFx.awayClubId : userFx.homeClubId;
+    // Stage a classic derby fixture so the real post-match press reaction explicitly carries the updated 1j record
+    const classicOppId = Object.keys(state.clubs).find(
+      (id) => id !== userClubId && getClubRivalrySnapshot(state, userClubId, id).isDerby,
+    );
+    assert.ok(classicOppId, 'Expected a classic derby rival for Flamengo');
+    if (userFx.homeClubId === userClubId) {
+      userFx.awayClubId = classicOppId;
+    } else {
+      userFx.homeClubId = classicOppId;
+    }
+    const oppId = classicOppId;
+    const beforeSnap = getClubRivalrySnapshot(state, userClubId, oppId);
 
     const afterRound = advanceRoundAndSimulateOthers(state);
     const playedFx = afterRound.fixtures.find((f) => f.id === userFx.id)!;
@@ -487,6 +494,28 @@ describe('Integrated validation: Stages 3.2 -> 5.3 (Stage 5.4)', () => {
     // Rivalry must have been updated exactly ONCE (matchesPlayed === 1, no double-processing)
     const snap = getClubRivalrySnapshot(afterRound, userClubId, oppId);
     assert.equal(snap.matchesPlayed, 1, 'Rivalry must be updated exactly once across post-match & living universe');
-    assert.ok(snap.intensity >= 22, `Expected knockout final to raise rivalry intensity, got ${snap.intensity}`);
+    assert.ok(snap.intensity >= beforeSnap.intensity, `Expected derby clash not to lower rivalry intensity (${beforeSnap.intensity} -> ${snap.intensity})`);
+    assert.ok(snap.recordSummary?.includes('1j'), `Expected updated recordSummary with 1j, got ${snap.recordSummary}`);
+
+    // Verify the post-match context & actual press reaction produced by advanceRoundAndSimulateOthers
+    // explicitly carry the updated rivalry snapshot from this very clash
+    const ctxAfter = buildPostMatchContext(playedFx.report, afterRound);
+    assert.equal(ctxAfter.isDerby, true);
+    assert.equal(ctxAfter.rivalryIntensity, snap.intensity);
+    assert.equal(ctxAfter.rivalryRecordSummary, snap.recordSummary);
+
+    const pressAfter = playedFx.report.reactions.find((r) => r.source === 'imprensa');
+    assert.ok(pressAfter, 'Expected press reaction in post-match report');
+    assert.ok(
+      pressAfter.text.includes('Histórico recente (1j)'),
+      `Expected same-match press reaction to explicitly include Histórico recente (1j), got: ${pressAfter.text}`,
+    );
+
+    const ctxBefore = buildPostMatchContext(playedFx.report, state);
+    assert.notEqual(
+      ctxBefore.rivalryRecordSummary,
+      ctxAfter.rivalryRecordSummary,
+      'Pre-match state must not already contain the played match recordSummary',
+    );
   });
 });

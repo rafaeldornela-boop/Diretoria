@@ -218,7 +218,12 @@ export function getEffectiveOutletCredibility(
 
 function isUnconfirmedMarketInquiry(article: NewsArticle): boolean {
   if (article.category !== 'mercado' || article.verifiedEventRef) return false;
-  const text = `${article.headline} ${article.summary}`.toLowerCase();
+  const text = `${article.headline} ${article.summary}`
+    .toLowerCase()
+    .replace(
+      /(?:^|[\s,.;:(])(?:sem(?:\s+(?:qualquer|nenhuma|nenhum|uma|um))?|nenhuma|n[aã]o\s+(?:h[aá]|existe|houve|tem)(?:\s+(?:qualquer|nenhuma|nenhum|uma|um))?)\s+(?:proposta\s+(?:oficial|formal)|negocia[cç][aã]o\s+avan[cç]ada|transfer[eê]ncia\s+conclu[ií]da)/g,
+      ' ',
+    );
   const hasConfirmedDealCue =
     /(proposta oficial|proposta formal|negociação avançada|mercado fechado|venda oficial|anuncia|contrata|assinou|transferência concluída|empréstimo concluído|renova)/.test(
       text,

@@ -1323,10 +1323,6 @@ export function advanceLivingUniverseRound(
             consequences: sellerConsequences,
           };
           pushEvent(saleEvent);
-          // For club-to-club transfers, keep editorial feed single-source by letting the primary event drive press coverage
-          if (isClubToClub && toClub) {
-            publishedSet.add(sellEvId);
-          }
         }
       }
       continue;
@@ -1931,10 +1927,25 @@ export function advanceLivingUniverseRound(
 
   for (const ev of rankedEvents) {
     if (articlesBudget <= 0) break;
-    const primaryOutlet = choosePrimaryOutletForEvent(ev);
+    let primaryOutlet = choosePrimaryOutletForEvent(ev);
     const alreadyCoveredByPrimary = hasExistingPrimaryMarketArticle(ev, generatedArticles);
 
     if (!alreadyCoveredByPrimary) {
+      const moveId = typeof ev.metrics?.moveId === 'string' ? ev.metrics.moveId : undefined;
+      if (
+        ev.kind === 'venda_relevante' &&
+        moveId &&
+        [...existingRoundFeed, ...generatedArticles].some(
+          (a) =>
+            a.category === 'mercado' &&
+            !isSpeculativeOrDenied(a) &&
+            (a.verifiedEventRef === moveId || a.id === `news_mkt_${moveId}`) &&
+            a.outlet === primaryOutlet &&
+            a.relatedClubId !== ev.clubId,
+        )
+      ) {
+        primaryOutlet = 'Folha Regional';
+      }
       generatedArticles.push(composeArticleByOutlet(ev, primaryOutlet, false, dayOffset++));
       articlesBudget -= 1;
     }
