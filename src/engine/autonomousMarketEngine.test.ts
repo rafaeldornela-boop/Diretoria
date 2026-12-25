@@ -15,6 +15,8 @@ import {
   migrateAutonomousMarketState,
   respondToIncomingOffer,
   respondToMarketAgentPitch,
+  runSeasonalAutonomousMarketCycle,
+  type AutonomousMarketDiagnostics,
 } from './autonomousMarketEngine';
 import { validateNegotiationEligibility } from './negotiationEngine';
 import { executeLoanAgreement, getDefaultLoanOfferTerms } from './loanEngine';
@@ -560,3 +562,175 @@ describe('Autonomous Transfer Market — Multi-Round World Autonomy & Invariants
     );
   });
 });
+
+describe('Autonomous Transfer Market — Etapa A.2 Matchmaking, Loans & Diagnostics', () => {
+  it('emits in-memory diagnostics with all seven rejection keys without persisting them in GameState', () => {
+    const state = createFixtureState(7711);
+    let captured: AutonomousMarketDiagnostics | null = null;
+    const aiClubCount = Object.keys(state.clubs).filter((cid) => cid !== state.userClubId).length;
+
+    const after = advanceAutonomousMarketRound(state, 1, {
+      clubsPerPass: aiClubCount,
+      maxAiTransfers: 6,
+      maxAiLoans: 4,
+      maxFreeSignings: 2,
+      onDiagnostics: (diag) => {
+        captured = diag;
+      },
+    });
+
+    assert.ok(captured, 'onDiagnostics callback should be called during open window');
+    const d = captured!;
+    for (const key of [
+      'sportingMismatch',
+      'priceOrBudget',
+      'playerUnavailable',
+      'ownerRefusal',
+      'playerRefusal',
+      'squadOrGoalkeeperConstraint',
+      'wageConditions',
+      'transfersExecuted',
+      'loansExecuted',
+    ] as const) {
+      assert.equal(typeof d[key], 'number', `Diagnostic key ${key} must be a number`);
+      assert.ok(d[key] >= 0, `Diagnostic key ${key} must be non-negative`);
+    }
+    assert.equal(
+      'diagnostics' in (after.autonomousMarket as unknown as Record<string, unknown>),
+      false,
+      'Diagnostics must stay in memory and never be persisted in GameState',
+    );
+  });
+
+  it('prevents redundant moves in the same sector while allowing distinct-sector operations and preserving 92 clubs', () => {
+    const state = createFixtureState(9901);
+    const aiClubCount = Object.keys(state.clubs).filter((cid) => cid !== state.userClubId).length;
+    let captured: AutonomousMarketDiagnostics | null = null;
+
+    const after = advanceAutonomousMarketRound(state, 1, {
+      clubsPerPass: aiClubCount,
+      maxAiTransfers: 10,
+      maxAiLoans: 6,
+      maxFreeSignings: 2,
+      onDiagnostics: (diag) => {
+        captured = diag;
+      },
+    });
+
+    assert.ok(captured);
+    const newMoves = after.autonomousMarket!.moves.filter(
+      (m) => m.season === after.season && m.round === after.currentRound && !m.involvesUser && m.kind !== 'livre',
+    );
+    const sectorsByClub = new Map<string, Set<string>>();
+    for (const mv of newMoves) {
+      if (!mv.toClubId) continue;
+      const set = sectorsByClub.get(mv.toClubId) ?? new Set<string>();
+      const sector =
+        mv.playerPosition === 'GOL'
+          ? 'GOL'
+          : mv.playerPosition === 'ZAG'
+            ? 'ZAG'
+            : mv.playerPosition === 'LD' || mv.playerPosition === 'LE'
+              ? 'LAT'
+              : mv.playerPosition === 'VOL' || mv.playerPosition === 'MC' || mv.playerPosition === 'MEI'
+                ? 'MEIO'
+                : 'ATA';
+      assert.equal(
+        set.has(sector),
+        false,
+        `Club ${mv.toClubId} should not make two redundant moves in sector ${sector} in the same pass`,
+      );
+      set.add(sector);
+      sectorsByClub.set(mv.toClubId, set);
+    }
+
+    assert.equal(Object.keys(after.clubs).length, 92, 'All 92 clubs must remain intact');
+    for (const club of Object.values(after.clubs)) {
+      const seniors = Object.values(after.players).filter(
+        (p) => p.clubId === club.id && isSeniorSquadPlayer(p),
+      );
+      assert.ok(
+        seniors.length >= MIN_PROFESSIONAL_SQUAD_SIZE,
+        `${club.name} dropped below minimum squad size (${seniors.length})`,
+      );
+    }
+  });
+
+  it('allows autonomous loans for players over 23 years old when sporting and wage conditions fit', () => {
+    const base = createFixtureState(5151);
+    const seller = Object.values(base.clubs).find(
+      (c) => c.id !== base.userClubId && c.reputation >= 80,
+    )!;
+    const buyer = Object.values(base.clubs).find(
+      (c) => c.id !== base.userClubId && c.id !== seller.id && c.reputation <= 70,
+    )!;
+
+    // Give seller an extra non-starter veteran (age 27) with affordable wage
+    const template = Object.values(base.players).find(
+      (p) => p.clubId === seller.id && isSeniorSquadPlayer(p) && p.position === 'MC',
+    )!;
+    const veteranId = 'test_loan_vet_27';
+    const working: GameState = {
+      ...base,
+      clubs: {
+        ...base.clubs,
+        [buyer.id]: {
+          ...buyer,
+          balance: Math.max(buyer.balance, 10_000_000),
+          transferBudget: Math.max(buyer.transferBudget, 2_000_000),
+        },
+      },
+      players: {
+        ...base.players,
+        [veteranId]: {
+          ...template,
+          id: veteranId,
+          name: 'Veterano Emprestável',
+          age: 27,
+          overall: buyer.reputation + 1,
+          potential: buyer.reputation + 1,
+          wage: 20_000,
+          contractYears: 2,
+          activeLoan: null,
+          isTransferListed: true,
+        },
+      },
+    };
+
+    const terms = getDefaultLoanOfferTerms(working, working.players[veteranId], 'out', 'simples', buyer.id);
+    const res = executeLoanAgreement({
+      state: working,
+      playerId: veteranId,
+      targetClubId: buyer.id,
+      terms: { ...terms, loanFee: 0, wageSharePct: 0.65 },
+    });
+    assert.equal(res.ok, true, `Expected over-23 loan to succeed via executeLoanAgreement: ${res.message}`);
+    assert.equal(res.state.players[veteranId].activeLoan?.loanClubId, buyer.id);
+
+    // Also verify willingness works for a 27yo non-starter getting guaranteed minutes
+    const willing = evaluatePlayerTransferWillingness({
+      state: working,
+      player: working.players[veteranId],
+      destinationClub: working.clubs[buyer.id],
+      offeredWage: 20_000,
+      contractYears: 1,
+      expectedStarter: true,
+      isLoan: true,
+    });
+    assert.equal(typeof willing.willing, 'boolean');
+    assert.ok(willing.reason.length > 0);
+  });
+
+  it('produces deterministic results across identical worldSeeds in seasonal cycle', () => {
+    const s1 = createFixtureState(202612);
+    const s2 = createFixtureState(202612);
+
+    const out1 = runSeasonalAutonomousMarketCycle(s1);
+    const out2 = runSeasonalAutonomousMarketCycle(s2);
+
+    const moves1 = out1.autonomousMarket!.moves.map((m) => `${m.kind}:${m.playerId}:${m.toClubId}:${m.agreedFee}`);
+    const moves2 = out2.autonomousMarket!.moves.map((m) => `${m.kind}:${m.playerId}:${m.toClubId}:${m.agreedFee}`);
+    assert.deepEqual(moves1, moves2, 'Seasonal market cycle must be strictly deterministic for the same worldSeed');
+  });
+});
+

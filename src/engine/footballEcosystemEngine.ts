@@ -2616,8 +2616,12 @@ export function runAnnualFootballEcosystemCycle(
     }
   }
 
-  // Step C4: AI-to-AI Transfer Window (strictly respects squad floors >= 32 and >= 2 GK, zero-sum finances)
-  let workingState: GameState = {
+  // Step C4/C5 (Consolidated): AI-to-AI transfers and loans are now orchestrated exclusively
+  // by autonomousMarketEngine.ts (advanceAutonomousMarketSeason / advanceAutonomousMarketRound),
+  // using applyPermanentTransferWithEcosystem() and executeLoanAgreement().
+  // Here we only preserve the workingState container and derive finished-season chronicle stats
+  // from the single source of truth in state.autonomousMarket.moves.
+  const workingState: GameState = {
     ...baseState,
     clubs: nextClubs,
     players: nextPlayers,
@@ -2625,280 +2629,32 @@ export function runAnnualFootballEcosystemCycle(
     ecosystem: eco,
   };
 
-  const transferCandidates = activeSeniorsList
-    .map((p) => workingState.players[p.id])
-    .filter(
-      (p) =>
-        p.clubId &&
-        p.clubId !== baseState.userClubId &&
-        !p.activeLoan &&
-        p.promotedSeason !== nextSeason &&
-        p.age >= 18 &&
-        p.age <= 30 &&
-        (p.isTransferListed || (p.marketInterestClubIds?.length ?? 0) > 0 || p.contractYears <= 1),
-    )
-    .sort((a, b) => b.overall - a.overall || a.id.localeCompare(b.id));
-
+  const finishedSeasonMoves = (baseState.autonomousMarket?.moves || []).filter(
+    (m) => m.season === finishedSeason && !m.involvesUser,
+  );
   let windowTransfersCount = 0;
-  let windowTransferVolume = 0;
-  let windowSolidarityPaid = 0;
-  let topWindowTransfer: { name: string; from: string; to: string; fee: number } | null = null;
-  const maxAiTransfers = 42;
-
-  for (const target of transferCandidates) {
-    if (windowTransfersCount >= maxAiTransfers) break;
-    if (rng() > 0.62) continue;
-
-    const currentSeller = workingState.clubs[target.clubId!];
-    if (!currentSeller) continue;
-    const sellerSquad = seniorByClub.get(currentSeller.id) || [];
-    if (sellerSquad.length <= MIN_PROFESSIONAL_SQUAD_SIZE) continue;
-    if (
-      !canClubReleaseSeniorPlayer(sellerSquad, target, workingState.currentRound, nextSeason)
-        .allowed
-    ) {
-      continue;
-    }
-    if (
-      !evaluateGoalkeeperProtectionAfterMove({
-        currentSquad: sellerSquad,
-        outgoingPlayer: target,
-        currentRound: workingState.currentRound,
-        currentSeason: nextSeason,
-        requirePreferredDepth: true,
-      }).allowed
-    ) {
-      continue;
-    }
-
-    // Small clubs willingly sell valuable stars to larger budgets to fund sustainable growth
-    const stepUpWillingness =
-      currentSeller.reputation < 75 && target.overall >= currentSeller.reputation + 2;
-    if (!target.isTransferListed && !stepUpWillingness && target.contractYears > 1 && rng() > 0.45) {
-      continue;
-    }
-
-    // Select compatible AI buyer (prefer higher reputation clubs with budget & squad size < MAX_AI_SQUAD_FOR_BUY = 37)
-    const potentialBuyerIds =
-      target.marketInterestClubIds && target.marketInterestClubIds.length > 0
-        ? target.marketInterestClubIds
-        : [];
-    let pickedBuyer: Club | null = null;
-
-    for (const bid of potentialBuyerIds) {
-      const bClub = workingState.clubs[bid];
-      const bSquad = seniorByClub.get(bid) || [];
-      if (
-        bClub &&
-        bClub.id !== currentSeller.id &&
-        bClub.id !== baseState.userClubId &&
-        bSquad.length < MAX_AI_SQUAD_FOR_BUY &&
-        bClub.transferBudget >= Math.max(250_000, target.marketValue * 0.78) &&
-        bClub.balance >= target.marketValue * 0.95 &&
-        (bClub.reputation >= currentSeller.reputation - 2 || target.isTransferListed)
-      ) {
-        pickedBuyer = bClub;
-        break;
-      }
-    }
-
-    if (!pickedBuyer) {
-      const fallbackIdx = Math.floor(rng() * buyersSorted.length);
-      for (let step = 0; step < Math.min(10, buyersSorted.length); step++) {
-        const cand = buyersSorted[(fallbackIdx + step) % buyersSorted.length];
-        const bClub = workingState.clubs[cand.id];
-        const bSquad = seniorByClub.get(cand.id) || [];
-        if (
-          bClub &&
-          bClub.id !== currentSeller.id &&
-          bClub.id !== baseState.userClubId &&
-          bSquad.length < MAX_AI_SQUAD_FOR_BUY - 1 &&
-          bClub.reputation >= currentSeller.reputation &&
-          bClub.transferBudget >= Math.max(250_000, target.marketValue * 0.78) &&
-          bClub.balance >= target.marketValue * 0.95 &&
-          target.overall >= bClub.reputation - 8
-        ) {
-          pickedBuyer = bClub;
-          break;
-        }
-      }
-    }
-
-    if (!pickedBuyer) continue;
-
-    const leagueTier = leagueById[currentSeller.leagueId]?.tier ?? 2;
-    const clubFormRep =
-      workingState.ecosystem?.clubFormationStats[currentSeller.id]?.formativeReputation ?? 60;
-    const ecoPrice = computeEcosystemMarketValue({
-      player: target,
-      club: currentSeller,
-      leagueTier,
-      season: nextSeason,
-      worldSeed,
-      interestCount: target.marketInterestClubIds?.length ?? 1,
-      clubFormationReputation: clubFormRep,
-    });
-    const negotiationMult = target.isTransferListed ? 0.92 : 1.02 + rng() * 0.16;
-    const agreedFee = Math.min(
-      Math.round((ecoPrice * negotiationMult) / 50_000) * 50_000,
-      Math.floor(pickedBuyer.transferBudget * 0.85),
-    );
-    if (agreedFee < 150_000 || agreedFee > pickedBuyer.balance * 0.75) continue;
-
-    const newWage = Math.max(
-      calculateWeeklyWage(target.overall),
-      Math.round(target.wage * (pickedBuyer.reputation > currentSeller.reputation ? 1.15 : 1.0)),
-    );
-
-    const res = applyPermanentTransferWithEcosystem({
-      state: workingState,
-      playerId: target.id,
-      buyingClubId: pickedBuyer.id,
-      fee: agreedFee,
-      newWage,
-      contractYears: target.age <= 24 ? 4 : 3,
-      rebuildSellerLineup: false,
-      addToBuyerBenchIfRoom: false,
-      mutateStateInPlace: true,
-    });
-    workingState = res.state;
-
-    // Update O(1) squad arrays & mark clubs for final lineup rebuild
-    const movedPlayer = workingState.players[target.id];
-    const oldArr = seniorByClub.get(currentSeller.id);
-    if (oldArr) {
-      const idx = oldArr.findIndex((x) => x.id === target.id);
-      if (idx >= 0) oldArr.splice(idx, 1);
-    }
-    const newArr = seniorByClub.get(pickedBuyer.id);
-    if (newArr && movedPlayer) newArr.push(movedPlayer);
-
-    modifiedLineupClubs.add(currentSeller.id);
-    modifiedLineupClubs.add(pickedBuyer.id);
-    windowTransfersCount += 1;
-    windowTransferVolume += agreedFee;
-    windowSolidarityPaid += res.solidarityPaid;
-
-    if (!topWindowTransfer || agreedFee > topWindowTransfer.fee) {
-      topWindowTransfer = {
-        name: target.name,
-        from: currentSeller.shortName,
-        to: pickedBuyer.shortName,
-        fee: agreedFee,
-      };
-    }
-  }
-
-  // Step C5: AI-to-AI Youth/Reserve Loans (big/deep clubs lending 18-21yo talents to lower-tier clubs)
   let windowLoansCount = 0;
-  const maxAiLoans = 22;
-  const loanReceivers = sortedAiClubIds
-    .map((cid) => workingState.clubs[cid])
-    .filter((c) => {
-      const sq = seniorByClub.get(c.id) || [];
-      return (
-        c.reputation <= 76 &&
-        sq.length >= MIN_PROFESSIONAL_SQUAD_SIZE &&
-        sq.length <= MAX_AI_SQUAD_FOR_LOAN_RECEIVER &&
-        !sq.some((x) => x.activeLoan)
-      );
-    })
-    .sort((a, b) => a.reputation - b.reputation || a.id.localeCompare(b.id));
-
-  if (loanReceivers.length > 0) {
-    for (const cid of sortedAiClubIds) {
-      if (windowLoansCount >= maxAiLoans) break;
-      const club = workingState.clubs[cid];
-      if (club.reputation < 74) continue;
-      const squad = seniorByClub.get(cid) || [];
-      if (squad.length <= MIN_PROFESSIONAL_SQUAD_SIZE) continue;
-
-      const sortedByOvr = [...squad].sort((a, b) => b.overall - a.overall);
-      const protectedCoreIds = new Set(sortedByOvr.slice(0, 14).map((p) => p.id));
-      const candidates = squad
-        .filter(
-          (p) =>
-            !p.activeLoan &&
-            !(p.loanHistory || []).some((h) => h.endSeason === finishedSeason) &&
-            !protectedCoreIds.has(p.id) &&
-            p.promotedSeason !== nextSeason &&
-            p.position !== 'GOL' &&
-            p.age >= 18 &&
-            p.age <= 21 &&
-            p.overall < club.reputation - 3 &&
-            canClubReleaseSeniorPlayer(squad, p, workingState.currentRound, nextSeason).allowed,
-        )
-        .sort((a, b) => b.overall - a.overall);
-
-      if (candidates.length === 0) continue;
-      const loanee = candidates[0];
-      const recv =
-        loanReceivers.find((r) => {
-          const rSquad = seniorByClub.get(r.id) || [];
-          return (
-            r.id !== club.id &&
-            r.reputation < club.reputation - 4 &&
-            rSquad.length < MAX_PROFESSIONAL_SQUAD_FOR_LOAN &&
-            !rSquad.some((x) => x.activeLoan) &&
-            loanee.overall >= r.reputation - 10
-          );
-        }) || null;
-      if (!recv) continue;
-
-      const ecoRef = workingState.ecosystem!;
-      const loanEvt: PlayerTransferEvent = {
-        id: makeEcoId(ecoRef, 'tr_ailoan'),
-        season: nextSeason,
-        round: 1,
-        type: 'emprestimo',
-        fromClubId: club.id,
-        fromClubName: club.name,
-        toClubId: recv.id,
-        toClubName: recv.name,
-        fee: 0,
-        isInternational: club.country !== recv.country,
-        solidarityDistributed: 0,
-      };
-      const loanedP: Player = {
-        ...workingState.players[loanee.id],
-        clubId: recv.id,
-        activeLoan: {
-          originClubId: club.id,
-          originClubName: club.name,
-          loanClubId: recv.id,
-          loanClubName: recv.name,
-          startSeason: nextSeason,
-          endSeason: nextSeason,
-          wageSharePct: 0.65,
-        },
-        transferHistory: appendTransferEvent(
-          workingState.players[loanee.id].transferHistory,
-          loanEvt,
-        ),
-        careerMilestones: appendCareerMilestone(
-          workingState.players[loanee.id].careerMilestones,
-          {
-            id: `ms_ailoan_${nextSeason}_${loanee.id}`,
-            season: nextSeason,
-            kind: 'emprestimo',
-            title: `Emprestado ao ${recv.shortName}`,
-            detail: `Buscando minutos no ${recv.name} antes de retornar ao ${club.shortName}.`,
-            clubId: recv.id,
-            clubName: recv.name,
-          },
-        ),
-      };
-
-      workingState.players[loanee.id] = loanedP;
-      const idx = squad.findIndex((x) => x.id === loanee.id);
-      if (idx >= 0) squad.splice(idx, 1);
-      const recvArr = seniorByClub.get(recv.id);
-      if (recvArr) recvArr.push(loanedP);
-      modifiedLineupClubs.add(club.id);
-      modifiedLineupClubs.add(recv.id);
+  let windowTransferVolume = 0;
+  let topWindowTransfer: { name: string; from: string; to: string; fee: number } | null = null;
+  for (const mv of finishedSeasonMoves) {
+    if (mv.kind === 'emprestimo') {
       windowLoansCount += 1;
+    } else if (mv.kind === 'compra') {
+      windowTransfersCount += 1;
+      windowTransferVolume += mv.agreedFee;
+      if (!topWindowTransfer || mv.agreedFee > topWindowTransfer.fee) {
+        topWindowTransfer = {
+          name: mv.playerName,
+          from: mv.fromClubName,
+          to: mv.toClubName,
+          fee: mv.agreedFee,
+        };
+      }
     }
   }
+  const windowSolidarityPaid = eco.compensationLedger
+    .filter((entry) => entry.season === finishedSeason && entry.mechanism === 'solidariedade')
+    .reduce((sum, entry) => sum + entry.amount, 0);
 
   // Step C6: Small/Medium AI Club Organic Reinvestment & Sustainable Transfer Budget Calibration
   const finalClubs = workingState.clubs;

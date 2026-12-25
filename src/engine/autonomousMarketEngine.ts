@@ -602,9 +602,14 @@ export function evaluatePlayerTransferWillingness(params: {
     }
   }
 
-  // Strong loyalty anchors happy players at their current club
+  // Strong loyalty anchors happy players at their current club,
+  // unless a clearly superior sporting + financial step-up arrives.
+  const isMajorStepUp = repDelta >= 4 && wageRatio >= 1.15 && expectedStarter;
   if (loyalty >= 74 && player.morale >= 68 && !player.transferRequested && !player.isTransferListed) {
-    score -= 12;
+    score -= isMajorStepUp ? 4 : 12;
+  }
+  if (!currentlyStarter && expectedStarter) {
+    score += player.age <= 24 ? 8 : 5;
   }
   if (player.morale <= 48) {
     score += 10;
@@ -618,8 +623,8 @@ export function evaluatePlayerTransferWillingness(params: {
     score -= 14;
   }
 
-  const threshold = player.transferRequested ? 44 : 56;
-  const willing = score >= threshold && wageRatio >= (isLoan ? 0.9 : 0.85);
+  const threshold = player.transferRequested ? 44 : 54;
+  const willing = score >= threshold && wageRatio >= (isLoan ? 0.88 : 0.85);
 
   let reason =
     personalMods.transferOutWillingnessDelta >= 6 && personalMods.contextualNote
@@ -1415,9 +1420,37 @@ function runAutonomousMarketBootstrap(state: GameState): GameState {
  * Advances the entire autonomous transfer market along with the calendar round.
  * Runs cleanly whether or not the user ever opens TransfersView.
  */
+export interface AutonomousMarketDiagnostics {
+  sportingMismatch: number;
+  priceOrBudget: number;
+  playerUnavailable: number;
+  ownerRefusal: number;
+  playerRefusal: number;
+  squadOrGoalkeeperConstraint: number;
+  wageConditions: number;
+  transfersExecuted: number;
+  loansExecuted: number;
+}
+
+export interface AutonomousMarketRoundOptions {
+  /** Override the number of AI clubs scanned in this pass (defaults to 18 open / 10 closed). */
+  clubsPerPass?: number;
+  /** Override the max AI-to-AI permanent transfers executed in this pass (defaults to 4 open / 0 closed). */
+  maxAiTransfers?: number;
+  /** Override the max AI-to-AI loans executed in this pass (defaults to 2 open / 0 closed). */
+  maxAiLoans?: number;
+  /** Override the max free-agent signings executed in this pass (defaults to 2 open / 1 closed). */
+  maxFreeSignings?: number;
+  /** Deterministic seed offset used when running multiple seasonal passes for the same opening round. */
+  passSeedOffset?: number;
+  /** Optional lightweight diagnostic callback populated in memory (never persisted). */
+  onDiagnostics?: (diag: AutonomousMarketDiagnostics) => void;
+}
+
 export function advanceAutonomousMarketRound(
   state: GameState,
   completedRound: number,
+  options?: AutonomousMarketRoundOptions,
 ): GameState {
   let working = migrateNegotiationState(migrateAutonomousMarketState(state));
   const market = working.autonomousMarket!;
@@ -1435,6 +1468,7 @@ export function advanceAutonomousMarketRound(
     (working.worldSeed ?? DEFAULT_WORLD_SEED) +
       working.season * 13_337 +
       completedRound * 419 +
+      (options?.passSeedOffset ?? 0) * 997 +
       71,
   );
 
@@ -1593,7 +1627,7 @@ export function advanceAutonomousMarketRound(
   const allAiClubIds = Object.keys(working.clubs)
     .filter((cid) => cid !== working.userClubId)
     .sort();
-  const clubsPerRound = winStatus.isOpen ? 18 : 10;
+  const clubsPerRound = options?.clubsPerPass ?? (winStatus.isOpen ? 18 : 10);
   const startOffset = ((working.season * 31 + completedRound * 7) * 5) % Math.max(1, allAiClubIds.length);
   const activeSliceClubIds: string[] = [];
   for (let i = 0; i < Math.min(clubsPerRound, allAiClubIds.length); i++) {
@@ -1814,7 +1848,7 @@ export function advanceAutonomousMarketRound(
     .sort((a, b) => b.overall - a.overall || a.id.localeCompare(b.id));
 
   let freeSigningsThisRound = 0;
-  const maxFreeSignings = winStatus.isOpen ? 2 : 1;
+  const maxFreeSignings = options?.maxFreeSignings ?? (winStatus.isOpen ? 2 : 1);
 
   if (freeAgents.length > 0) {
     for (const cid of activeSliceClubIds) {
@@ -1908,8 +1942,8 @@ export function advanceAutonomousMarketRound(
   // 8. In-Window Autonomous AI-to-AI Transfers & Loans (S1–S6 and S16–S21)
   let aiTransfersThisRound = 0;
   let aiLoansThisRound = 0;
-  const maxAiTransfersPerRound = winStatus.isOpen ? 4 : 0;
-  const maxAiLoansPerRound = winStatus.isOpen ? 2 : 0;
+  const maxAiTransfersPerRound = winStatus.isOpen ? (options?.maxAiTransfers ?? 4) : 0;
+  const maxAiLoansPerRound = winStatus.isOpen ? (options?.maxAiLoans ?? 2) : 0;
 
   if (winStatus.isOpen) {
     // Build a compact candidate pool from listed, expiring, surplus, or ambitious AI players
@@ -1932,284 +1966,429 @@ export function advanceAutonomousMarketRound(
       return true;
     });
 
+    const diag: AutonomousMarketDiagnostics = {
+      sportingMismatch: 0,
+      priceOrBudget: 0,
+      playerUnavailable: 0,
+      ownerRefusal: 0,
+      playerRefusal: 0,
+      squadOrGoalkeeperConstraint: 0,
+      wageConditions: 0,
+      transfersExecuted: 0,
+      loansExecuted: 0,
+    };
+    const priorityRank: Record<ClubMarketNeed['priority'], number> = {
+      alta: 0,
+      media: 1,
+      baixa: 2,
+    };
+
     for (const buyerId of activeSliceClubIds) {
       if (aiTransfersThisRound >= maxAiTransfersPerRound && aiLoansThisRound >= maxAiLoansPerRound) {
         break;
       }
-      const buyer = working.clubs[buyerId];
       const buyerStrat = nextStrategies[buyerId];
       const buyerSquad = seniorByClub.get(buyerId) || [];
-      if (!buyer || !buyerStrat || buyerSquad.length >= MAX_AI_SQUAD_FOR_BUY || buyerStrat.needs.length === 0) continue;
+      if (!working.clubs[buyerId] || !buyerStrat || buyerStrat.needs.length === 0) {
+        continue;
+      }
+      if (buyerSquad.length >= MAX_AI_SQUAD_FOR_BUY && buyerSquad.length >= MAX_PROFESSIONAL_SQUAD_FOR_LOAN) {
+        diag.squadOrGoalkeeperConstraint += 1;
+        continue;
+      }
 
-      const primaryNeed = buyerStrat.needs[0];
+      const orderedNeeds = [...buyerStrat.needs].sort(
+        (a, b) => priorityRank[a.priority] - priorityRank[b.priority],
+      );
+      const addressedSectorsThisPass = new Set<MarketSector>();
+      let clubPermanentDone = false;
+      let clubLoanDone = false;
 
-      // Attempt permanent signing if budget & policy allow
-      if (
-        aiTransfersThisRound < maxAiTransfersPerRound &&
-        buyerStrat.financialHealth !== 'critica' &&
-        buyerStrat.maxSingleFee >= 250_000
-      ) {
-        // Sample up to 24 matching candidates for fast execution
-        const matches = sellerPool
-          .filter((cand) => {
-            if (cand.clubId === buyerId || movedThisRoundPlayerIds.has(cand.id)) return false;
-            if (positionToSector(cand.position) !== primaryNeed.sector) return false;
-            if (buyerStrat.policy === 'jovens_revenda' && cand.age > 23) return false;
-            if (buyerStrat.policy === 'estrelas_prontas' && cand.overall < buyer.reputation - 4) return false;
-            if (cand.overall < buyer.reputation - 9 || cand.overall > buyer.reputation + 7) return false;
-            if (cand.marketValue > buyerStrat.maxSingleFee * 1.15) return false;
-            const sClub = cand.clubId ? working.clubs[cand.clubId] : null;
-            if (!sClub) return false;
-            const sSquad = seniorByClub.get(sClub.id) || [];
-            if (sSquad.length <= MIN_PROFESSIONAL_SQUAD_SIZE) return false;
-            if (!canClubReleaseSeniorPlayer(sSquad, cand, working.currentRound, working.season).allowed) return false;
-            if (
-              !evaluateGoalkeeperProtectionAfterMove({
-                currentSquad: sSquad,
-                outgoingPlayer: cand,
-                currentRound: working.currentRound,
-                currentSeason: working.season,
-                requirePreferredDepth: true,
-              }).allowed
-            ) return false;
-            return true;
-          })
-          .sort((a, b) => {
-            const aProf = primaryNeed.targetProfile && a.playingProfile === primaryNeed.targetProfile ? 5 : 0;
-            const bProf = primaryNeed.targetProfile && b.playingProfile === primaryNeed.targetProfile ? 5 : 0;
-            const aList = (a.isTransferListed ? 4 : 0) + (a.contractYears <= 1 ? 3 : 0);
-            const bList = (b.isTransferListed ? 4 : 0) + (b.contractYears <= 1 ? 3 : 0);
-            return b.overall + bProf + bList - (a.overall + aProf + aList) || a.id.localeCompare(b.id);
-          })
-          .slice(0, 6);
+      for (const primaryNeed of orderedNeeds) {
+        if (clubPermanentDone && clubLoanDone) break;
+        if (addressedSectorsThisPass.has(primaryNeed.sector)) continue;
+        if (aiTransfersThisRound >= maxAiTransfersPerRound && aiLoansThisRound >= maxAiLoansPerRound) {
+          break;
+        }
 
-        const target = matches.length > 0 ? matches[Math.floor(rng() * Math.min(3, matches.length))] : null;
-        if (target && target.clubId) {
-          const seller = working.clubs[target.clubId];
-          const sellerSquad = seniorByClub.get(seller.id) || [];
-          const val = computeMarketValuation(
-            working,
-            target,
-            seller,
-            getRoundClubWeeklyWages(seller.id),
-          );
-          const sellerIsStarter = seller.tactics.starterIds.includes(target.id);
+        const buyer = working.clubs[buyerId];
+        if (!buyer) break;
 
-          // Seller willingness: protect core starters unless big fee, distress, listed, or expiring
-          const sellerWilling =
-            target.isTransferListed ||
-            target.contractYears <= 1 ||
-            val.distressDiscountPct >= 12 ||
-            !sellerIsStarter ||
-            (buyer.reputation >= seller.reputation + 4 && buyerStrat.maxSingleFee >= val.askingPrice * 1.05);
+        // Attempt permanent signing if budget & policy allow
+        if (
+          !clubPermanentDone &&
+          aiTransfersThisRound < maxAiTransfersPerRound &&
+          buyerSquad.length < MAX_AI_SQUAD_FOR_BUY &&
+          buyerStrat.financialHealth !== 'critica' &&
+          buyerStrat.maxSingleFee >= 250_000
+        ) {
+          let sawSectorCand = false;
+          let sawUnavailable = false;
+          let sawSportingMismatch = false;
+          let sawPriceOrBudget = false;
+          let sawSquadOrGk = false;
 
-          const agreedFee = roundNiceMoney(
-            Math.min(buyerStrat.maxSingleFee, val.askingPrice * (0.94 + rng() * 0.14)),
-          );
-          const canPayCleanly =
-            agreedFee >= 150_000 &&
-            agreedFee <= buyer.transferBudget * 0.85 &&
-            agreedFee <= buyer.balance * 0.65;
+          const matches = sellerPool
+            .filter((cand) => {
+              if (cand.clubId === buyerId) return false;
+              if (positionToSector(cand.position) !== primaryNeed.sector) return false;
+              sawSectorCand = true;
+              if (movedThisRoundPlayerIds.has(cand.id)) {
+                sawUnavailable = true;
+                return false;
+              }
+              if (buyerStrat.policy === 'jovens_revenda' && cand.age > 23) {
+                sawSportingMismatch = true;
+                return false;
+              }
+              if (buyerStrat.policy === 'estrelas_prontas' && cand.overall < buyer.reputation - 4) {
+                sawSportingMismatch = true;
+                return false;
+              }
+              if (cand.overall < buyer.reputation - 9 || cand.overall > buyer.reputation + 7) {
+                sawSportingMismatch = true;
+                return false;
+              }
+              if (cand.marketValue > buyerStrat.maxSingleFee * 1.15) {
+                sawPriceOrBudget = true;
+                return false;
+              }
+              const sClub = cand.clubId ? working.clubs[cand.clubId] : null;
+              if (!sClub) return false;
+              const sSquad = seniorByClub.get(sClub.id) || [];
+              if (sSquad.length <= MIN_PROFESSIONAL_SQUAD_SIZE) {
+                sawSquadOrGk = true;
+                return false;
+              }
+              if (!canClubReleaseSeniorPlayer(sSquad, cand, working.currentRound, working.season).allowed) {
+                sawSquadOrGk = true;
+                return false;
+              }
+              if (
+                !evaluateGoalkeeperProtectionAfterMove({
+                  currentSquad: sSquad,
+                  outgoingPlayer: cand,
+                  currentRound: working.currentRound,
+                  currentSeason: working.season,
+                  requirePreferredDepth: true,
+                }).allowed
+              ) {
+                sawSquadOrGk = true;
+                return false;
+              }
+              return true;
+            })
+            .sort((a, b) => {
+              const aProf = primaryNeed.targetProfile && a.playingProfile === primaryNeed.targetProfile ? 5 : 0;
+              const bProf = primaryNeed.targetProfile && b.playingProfile === primaryNeed.targetProfile ? 5 : 0;
+              const aList = (a.isTransferListed ? 4 : 0) + (a.contractYears <= 1 ? 3 : 0);
+              const bList = (b.isTransferListed ? 4 : 0) + (b.contractYears <= 1 ? 3 : 0);
+              return b.overall + bProf + bList - (a.overall + aProf + aList) || a.id.localeCompare(b.id);
+            })
+            .slice(0, 6);
 
-          if (sellerWilling && canPayCleanly) {
-            const offeredWage = roundWageNice(
-              Math.min(
-                buyerStrat.maxWeeklyWage,
-                Math.max(target.wage * (buyer.reputation > seller.reputation ? 1.1 : 1.02), calculateWeeklyWage(target.overall)),
-              ),
+          if (matches.length === 0 && sawSectorCand) {
+            if (sawSquadOrGk) diag.squadOrGoalkeeperConstraint += 1;
+            else if (sawPriceOrBudget) diag.priceOrBudget += 1;
+            else if (sawSportingMismatch) diag.sportingMismatch += 1;
+            else if (sawUnavailable) diag.playerUnavailable += 1;
+          }
+
+          const target = matches.length > 0 ? matches[Math.floor(rng() * Math.min(3, matches.length))] : null;
+          if (target && target.clubId) {
+            const seller = working.clubs[target.clubId];
+            const sellerSquad = seniorByClub.get(seller.id) || [];
+            const val = computeMarketValuation(
+              working,
+              target,
+              seller,
+              getRoundClubWeeklyWages(seller.id),
             );
-            const contractYears = target.age <= 24 ? 4 : target.age <= 29 ? 3 : 2;
-            const expectedStarter =
-              buyerSquad
-                .filter((p) => positionToSector(p.position) === primaryNeed.sector)
-                .every((p) => p.overall <= target.overall + 1);
+            const sellerIsStarter = seller.tactics.starterIds.includes(target.id);
 
-            const playerDec = evaluatePlayerTransferWillingness({
-              state: working,
-              player: target,
-              destinationClub: buyer,
-              offeredWage,
-              contractYears,
-              expectedStarter,
-            });
+            // Seller willingness: protect core starters unless big fee, distress, listed, or expiring
+            const sellerWilling =
+              target.isTransferListed ||
+              target.contractYears <= 1 ||
+              val.distressDiscountPct >= 12 ||
+              !sellerIsStarter ||
+              (buyer.reputation >= seller.reputation + 4 && buyerStrat.maxSingleFee >= val.askingPrice * 1.05);
 
-            if (playerDec.willing) {
-              const res = applyPermanentTransferWithEcosystem({
+            const agreedFee = roundNiceMoney(
+              Math.min(buyerStrat.maxSingleFee, val.askingPrice * (0.94 + rng() * 0.14)),
+            );
+            const canPayCleanly =
+              agreedFee >= 150_000 &&
+              agreedFee <= buyer.transferBudget * 0.85 &&
+              agreedFee <= buyer.balance * 0.65;
+
+            if (!sellerWilling) {
+              diag.ownerRefusal += 1;
+            } else if (!canPayCleanly) {
+              diag.priceOrBudget += 1;
+            } else {
+              const targetMinWage = Math.max(
+                target.wage * (buyer.reputation > seller.reputation ? 1.1 : 1.02),
+                calculateWeeklyWage(target.overall),
+              );
+              const offeredWage = roundWageNice(Math.min(buyerStrat.maxWeeklyWage, targetMinWage));
+              const contractYears = target.age <= 24 ? 4 : target.age <= 29 ? 3 : 2;
+              const expectedStarter =
+                buyerSquad
+                  .filter((p) => positionToSector(p.position) === primaryNeed.sector)
+                  .every((p) => p.overall <= target.overall + 1);
+
+              const playerDec = evaluatePlayerTransferWillingness({
                 state: working,
-                playerId: target.id,
-                buyingClubId: buyer.id,
-                fee: agreedFee,
-                newWage: offeredWage,
+                player: target,
+                destinationClub: buyer,
+                offeredWage,
                 contractYears,
-                rebuildSellerLineup: false,
-                addToBuyerBenchIfRoom: false,
+                expectedStarter,
               });
-              working = res.state;
-              roundWagesDirty = true;
-              const movedP = working.players[target.id];
-              const idxOld = sellerSquad.findIndex((x) => x.id === target.id);
-              if (idxOld >= 0) sellerSquad.splice(idxOld, 1);
-              if (movedP) buyerSquad.push(movedP);
-              modifiedLineupClubIds.add(seller.id);
-              modifiedLineupClubIds.add(buyer.id);
-              movedThisRoundPlayerIds.add(target.id);
-              aiTransfersThisRound++;
 
-              // Resolve buyer replacement if matching
-              for (const rep of nextReplacements) {
-                if (!rep.resolved && rep.clubId === buyer.id && positionToSector(rep.position) === primaryNeed.sector) {
-                  rep.resolved = true;
+              if (!playerDec.willing) {
+                if (offeredWage < target.wage * 0.85) {
+                  diag.wageConditions += 1;
+                } else {
+                  diag.playerRefusal += 1;
                 }
-              }
-
-              // If seller lost an important starter, queue coherent replacement target!
-              if (sellerIsStarter && sellerSquad.length <= AI_STARTER_REPLACEMENT_TRIGGER_MAX_SQUAD) {
-                const updatedSeller = working.clubs[seller.id];
-                nextReplacements = registerReplacementTarget(
-                  nextReplacements,
-                  seller.id,
-                  target,
-                  Math.min(updatedSeller.transferBudget, agreedFee * 0.65),
-                  working.season,
-                  currentRound,
-                );
-              }
-
-              const moveRecord: AutonomousMarketMove = {
-                id: `mv_ai_${working.season}_${currentRound}_${target.id}_${buyer.id}`,
-                season: working.season,
-                round: currentRound,
-                windowId: winStatus.activeWindow!.id,
-                kind: 'compra',
-                playerId: target.id,
-                playerName: target.name,
-                playerPosition: target.position,
-                playerAge: target.age,
-                fromClubId: seller.id,
-                fromClubName: seller.name,
-                toClubId: buyer.id,
-                toClubName: buyer.name,
-                estimatedValue: val.estimatedValue,
-                askingPrice: val.askingPrice,
-                agreedFee,
-                wageWeekly: offeredWage,
-                contractYears,
-                rationale: primaryNeed.reason,
-                involvesUser: false,
-              };
-              nextMoves = appendWorldMove(nextMoves, moveRecord);
-
-              // Publish press news for notable autonomous transfers
-              if (agreedFee >= 6_000_000 || target.overall >= 79) {
-                newNews.push({
-                  ...createBehavioralNewsArticle({
-                    id: `news_mkt_${moveRecord.id}`,
-                    season: working.season,
-                    round: currentRound,
-                    category: 'mercado',
-                    headline: `Mercado fechado: ${buyer.shortName} contrata ${target.name} do ${seller.shortName} por ${formatMoney(agreedFee)}`,
-                    summary: `Em movimento motivado por ${primaryNeed.reason.toLowerCase()}, o ${buyer.name} acertou contrato de ${contractYears} temporadas com ${target.name} (${target.position}, ${target.age} anos).`,
-                    relatedClubId: buyer.id,
-                    relatedPlayerId: target.id,
-                    outlet: 'Portal Mercado FC',
-                  }),
-                  verifiedEventRef: moveRecord.id,
+              } else {
+                const res = applyPermanentTransferWithEcosystem({
+                  state: working,
+                  playerId: target.id,
+                  buyingClubId: buyer.id,
+                  fee: agreedFee,
+                  newWage: offeredWage,
+                  contractYears,
+                  rebuildSellerLineup: false,
+                  addToBuyerBenchIfRoom: false,
                 });
+                working = res.state;
+                roundWagesDirty = true;
+                const movedP = working.players[target.id];
+                const idxOld = sellerSquad.findIndex((x) => x.id === target.id);
+                if (idxOld >= 0) sellerSquad.splice(idxOld, 1);
+                if (movedP) buyerSquad.push(movedP);
+                modifiedLineupClubIds.add(seller.id);
+                modifiedLineupClubIds.add(buyer.id);
+                movedThisRoundPlayerIds.add(target.id);
+                aiTransfersThisRound++;
+                diag.transfersExecuted += 1;
+                clubPermanentDone = true;
+                addressedSectorsThisPass.add(primaryNeed.sector);
+
+                // Resolve buyer replacement if matching
+                for (const rep of nextReplacements) {
+                  if (!rep.resolved && rep.clubId === buyer.id && positionToSector(rep.position) === primaryNeed.sector) {
+                    rep.resolved = true;
+                  }
+                }
+
+                // If seller lost an important starter, queue coherent replacement target!
+                if (sellerIsStarter && sellerSquad.length <= AI_STARTER_REPLACEMENT_TRIGGER_MAX_SQUAD) {
+                  const updatedSeller = working.clubs[seller.id];
+                  nextReplacements = registerReplacementTarget(
+                    nextReplacements,
+                    seller.id,
+                    target,
+                    Math.min(updatedSeller.transferBudget, agreedFee * 0.65),
+                    working.season,
+                    currentRound,
+                  );
+                }
+
+                const moveRecord: AutonomousMarketMove = {
+                  id: `mv_ai_${working.season}_${currentRound}_${target.id}_${buyer.id}`,
+                  season: working.season,
+                  round: currentRound,
+                  windowId: winStatus.activeWindow!.id,
+                  kind: 'compra',
+                  playerId: target.id,
+                  playerName: target.name,
+                  playerPosition: target.position,
+                  playerAge: target.age,
+                  fromClubId: seller.id,
+                  fromClubName: seller.name,
+                  toClubId: buyer.id,
+                  toClubName: buyer.name,
+                  estimatedValue: val.estimatedValue,
+                  askingPrice: val.askingPrice,
+                  agreedFee,
+                  wageWeekly: offeredWage,
+                  contractYears,
+                  rationale: primaryNeed.reason,
+                  involvesUser: false,
+                };
+                nextMoves = appendWorldMove(nextMoves, moveRecord);
+
+                // Publish press news for notable autonomous transfers
+                if (agreedFee >= 6_000_000 || target.overall >= 79) {
+                  newNews.push({
+                    ...createBehavioralNewsArticle({
+                      id: `news_mkt_${moveRecord.id}`,
+                      season: working.season,
+                      round: currentRound,
+                      category: 'mercado',
+                      headline: `Mercado fechado: ${buyer.shortName} contrata ${target.name} do ${seller.shortName} por ${formatMoney(agreedFee)}`,
+                      summary: `Em movimento motivado por ${primaryNeed.reason.toLowerCase()}, o ${buyer.name} acertou contrato de ${contractYears} temporadas com ${target.name} (${target.position}, ${target.age} anos).`,
+                      relatedClubId: buyer.id,
+                      relatedPlayerId: target.id,
+                      outlet: 'Portal Mercado FC',
+                    }),
+                    verifiedEventRef: moveRecord.id,
+                  });
+                }
+                continue;
               }
-              continue;
             }
           }
         }
-      }
 
-      // Attempt AI-to-AI loan if club is financially pressured or looking for developmental/depth reinforcement
-      if (aiLoansThisRound < maxAiLoansPerRound && buyerSquad.length < MAX_PROFESSIONAL_SQUAD_FOR_LOAN) {
-        const loanCand = sellerPool.find((cand) => {
-          if (cand.clubId === buyerId || movedThisRoundPlayerIds.has(cand.id)) return false;
-          if (positionToSector(cand.position) !== primaryNeed.sector) return false;
-          if (cand.age > 23 || cand.position === 'GOL') return false;
-          const sClub = cand.clubId ? working.clubs[cand.clubId] : null;
-          if (!sClub || sClub.reputation <= buyer.reputation + 2) return false;
-          if (sClub.tactics.starterIds.includes(cand.id)) return false;
-          return cand.overall >= buyer.reputation - 9 && cand.overall <= buyer.reputation + 3;
-        });
+        // Attempt AI-to-AI loan without artificial age cap (distinct sector from any completed permanent move)
+        if (
+          !clubLoanDone &&
+          !addressedSectorsThisPass.has(primaryNeed.sector) &&
+          aiLoansThisRound < maxAiLoansPerRound &&
+          buyerSquad.length < MAX_PROFESSIONAL_SQUAD_FOR_LOAN
+        ) {
+          let sawLoanSectorCand = false;
+          let sawLoanUnavailable = false;
+          let sawLoanOwnerStarter = false;
+          let sawLoanSportingMismatch = false;
+          let sawLoanWageCond = false;
 
-        if (loanCand && loanCand.clubId) {
-          const seller = working.clubs[loanCand.clubId];
-          const val = computeMarketValuation(
-            working,
-            loanCand,
-            seller,
-            getRoundClubWeeklyWages(seller.id),
-          );
-          const loanTerms: LoanOfferTerms = {
-            type: rng() < 0.45 ? 'opcao_compra' : 'simples',
-            durationSeasons: 1,
-            loanFee: 0,
-            wageSharePct: 0.65,
-            buyFee: roundNiceMoney(val.estimatedValue * 1.05),
-            buyInstallmentSeasons: 1,
-            sellOnPct: 10,
-          };
-          const playerDec = evaluatePlayerTransferWillingness({
-            state: working,
-            player: loanCand,
-            destinationClub: buyer,
-            offeredWage: loanCand.wage,
-            contractYears: 1,
-            expectedStarter: true,
-            isLoan: true,
+          const loanCand = sellerPool.find((cand) => {
+            if (cand.clubId === buyerId) return false;
+            if (positionToSector(cand.position) !== primaryNeed.sector) return false;
+            if (cand.position === 'GOL') return false;
+            sawLoanSectorCand = true;
+            if (movedThisRoundPlayerIds.has(cand.id)) {
+              sawLoanUnavailable = true;
+              return false;
+            }
+            const sClub = cand.clubId ? working.clubs[cand.clubId] : null;
+            if (!sClub || sClub.reputation <= buyer.reputation + 1) {
+              sawLoanSportingMismatch = true;
+              return false;
+            }
+            if (sClub.tactics.starterIds.includes(cand.id)) {
+              sawLoanOwnerStarter = true;
+              return false;
+            }
+            const weeklyShareCost = Math.round(cand.wage * 0.65);
+            if (
+              buyerStrat.maxWeeklyWage < weeklyShareCost ||
+              buyer.balance < weeklyShareCost * 6
+            ) {
+              sawLoanWageCond = true;
+              return false;
+            }
+            if (cand.overall < buyer.reputation - 9 || cand.overall > buyer.reputation + 4) {
+              sawLoanSportingMismatch = true;
+              return false;
+            }
+            return true;
           });
-          if (playerDec.willing) {
-            const loanRes = executeLoanAgreement({
-              state: working,
-              playerId: loanCand.id,
-              targetClubId: buyer.id,
-              terms: loanTerms,
-            });
-            if (loanRes.ok) {
-              working = loanRes.state;
-              roundWagesDirty = true;
-              const sellerArr = seniorByClub.get(seller.id);
-              if (sellerArr) {
-                const idx = sellerArr.findIndex((x) => x.id === loanCand.id);
-                if (idx >= 0) sellerArr.splice(idx, 1);
-              }
-              const movedP = working.players[loanCand.id];
-              if (movedP) buyerSquad.push(movedP);
-              modifiedLineupClubIds.add(seller.id);
-              modifiedLineupClubIds.add(buyer.id);
-              movedThisRoundPlayerIds.add(loanCand.id);
-              aiLoansThisRound++;
 
-              nextMoves = appendWorldMove(nextMoves, {
-                id: `mv_ailoan_${working.season}_${currentRound}_${loanCand.id}_${buyer.id}`,
-                season: working.season,
-                round: currentRound,
-                windowId: winStatus.activeWindow!.id,
-                kind: 'emprestimo',
+          if (!loanCand && sawLoanSectorCand) {
+            if (sawLoanWageCond) diag.wageConditions += 1;
+            else if (sawLoanOwnerStarter) diag.ownerRefusal += 1;
+            else if (sawLoanSportingMismatch) diag.sportingMismatch += 1;
+            else if (sawLoanUnavailable) diag.playerUnavailable += 1;
+          }
+
+          if (loanCand && loanCand.clubId) {
+            const seller = working.clubs[loanCand.clubId];
+            const val = computeMarketValuation(
+              working,
+              loanCand,
+              seller,
+              getRoundClubWeeklyWages(seller.id),
+            );
+            const loanTerms: LoanOfferTerms = {
+              type: rng() < 0.45 ? 'opcao_compra' : 'simples',
+              durationSeasons: 1,
+              loanFee: 0,
+              wageSharePct: 0.65,
+              buyFee: roundNiceMoney(val.estimatedValue * 1.05),
+              buyInstallmentSeasons: 1,
+              sellOnPct: 10,
+            };
+            const playerDec = evaluatePlayerTransferWillingness({
+              state: working,
+              player: loanCand,
+              destinationClub: buyer,
+              offeredWage: loanCand.wage,
+              contractYears: 1,
+              expectedStarter: true,
+              isLoan: true,
+            });
+            if (playerDec.willing) {
+              const loanRes = executeLoanAgreement({
+                state: working,
                 playerId: loanCand.id,
-                playerName: loanCand.name,
-                playerPosition: loanCand.position,
-                playerAge: loanCand.age,
-                fromClubId: seller.id,
-                fromClubName: seller.name,
-                toClubId: buyer.id,
-                toClubName: buyer.name,
-                estimatedValue: val.estimatedValue,
-                askingPrice: loanTerms.buyFee || 0,
-                agreedFee: loanTerms.loanFee,
-                wageWeekly: Math.round(loanCand.wage * loanTerms.wageSharePct),
-                contractYears: 1,
-                loanType: loanTerms.type,
-                rationale: `Empréstimo para ganho de minutos (${primaryNeed.reason})`,
-                involvesUser: false,
+                targetClubId: buyer.id,
+                terms: loanTerms,
               });
+              if (loanRes.ok) {
+                working = loanRes.state;
+                roundWagesDirty = true;
+                const sellerArr = seniorByClub.get(seller.id);
+                if (sellerArr) {
+                  const idx = sellerArr.findIndex((x) => x.id === loanCand.id);
+                  if (idx >= 0) sellerArr.splice(idx, 1);
+                }
+                const movedP = working.players[loanCand.id];
+                if (movedP) buyerSquad.push(movedP);
+                modifiedLineupClubIds.add(seller.id);
+                modifiedLineupClubIds.add(buyer.id);
+                movedThisRoundPlayerIds.add(loanCand.id);
+                aiLoansThisRound++;
+                diag.loansExecuted += 1;
+                clubLoanDone = true;
+                addressedSectorsThisPass.add(primaryNeed.sector);
+
+                nextMoves = appendWorldMove(nextMoves, {
+                  id: `mv_ailoan_${working.season}_${currentRound}_${loanCand.id}_${buyer.id}`,
+                  season: working.season,
+                  round: currentRound,
+                  windowId: winStatus.activeWindow!.id,
+                  kind: 'emprestimo',
+                  playerId: loanCand.id,
+                  playerName: loanCand.name,
+                  playerPosition: loanCand.position,
+                  playerAge: loanCand.age,
+                  fromClubId: seller.id,
+                  fromClubName: seller.name,
+                  toClubId: buyer.id,
+                  toClubName: buyer.name,
+                  estimatedValue: val.estimatedValue,
+                  askingPrice: loanTerms.buyFee || 0,
+                  agreedFee: loanTerms.loanFee,
+                  wageWeekly: Math.round(loanCand.wage * loanTerms.wageSharePct),
+                  contractYears: 1,
+                  loanType: loanTerms.type,
+                  rationale: `Empréstimo para ganho de minutos (${primaryNeed.reason})`,
+                  involvesUser: false,
+                });
+              } else {
+                const msg = loanRes.message.toLowerCase();
+                if (msg.includes('saldo') || msg.includes('orçamento') || msg.includes('taxa')) {
+                  diag.priceOrBudget += 1;
+                } else {
+                  diag.squadOrGoalkeeperConstraint += 1;
+                }
+              }
+            } else {
+              diag.playerRefusal += 1;
             }
           }
         }
       }
     }
+
+    options?.onDiagnostics?.(diag);
   }
 
   // Rebuild lineups cleanly ONLY for AI clubs modified during this round
@@ -2827,7 +3006,53 @@ export function countPendingMarketDecisions(state: GameState): number {
 }
 
 /**
- * Season transition cleanup for the autonomous market (preserves world move history & strategies).
+ * Runs the seasonal opening-window autonomous market cycle using the exact same
+ * strategies, valuation, willingness checks, and official executors
+ * (applyPermanentTransferWithEcosystem and executeLoanAgreement) as the weekly market.
+ */
+export function runSeasonalAutonomousMarketCycle(state: GameState): GameState {
+  const migrated = migrateNegotiationState(migrateAutonomousMarketState(state));
+  const winStatus = getTransferWindowStatus(migrated.currentRound, migrated.totalRounds || 32);
+  if (!winStatus.isOpen) {
+    return migrated;
+  }
+
+  const aiClubCount = Object.keys(migrated.clubs).filter((cid) => cid !== migrated.userClubId).length;
+  const seasonalPasses = 6;
+  let working = migrated;
+
+  for (let pass = 0; pass < seasonalPasses; pass++) {
+    const passMarket = working.autonomousMarket!;
+    const prepared: GameState = {
+      ...working,
+      autonomousMarket: {
+        ...passMarket,
+        lastProcessedSeason: working.season,
+        lastProcessedRound: -1,
+      },
+    };
+    working = advanceAutonomousMarketRound(prepared, 0, {
+      clubsPerPass: aiClubCount,
+      maxAiTransfers: 6,
+      maxAiLoans: 4,
+      maxFreeSignings: 2,
+      passSeedOffset: pass + 1,
+    });
+  }
+
+  return {
+    ...working,
+    autonomousMarket: {
+      ...working.autonomousMarket!,
+      lastProcessedSeason: working.season,
+      lastProcessedRound: 0,
+    },
+  };
+}
+
+/**
+ * Season transition cleanup + seasonal market cycle for the autonomous market
+ * (preserves world move history & strategies).
  */
 export function advanceAutonomousMarketSeason(
   state: GameState,
@@ -2874,5 +3099,9 @@ export function advanceAutonomousMarketSeason(
     newsFeed: prependNewsArticles(migrated.newsFeed, [openingNews]),
   };
 
-  return nextState;
+  if (migrated.season !== nextSeason) {
+    return nextState;
+  }
+
+  return runSeasonalAutonomousMarketCycle(nextState);
 }
