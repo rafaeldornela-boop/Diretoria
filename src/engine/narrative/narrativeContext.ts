@@ -474,27 +474,25 @@ function resolveClubFallback(clubId: string, name: string, shortName: string, st
 
 function classifyDebut(player: Player, userClub: Club, report: MatchReport): DebutKind | null {
   const hasPriorCareer = (player.careerHistory?.length ?? 0) > 0;
+  const hasPriorProDebut =
+    player.proDebutSeason !== undefined && player.proDebutSeason < report.season;
 
-  if (
-    player.proDebutSeason === report.season &&
-    player.seasonStats.matches === 1 &&
-    !hasPriorCareer
-  ) {
-    return 'pro';
-  }
   const recentMilestone = player.careerMilestones?.some(
     (m) =>
-      (m.kind === 'estreia_pro' || m.kind === 'promocao') &&
+      m.kind === 'estreia_pro' &&
+      !m.id.startsWith('ms_tr_') &&
       m.season === report.season &&
       (m.round === undefined || Math.abs(m.round - report.round) <= 1),
   );
-  if (recentMilestone && player.seasonStats.matches <= 2) {
+  if (recentMilestone && player.seasonStats.matches <= 2 && !hasPriorProDebut) {
     return hasPriorCareer ? 'club' : 'pro';
   }
 
   const recentTransfer = player.transferHistory?.some(
     (t) =>
       t.toClubId === userClub.id &&
+      t.type !== 'promocao' &&
+      t.fromClubId !== userClub.id &&
       t.season === report.season &&
       t.round >= Math.max(1, report.round - 2),
   );

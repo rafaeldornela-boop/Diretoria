@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createNewGameState } from './seasonEngine';
 import { generatePostMatchReactions } from './matchReportNarrative';
+import { applyPermanentTransferWithEcosystem } from './footballEcosystemEngine';
 import type {
   GameState,
   MatchPlayerPerformance,
@@ -798,7 +799,18 @@ test('16. Estreia profissional comprovada é reconhecida como estreante', () => 
     proDebutSeason: state.season,
     seasonStats: { ...state.players[mid.id].seasonStats, matches: 1 },
     careerHistory: [],
-    careerMilestones: [],
+    careerMilestones: [
+      {
+        id: `ms_debut_${state.season}_${mid.id}`,
+        season: state.season,
+        round: 8,
+        kind: 'estreia_pro',
+        title: 'Estreia profissional',
+        detail: 'Primeira partida oficial como profissional.',
+        clubId: userClub.id,
+        clubName: userClub.name,
+      },
+    ],
     transferHistory: [],
   };
 
@@ -952,4 +964,307 @@ test('19. Privacidade "publico" ou "imprensa" permite narrativa de nascimento re
     assert.equal(winPlayerVoice.relatedPlayerId, fwd.id);
     assert.match(winPlayerVoice.text, /filho|nascer/i);
   }
+});
+
+test('20. Jogador promovido internamente sem estreia profissional comprovada não é classificado como estreante', () => {
+  const { state, userClub, oppClub, mid } = getBaseFixtureState();
+  state.players[mid.id] = {
+    ...state.players[mid.id],
+    age: 18,
+    proDebutSeason: undefined,
+    seasonStats: { ...state.players[mid.id].seasonStats, matches: 1 },
+    careerHistory: [],
+    careerMilestones: [
+      {
+        id: 'ms_promo_only',
+        season: state.season,
+        round: 7,
+        kind: 'promocao',
+        title: 'Promovido ao elenco profissional',
+        detail: 'Integrou o grupo principal.',
+        clubId: userClub.id,
+        clubName: userClub.name,
+      },
+    ],
+    transferHistory: [
+      {
+        id: 'tr_promo_only',
+        season: state.season,
+        round: 7,
+        type: 'promocao',
+        fromClubId: userClub.id,
+        fromClubName: userClub.name,
+        toClubId: userClub.id,
+        toClubName: userClub.name,
+        fee: 0,
+        isInternational: false,
+        solidarityDistributed: 0,
+      },
+    ],
+  };
+
+  const report = makeBaseReport(state, userClub.id, oppClub.id, {
+    fixtureId: 'fx_internal_promo_no_debut',
+    round: 8,
+    homeGoals: 1,
+    awayGoals: 0,
+    players: { [mid.id]: makePerf(mid.id, mid.name, 'home', 'MC', { rating: 7.4 }) },
+  });
+
+  const reactions = generatePostMatchReactions(report, state);
+  const playerVoice = getBySource(reactions, 'jogador')[0];
+  assert.doesNotMatch(playerVoice.authorRole, /Estreante|Estreia pelo clube/i);
+  assert.doesNotMatch(playerVoice.text, /Estrear|estreia/i);
+});
+
+test('21. Jogador com carreira anterior e promoção interna não é classificado como estreante pelo clube', () => {
+  const { state, userClub, oppClub, fwd } = getBaseFixtureState();
+  state.players[fwd.id] = {
+    ...state.players[fwd.id],
+    age: 21,
+    proDebutSeason: state.season - 2,
+    seasonStats: { ...state.players[fwd.id].seasonStats, matches: 1 },
+    careerHistory: [
+      {
+        season: state.season - 1,
+        clubName: userClub.name,
+        leagueName: 'Brasileirão Série A',
+        matches: 10,
+        goals: 2,
+        assists: 1,
+        avgRating: 6.8,
+        xg: 1.8,
+      },
+    ],
+    careerMilestones: [
+      {
+        id: 'ms_promo_prior_career',
+        season: state.season,
+        round: 8,
+        kind: 'promocao',
+        title: 'Promoção ao elenco principal',
+        detail: 'Retornou ao elenco principal.',
+        clubId: userClub.id,
+        clubName: userClub.name,
+      },
+    ],
+    transferHistory: [
+      {
+        id: 'tr_promo_prior_career',
+        season: state.season,
+        round: 8,
+        type: 'promocao',
+        fromClubId: userClub.id,
+        fromClubName: userClub.name,
+        toClubId: userClub.id,
+        toClubName: userClub.name,
+        fee: 0,
+        isInternational: false,
+        solidarityDistributed: 0,
+      },
+    ],
+  };
+
+  const report = makeBaseReport(state, userClub.id, oppClub.id, {
+    fixtureId: 'fx_internal_promo_prior_career',
+    round: 8,
+    homeGoals: 2,
+    awayGoals: 0,
+    players: { [fwd.id]: makePerf(fwd.id, fwd.name, 'home', 'ATA', { goals: 1, rating: 7.7 }) },
+  });
+
+  const reactions = generatePostMatchReactions(report, state);
+  const playerVoice = getBySource(reactions, 'jogador')[0];
+  assert.doesNotMatch(playerVoice.authorRole, /Estreante|Estreia pelo clube/i);
+  assert.doesNotMatch(playerVoice.text, /Estrear|estreia/i);
+});
+
+test('22. proDebutSeason anterior não é ignorado por causa de um marco promocao atual', () => {
+  const { state, userClub, oppClub, mid } = getBaseFixtureState();
+  state.players[mid.id] = {
+    ...state.players[mid.id],
+    age: 20,
+    proDebutSeason: state.season - 1,
+    seasonStats: { ...state.players[mid.id].seasonStats, matches: 1 },
+    careerHistory: [],
+    careerMilestones: [
+      {
+        id: 'ms_promo_with_prior_debut',
+        season: state.season,
+        round: 8,
+        kind: 'promocao',
+        title: 'Promoção',
+        detail: 'Promoção administrativa.',
+        clubId: userClub.id,
+        clubName: userClub.name,
+      },
+      {
+        id: 'ms_stale_debut_milestone',
+        season: state.season,
+        round: 8,
+        kind: 'estreia_pro',
+        title: 'Estreia pro',
+        detail: 'Marco redundante.',
+        clubId: userClub.id,
+        clubName: userClub.name,
+      },
+    ],
+    transferHistory: [],
+  };
+
+  const report = makeBaseReport(state, userClub.id, oppClub.id, {
+    fixtureId: 'fx_prior_pro_debut_season',
+    round: 8,
+    homeGoals: 1,
+    awayGoals: 0,
+    players: { [mid.id]: makePerf(mid.id, mid.name, 'home', 'MC', { rating: 7.4 }) },
+  });
+
+  const reactions = generatePostMatchReactions(report, state);
+  const playerVoice = getBySource(reactions, 'jogador')[0];
+  assert.doesNotMatch(playerVoice.authorRole, /Estreante|Estreia pelo clube/i);
+  assert.doesNotMatch(playerVoice.text, /Estrear|estreia/i);
+});
+
+test('23. proDebutSeason atual com 1 partida e sem marco estreia_pro não classifica como estreante', () => {
+  const { state, userClub, oppClub, mid } = getBaseFixtureState();
+  state.players[mid.id] = {
+    ...state.players[mid.id],
+    age: 18,
+    proDebutSeason: state.season,
+    seasonStats: { ...state.players[mid.id].seasonStats, matches: 1 },
+    careerHistory: [],
+    careerMilestones: [],
+    transferHistory: [],
+  };
+
+  const report = makeBaseReport(state, userClub.id, oppClub.id, {
+    fixtureId: 'fx_pro_debut_season_only',
+    round: 8,
+    homeGoals: 2,
+    awayGoals: 0,
+    players: { [mid.id]: makePerf(mid.id, mid.name, 'home', 'MC', { rating: 7.4 }) },
+  });
+
+  const reactions = generatePostMatchReactions(report, state);
+  const playerVoice = getBySource(reactions, 'jogador')[0];
+  assert.doesNotMatch(playerVoice.authorRole, /Estreante|Estreia pelo clube/i);
+  assert.doesNotMatch(playerVoice.text, /Estrear|estreia/i);
+});
+
+test('24. Marco legado ms_tr_ com kind estreia_pro não é reconhecido como estreia', () => {
+  const { state, userClub, oppClub, mid } = getBaseFixtureState();
+  state.players[mid.id] = {
+    ...state.players[mid.id],
+    age: 20,
+    proDebutSeason: state.season,
+    seasonStats: { ...state.players[mid.id].seasonStats, matches: 1 },
+    careerHistory: [],
+    careerMilestones: [
+      {
+        id: `ms_tr_${state.season}_8_${mid.id}_${userClub.id}`,
+        season: state.season,
+        round: 8,
+        kind: 'estreia_pro',
+        title: `Acerto com ${userClub.shortName}`,
+        detail: 'Marco legado gerado por transferência.',
+        clubId: userClub.id,
+        clubName: userClub.name,
+      },
+    ],
+    transferHistory: [],
+  };
+
+  const report = makeBaseReport(state, userClub.id, oppClub.id, {
+    fixtureId: 'fx_legacy_ms_tr_milestone',
+    round: 8,
+    homeGoals: 2,
+    awayGoals: 0,
+    players: { [mid.id]: makePerf(mid.id, mid.name, 'home', 'MC', { rating: 7.4 }) },
+  });
+
+  const reactions = generatePostMatchReactions(report, state);
+  const playerVoice = getBySource(reactions, 'jogador')[0];
+  assert.doesNotMatch(playerVoice.authorRole, /Estreante|Estreia pelo clube/i);
+  assert.doesNotMatch(playerVoice.text, /Estrear|estreia/i);
+});
+
+test('25. Transferência comum não gera estreia_pro nem altera proDebut*; alto valor mantém grande_transferencia', () => {
+  const { state: s1, userClub, oppFwd } = getBaseFixtureState();
+  s1.players[oppFwd.id] = {
+    ...s1.players[oppFwd.id],
+    proDebutSeason: undefined,
+    proDebutClubId: undefined,
+    proDebutClubName: undefined,
+    careerMilestones: [],
+  };
+  s1.clubs[userClub.id].balance = 50_000_000;
+  s1.clubs[userClub.id].transferBudget = 50_000_000;
+
+  const resCommon = applyPermanentTransferWithEcosystem({
+    state: s1,
+    playerId: oppFwd.id,
+    buyingClubId: userClub.id,
+    fee: 2_000_000,
+  });
+  const commonPlayer = resCommon.state.players[oppFwd.id];
+  assert.ok(
+    !(commonPlayer.careerMilestones || []).some((m) => m.kind === 'estreia_pro'),
+    'Common transfer must not create estreia_pro milestone',
+  );
+  assert.equal(commonPlayer.proDebutSeason, undefined);
+  assert.equal(commonPlayer.proDebutClubId, undefined);
+  assert.equal(commonPlayer.proDebutClubName, undefined);
+
+  const { state: s2, userClub: u2, oppFwd: f2 } = getBaseFixtureState();
+  s2.players[f2.id] = {
+    ...s2.players[f2.id],
+    proDebutSeason: undefined,
+    proDebutClubId: undefined,
+    proDebutClubName: undefined,
+    careerMilestones: [],
+  };
+  s2.clubs[u2.id].balance = 50_000_000;
+  s2.clubs[u2.id].transferBudget = 50_000_000;
+
+  const resBig = applyPermanentTransferWithEcosystem({
+    state: s2,
+    playerId: f2.id,
+    buyingClubId: u2.id,
+    fee: 12_000_000,
+  });
+  const bigPlayer = resBig.state.players[f2.id];
+  assert.ok(
+    (bigPlayer.careerMilestones || []).some((m) => m.kind === 'grande_transferencia'),
+    'High-value transfer must keep grande_transferencia milestone',
+  );
+  assert.ok(
+    !(bigPlayer.careerMilestones || []).some((m) => m.kind === 'estreia_pro'),
+    'High-value transfer must not create estreia_pro milestone',
+  );
+  assert.equal(bigPlayer.proDebutSeason, undefined);
+  assert.equal(bigPlayer.proDebutClubId, undefined);
+  assert.equal(bigPlayer.proDebutClubName, undefined);
+
+  const { state: s3, userClub: u3, oppFwd: f3 } = getBaseFixtureState();
+  s3.players[f3.id] = {
+    ...s3.players[f3.id],
+    proDebutSeason: 2022,
+    proDebutClubId: 'clube_origem_legado',
+    proDebutClubName: 'Clube Origem Legado',
+    careerMilestones: [],
+  };
+  s3.clubs[u3.id].balance = 50_000_000;
+  s3.clubs[u3.id].transferBudget = 50_000_000;
+
+  const resPreserved = applyPermanentTransferWithEcosystem({
+    state: s3,
+    playerId: f3.id,
+    buyingClubId: u3.id,
+    fee: 3_500_000,
+  });
+  const preservedPlayer = resPreserved.state.players[f3.id];
+  assert.equal(preservedPlayer.proDebutSeason, 2022);
+  assert.equal(preservedPlayer.proDebutClubId, 'clube_origem_legado');
+  assert.equal(preservedPlayer.proDebutClubName, 'Clube Origem Legado');
 });

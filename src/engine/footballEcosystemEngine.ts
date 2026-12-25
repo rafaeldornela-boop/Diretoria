@@ -1324,29 +1324,26 @@ export function applyPermanentTransferWithEcosystem(params: {
     solidarityDistributed: preview.totalCompensation,
   };
 
-  let nextMilestones = appendCareerMilestone(player.careerMilestones, {
-    id: `ms_tr_${migrated.season}_${migrated.currentRound}_${player.id}_${buyingClub.id}`,
-    season: migrated.season,
-    round: migrated.currentRound,
-    kind: fee >= 10_000_000 ? 'grande_transferencia' : 'estreia_pro',
-    title:
-      fee >= 10_000_000
-        ? `Transferência para ${buyingClub.shortName}`
-        : `Acerto com ${buyingClub.shortName}`,
-    detail: `${
-      sellingClub ? `Deixou o ${sellingClub.name}` : 'Chegou sem clube'
-    } para defender o ${buyingClub.name}${
-      fee > 0 ? ` por ${formatMoney(fee)}` : ''
-    }${
-      preview.totalCompensation > 0
-        ? ` (${formatMoney(preview.totalCompensation)} aos formadores)`
-        : ''
-    }.`,
-    clubId: buyingClub.id,
-    clubName: buyingClub.name,
-  });
+  const nextMilestones =
+    fee >= 10_000_000
+      ? appendCareerMilestone(player.careerMilestones, {
+          id: `ms_tr_${migrated.season}_${migrated.currentRound}_${player.id}_${buyingClub.id}`,
+          season: migrated.season,
+          round: migrated.currentRound,
+          kind: 'grande_transferencia',
+          title: `Transferência para ${buyingClub.shortName}`,
+          detail: `${
+            sellingClub ? `Deixou o ${sellingClub.name}` : 'Chegou sem clube'
+          } para defender o ${buyingClub.name} por ${formatMoney(fee)}${
+            preview.totalCompensation > 0
+              ? ` (${formatMoney(preview.totalCompensation)} aos formadores)`
+              : ''
+          }.`,
+          clubId: buyingClub.id,
+          clubName: buyingClub.name,
+        })
+      : player.careerMilestones;
 
-  // Update pro debut if player never debuted yet and transfers directly as pro
   const updatedPlayer: Player = {
     ...playerWithForm,
     clubId: buyingClub.id,
@@ -1361,9 +1358,6 @@ export function applyPermanentTransferWithEcosystem(params: {
     morale: clamp(player.morale + 6, 55, 96),
     transferHistory: appendTransferEvent(player.transferHistory, transferEvent),
     careerMilestones: nextMilestones,
-    proDebutSeason: player.proDebutSeason ?? migrated.season,
-    proDebutClubId: player.proDebutClubId ?? buyingClub.id,
-    proDebutClubName: player.proDebutClubName ?? buyingClub.name,
     careerTrajectoryState:
       player.careerTrajectoryState === 'base' ? 'ascensao' : player.careerTrajectoryState,
   };
