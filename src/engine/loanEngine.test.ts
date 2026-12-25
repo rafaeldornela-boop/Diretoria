@@ -679,3 +679,67 @@ test('8. Persistência de save, migração retroativa e prevenção de eventos d
   assert.equal(conv2.ok, false, 'Idempotency key must prevent duplicate loan conversion');
   assert.equal(conv2.state.clubs[state.userClubId].balance, conv1.state.clubs[state.userClubId].balance);
 });
+
+test('10. Tolerâncias proporcionais em empréstimos: valores baixos, médios e altos respeitam relação hostil vs favorável', () => {
+  const initial = makeFreshRichState();
+  const target = pickBorrowableExternalPlayer(initial);
+  const originClubId = target.clubId!;
+  const base = ensureClubCanLoanOut(initial, originClubId, 't10');
+
+  for (const mv of [150_000, 1_500_000, 12_000_000]) {
+    const sized: GameState = {
+      ...base,
+      clubs: {
+        ...base.clubs,
+        [base.userClubId]: {
+          ...base.clubs[base.userClubId],
+          balance: Math.max(base.clubs[base.userClubId].balance, mv * 4),
+          transferBudget: Math.max(base.clubs[base.userClubId].transferBudget, mv * 4),
+        },
+      },
+      players: {
+        ...base.players,
+        [target.id]: {
+          ...target,
+          marketValue: mv,
+          contractYears: 3,
+          isTransferListed: false,
+        },
+      },
+    };
+    const friendlyState = adjustNegotiationRelationship(sized, 'club', originClubId, 38);
+    const hostileState = adjustNegotiationRelationship(sized, 'club', originClubId, -38);
+    const lowballTerms = {
+      ...getDefaultLoanOfferTerms(sized, sized.players[target.id], 'in', 'opcao_compra'),
+      loanFee: 0,
+      buyFee: Math.round(mv * 0.75),
+      wageSharePct: 0.85,
+    };
+
+    const friendlyEval = evaluateLoanProposal({
+      state: friendlyState,
+      playerId: target.id,
+      targetClubId: sized.userClubId,
+      direction: 'in',
+      terms: lowballTerms,
+    });
+    const hostileEval = evaluateLoanProposal({
+      state: hostileState,
+      playerId: target.id,
+      targetClubId: sized.userClubId,
+      direction: 'in',
+      terms: lowballTerms,
+    });
+
+    assert.equal(hostileEval.accepted, false, `Hostile club must reject 75% lowball for marketValue=${mv}`);
+    assert.ok(hostileEval.counterTerms, `Hostile club must counter for marketValue=${mv}`);
+    if (friendlyEval.accepted) {
+      assert.ok((hostileEval.counterTerms!.buyFee ?? 0) > lowballTerms.buyFee);
+    } else {
+      assert.ok(
+        (hostileEval.counterTerms!.buyFee ?? 0) > (friendlyEval.counterTerms!.buyFee ?? 0),
+        `Hostile buyFee must exceed friendly buyFee for marketValue=${mv}`,
+      );
+    }
+  }
+});

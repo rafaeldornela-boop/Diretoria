@@ -4340,6 +4340,42 @@ export function simulateMatch(
       }
     };
 
+    const finalizeSequenceCoachEvaluation = () => {
+      // Post-goal extraordinary re-evaluation (with updated score/stats) & 8-checkpoint schedule.
+      // Runs at the end of every sequence path (including early exits) so a goal at a checkpoint
+      // minute is evaluated once with the new score and scheduled checkpoints stay within tolerance.
+      const scoreChangedSinceLastEval =
+        homeGoals !== lastEvalHomeGoals || awayGoals !== lastEvalAwayGoals;
+      if (
+        pendingPostGoalEval &&
+        scoreChangedSinceLastEval &&
+        minute < 90 &&
+        minute > lastEvalMinute
+      ) {
+        runCoachEvaluationCycle(minute, 'post_goal');
+        pendingPostGoalEval = false;
+        // Absorb any scheduled checkpoint already passed or immediately adjacent (<= 2 min) to avoid churn
+        while (
+          nextScheduledIdx < COACH_EVALUATION_MINUTES.length &&
+          COACH_EVALUATION_MINUTES[nextScheduledIdx] <= minute + 2
+        ) {
+          nextScheduledIdx++;
+        }
+      } else if (
+        nextScheduledIdx < COACH_EVALUATION_MINUTES.length &&
+        minute >= COACH_EVALUATION_MINUTES[nextScheduledIdx] &&
+        minute > lastEvalMinute
+      ) {
+        while (
+          nextScheduledIdx < COACH_EVALUATION_MINUTES.length &&
+          minute >= COACH_EVALUATION_MINUTES[nextScheduledIdx]
+        ) {
+          nextScheduledIdx++;
+        }
+        runCoachEvaluationCycle(minute, 'scheduled');
+      }
+    };
+
     const isClutch = minute >= 68 && Math.abs(homeGoals - awayGoals) <= 1;
     const hStr = computeLiveStrength(homeRt, isBigMatch, isClutch, homeGoals - awayGoals, minute);
     const aStr = computeLiveStrength(awayRt, isBigMatch, isClutch, awayGoals - homeGoals, minute);
@@ -4482,6 +4518,7 @@ export function simulateMatch(
       } else {
         addMomentum(minute, defRt.side, 2);
       }
+      finalizeSequenceCoachEvaluation();
       continue;
     }
 
@@ -4731,6 +4768,7 @@ export function simulateMatch(
           }
           executeShot(attRt, defRt, fkShooter, progressor, minute, 'bola_parada', corridor, fkXg);
         }
+        finalizeSequenceCoachEvaluation();
         continue;
       }
 
@@ -4787,6 +4825,7 @@ export function simulateMatch(
       } else {
         addMomentum(minute, defRt.side, 1.5);
       }
+      finalizeSequenceCoachEvaluation();
       continue;
     }
 
@@ -4940,6 +4979,7 @@ export function simulateMatch(
           true,
           isContestedPen,
         );
+        finalizeSequenceCoachEvaluation();
         continue;
       }
 
@@ -5028,38 +5068,7 @@ export function simulateMatch(
       }
     }
 
-    // Post-goal extraordinary re-evaluation (with updated score/stats) & 8-checkpoint schedule.
-    // Runs at the end of the sequence so a goal at a checkpoint minute is evaluated once with the new score.
-    const scoreChangedSinceLastEval =
-      homeGoals !== lastEvalHomeGoals || awayGoals !== lastEvalAwayGoals;
-    if (
-      pendingPostGoalEval &&
-      scoreChangedSinceLastEval &&
-      minute < 90 &&
-      minute > lastEvalMinute
-    ) {
-      runCoachEvaluationCycle(minute, 'post_goal');
-      pendingPostGoalEval = false;
-      // Absorb any scheduled checkpoint already passed or immediately adjacent (<= 2 min) to avoid churn
-      while (
-        nextScheduledIdx < COACH_EVALUATION_MINUTES.length &&
-        COACH_EVALUATION_MINUTES[nextScheduledIdx] <= minute + 2
-      ) {
-        nextScheduledIdx++;
-      }
-    } else if (
-      nextScheduledIdx < COACH_EVALUATION_MINUTES.length &&
-      minute >= COACH_EVALUATION_MINUTES[nextScheduledIdx] &&
-      minute > lastEvalMinute
-    ) {
-      while (
-        nextScheduledIdx < COACH_EVALUATION_MINUTES.length &&
-        minute >= COACH_EVALUATION_MINUTES[nextScheduledIdx]
-      ) {
-        nextScheduledIdx++;
-      }
-      runCoachEvaluationCycle(minute, 'scheduled');
-    }
+    finalizeSequenceCoachEvaluation();
   }
 
   // Finalize team possession & pass accuracy stats

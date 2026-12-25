@@ -332,12 +332,18 @@ test('coach RNG streams are independent from main match RNG and match outcomes a
   assert.equal(awaySnaps.length, baseHomeCount);
 
   homeSnaps.forEach((s, i) => {
-    assert.equal(s.minute, awaySnaps[i].minute, 'home and away evaluated at same minute');
+    assert.equal(s.minute, awaySnaps[i].minute, `home and away evaluated at same minute (idx=${i}, home=${s.minute}, away=${awaySnaps[i].minute})`);
     if (i > 0) {
-      assert.ok(s.minute > homeSnaps[i - 1].minute, 'evaluation minutes must be strictly increasing');
+      assert.ok(
+        s.minute > homeSnaps[i - 1].minute,
+        `evaluation minutes must be strictly increasing (idx=${i}, prev=${homeSnaps[i - 1].minute}, curr=${s.minute}, trigger=${s.trigger ?? 'scheduled'})`,
+      );
     }
     if ((s.trigger ?? 'scheduled') === 'scheduled') {
-      assert.ok([15, 25, 35, 45, 55, 65, 75, 85].some((m) => s.minute >= m && s.minute <= m + 2));
+      assert.ok(
+        [15, 25, 35, 45, 55, 65, 75, 85].some((m) => s.minute >= m && s.minute <= m + 2),
+        `scheduled evaluation outside +2m checkpoint window: minute=${s.minute}, trigger=${s.trigger ?? 'scheduled'}, timeline=${homeSnaps.map((x) => `${x.minute}:${x.trigger ?? 'scheduled'}`).join(',')}`,
+      );
     }
   });
 
@@ -557,5 +563,79 @@ test('Stage 2 (1-7): coachId adversário permanece estável entre temporadas, ú
   assert.equal(simA.homeGoals, simB.homeGoals);
   assert.equal(simA.awayGoals, simB.awayGoals);
   assert.deepEqual(simA.coachMemory, simB.coachMemory);
+});
+
+test('Estabilização 1.1: caminhos de saída antecipada preservam janela [15..85]+2, pós-gol, ausência de duplicidade e determinismo', () => {
+  const state = createNewGameState('flamengo', undefined, { worldSeed: 2026 });
+  const fixtures = state.fixtures.filter((f) => f.leagueId === 'br_a' && !f.isKnockout).slice(0, 6);
+  const checkpoints = [15, 25, 35, 45, 55, 65, 75, 85];
+  let sawPostGoalEval = false;
+
+  for (const fx of fixtures) {
+    for (const seed of [101, 202, 303, 404, 505]) {
+      const snaps: CoachMatchSnapshot[] = [];
+      const resA = simulateMatch(fx, state.clubs, state.players, {
+        season: state.season,
+        worldSeed: seed,
+        onSnapshotObservation: (snap) => {
+          snaps.push(snap as CoachMatchSnapshot);
+        },
+      });
+      const resB = simulateMatch(fx, state.clubs, state.players, {
+        season: state.season,
+        worldSeed: seed,
+      });
+
+      assert.equal(resA.homeGoals, resB.homeGoals);
+      assert.equal(resA.awayGoals, resB.awayGoals);
+      assert.deepEqual(resA.coachMemory, resB.coachMemory);
+
+      const homeSnaps = snaps.filter((s) => s.ownSide === 'home');
+      const awaySnaps = snaps.filter((s) => s.ownSide === 'away');
+      assert.equal(homeSnaps.length, awaySnaps.length);
+
+      for (let i = 0; i < homeSnaps.length; i++) {
+        const hs = homeSnaps[i];
+        const as = awaySnaps[i];
+        assert.equal(
+          hs.minute,
+          as.minute,
+          `fx=${fx.id} seed=${seed} idx=${i}: home(${hs.minute}) !== away(${as.minute})`,
+        );
+        const trig = hs.trigger ?? 'scheduled';
+        if (i > 0) {
+          assert.ok(
+            hs.minute > homeSnaps[i - 1].minute,
+            `fx=${fx.id} seed=${seed}: duplicate/non-increasing minute ${hs.minute} (${trig}) after ${homeSnaps[i - 1].minute}`,
+          );
+        }
+        if (trig === 'scheduled') {
+          assert.ok(
+            checkpoints.some((m) => hs.minute >= m && hs.minute <= m + 2),
+            `fx=${fx.id} seed=${seed}: scheduled eval out of window at minute=${hs.minute}, trigger=${trig}, timeline=${homeSnaps.map((x) => `${x.minute}:${x.trigger ?? 'scheduled'}`).join(',')}`,
+          );
+        } else if (trig === 'post_goal') {
+          sawPostGoalEval = true;
+          assert.ok(hs.minute < 90, `fx=${fx.id} seed=${seed}: post_goal eval must occur before 90'`);
+        }
+      }
+
+      // Every expected checkpoint must either be covered by a scheduled eval in [m, m+2]
+      // or absorbed by a post_goal eval in [m-2, m+2]
+      for (const cp of checkpoints) {
+        const covered = homeSnaps.some((s) => {
+          const trig = s.trigger ?? 'scheduled';
+          if (trig === 'scheduled') return s.minute >= cp && s.minute <= cp + 2;
+          return s.minute >= cp - 2 && s.minute <= cp + 2;
+        });
+        assert.ok(
+          covered,
+          `fx=${fx.id} seed=${seed}: checkpoint ${cp}' missed! timeline=${homeSnaps.map((x) => `${x.minute}:${x.trigger ?? 'scheduled'}`).join(',')}`,
+        );
+      }
+    }
+  }
+
+  assert.ok(sawPostGoalEval, 'Expected at least one post_goal evaluation across sampled matches');
 });
 

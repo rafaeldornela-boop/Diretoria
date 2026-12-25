@@ -134,11 +134,24 @@ function absRound(season: number, round: number, totalRounds = 32): number {
  * Differentiates estimated fair value from asking price based on club financial stress,
  * contract length, demand, transfer request, and youth potential.
  */
+export interface MarketValuationOptions {
+  /** Club viewing the valuation; when different from selling club, buyer-safe mode applies automatically. */
+  viewerClubId?: string | null;
+  perspective?: 'seller' | 'buyer' | 'neutral';
+  /** Optional scouted overall estimate used instead of exact hidden `player.overall`. */
+  observedOverall?: number;
+  /** Optional scouted potential estimate (only used when buyer scouting provides it). */
+  observedPotential?: number | null;
+  /** Optional confidence (0..100) for the buyer's scouting estimate. */
+  scoutConfidence?: number;
+}
+
 export function computeMarketValuation(
   state: GameState,
   player: Player,
   sellingClub?: Club | null,
   precomputedTotalWeeklyWages?: number,
+  options?: MarketValuationOptions,
 ): MarketValuationBreakdown {
   const club = sellingClub !== undefined ? sellingClub : player.clubId ? state.clubs[player.clubId] || null : null;
   const league = club ? state.leagues.find((l) => l.id === club.leagueId) : null;
@@ -147,6 +160,11 @@ export function computeMarketValuation(
     club ? state.ecosystem?.clubFormationStats?.[club.id]?.formativeReputation ?? 60 : 60;
   const interestCount = player.marketInterestClubIds?.length ?? 0;
 
+  const isBuyerPerspective =
+    options?.perspective === 'buyer' ||
+    Boolean(options?.viewerClubId && club && options.viewerClubId !== club.id);
+
+  // Buyer perspective strictly hides true hidden `player.potential` unless explicitly observed via scouting
   const ecoEstimated = computeEcosystemMarketValue({
     player,
     club,
@@ -155,14 +173,19 @@ export function computeMarketValuation(
     worldSeed: state.worldSeed ?? DEFAULT_WORLD_SEED,
     interestCount,
     clubFormationReputation: clubFormRep,
+    hideHiddenPotential: isBuyerPerspective,
+    observedOverall: isBuyerPerspective ? options?.observedOverall : undefined,
   });
 
-  // Blend slightly with player.marketValue to keep stability and avoid abrupt jumps
-  const estimatedValue = roundNiceMoney(
-    player.clubId === null
-      ? Math.max(100_000, Math.round(ecoEstimated * 0.72))
-      : Math.round(ecoEstimated * 0.7 + player.marketValue * 0.3),
-  );
+  // When a buyer supplies an observedOverall, avoid blending the exact raw player.marketValue anchor
+  const baseBlend =
+    isBuyerPerspective && options?.observedOverall !== undefined
+      ? ecoEstimated
+      : player.clubId === null
+        ? Math.max(100_000, Math.round(ecoEstimated * 0.72))
+        : Math.round(ecoEstimated * 0.7 + player.marketValue * 0.3);
+
+  const estimatedValue = roundNiceMoney(baseBlend);
 
   if (!club) {
     return {
@@ -207,6 +230,9 @@ export function computeMarketValuation(
   let statusMult = 1.0;
   let reasonTag = 'Valorização padrão de mercado';
   const isStarter = club.tactics.starterIds.includes(player.id);
+  const perceivedOverall = isBuyerPerspective
+    ? (options?.observedOverall ?? player.overall)
+    : player.overall;
 
   if (player.transferRequested) {
     statusMult = 0.86;
@@ -214,18 +240,43 @@ export function computeMarketValuation(
   } else if (player.isTransferListed) {
     statusMult = 0.88;
     reasonTag = 'Listado para negociação';
-  } else if (isStarter && player.overall >= club.reputation - 2) {
+  } else if (isStarter && perceivedOverall >= club.reputation - 2) {
     statusMult = 1.16;
     reasonTag = 'Peça titular protegida pelo clube';
   }
 
-  // Youth high-potential attraction premium
-  const potentialGap = player.potential - player.overall;
+  // Youth upside premium: seller uses internal knowledge; buyer ONLY uses observed scout potential or form
   let youthPremium = 0;
-  if (player.age <= 21 && potentialGap >= 8) {
-    youthPremium = 0.14;
-    if (reasonTag === 'Valorização padrão de mercado') {
-      reasonTag = 'Jovem com alto potencial valorizado';
+  if (!isBuyerPerspective) {
+    const potentialGap = player.potential - player.overall;
+    if (player.age <= 21 && potentialGap >= 8) {
+      youthPremium = 0.14;
+      if (reasonTag === 'Valorização padrão de mercado') {
+        reasonTag = 'Jovem com alto potencial valorizado';
+      }
+    }
+  } else if (player.age <= 21) {
+    const hasReliableScoutPot =
+      typeof options?.observedPotential === 'number' &&
+      (options?.scoutConfidence ?? 0) >= 60;
+    if (hasReliableScoutPot && options!.observedPotential! - perceivedOverall >= 8) {
+      youthPremium = 0.1;
+      if (reasonTag === 'Valorização padrão de mercado') {
+        reasonTag = 'Jovem promessa observada no mercado';
+      }
+    } else {
+      const obsRating =
+        player.seasonStats.ratingCount > 0
+          ? player.seasonStats.ratingSum / player.seasonStats.ratingCount
+          : player.form.length > 0
+            ? player.form.reduce((s, r) => s + r, 0) / player.form.length
+            : 6.5;
+      if (obsRating >= 7.0) {
+        youthPremium = 0.06;
+        if (reasonTag === 'Valorização padrão de mercado') {
+          reasonTag = 'Jovem em boa fase recente';
+        }
+      }
     }
   }
 
@@ -1983,6 +2034,29 @@ export function advanceAutonomousMarketRound(
       baixa: 2,
     };
 
+    // Anti-repetition, anti-ping-pong (A->B->A), and balanced club concentration derived from real move history
+    const MAX_AI_BUYS_PER_CLUB_PER_SEASON = 3;
+    const recentlyMovedPlayerIds = new Set<string>();
+    const recentSellersByPlayer = new Map<string, Set<string>>();
+    const aiBuysByClubThisSeason = new Map<string, number>();
+    for (const m of nextMoves) {
+      if (m.kind !== 'compra') continue;
+      if (m.season === working.season) {
+        recentlyMovedPlayerIds.add(m.playerId);
+        if (m.toClubId && !m.involvesUser) {
+          aiBuysByClubThisSeason.set(m.toClubId, (aiBuysByClubThisSeason.get(m.toClubId) || 0) + 1);
+        }
+      }
+      if (m.fromClubId && working.season - m.season <= 2) {
+        let sSet = recentSellersByPlayer.get(m.playerId);
+        if (!sSet) {
+          sSet = new Set<string>();
+          recentSellersByPlayer.set(m.playerId, sSet);
+        }
+        sSet.add(m.fromClubId);
+      }
+    }
+
     for (const buyerId of activeSliceClubIds) {
       if (aiTransfersThisRound >= maxAiTransfersPerRound && aiLoansThisRound >= maxAiLoansPerRound) {
         break;
@@ -2014,10 +2088,12 @@ export function advanceAutonomousMarketRound(
         const buyer = working.clubs[buyerId];
         if (!buyer) break;
 
-        // Attempt permanent signing if budget & policy allow
+        // Attempt permanent signing if budget, seasonal cap & policy allow
+        const buysThisSeason = aiBuysByClubThisSeason.get(buyerId) || 0;
         if (
           !clubPermanentDone &&
           aiTransfersThisRound < maxAiTransfersPerRound &&
+          buysThisSeason < MAX_AI_BUYS_PER_CLUB_PER_SEASON &&
           buyerSquad.length < MAX_AI_SQUAD_FOR_BUY &&
           buyerStrat.financialHealth !== 'critica' &&
           buyerStrat.maxSingleFee >= 250_000
@@ -2033,7 +2109,11 @@ export function advanceAutonomousMarketRound(
               if (cand.clubId === buyerId) return false;
               if (positionToSector(cand.position) !== primaryNeed.sector) return false;
               sawSectorCand = true;
-              if (movedThisRoundPlayerIds.has(cand.id)) {
+              if (
+                movedThisRoundPlayerIds.has(cand.id) ||
+                recentlyMovedPlayerIds.has(cand.id) ||
+                recentSellersByPlayer.get(cand.id)?.has(buyerId)
+              ) {
                 sawUnavailable = true;
                 return false;
               }
@@ -2103,6 +2183,7 @@ export function advanceAutonomousMarketRound(
               target,
               seller,
               getRoundClubWeeklyWages(seller.id),
+              { viewerClubId: buyer.id, perspective: 'buyer' },
             );
             const sellerIsStarter = seller.tactics.starterIds.includes(target.id);
 
@@ -2173,6 +2254,16 @@ export function advanceAutonomousMarketRound(
                 modifiedLineupClubIds.add(seller.id);
                 modifiedLineupClubIds.add(buyer.id);
                 movedThisRoundPlayerIds.add(target.id);
+                recentlyMovedPlayerIds.add(target.id);
+                {
+                  let sSet = recentSellersByPlayer.get(target.id);
+                  if (!sSet) {
+                    sSet = new Set<string>();
+                    recentSellersByPlayer.set(target.id, sSet);
+                  }
+                  sSet.add(seller.id);
+                }
+                aiBuysByClubThisSeason.set(buyer.id, (aiBuysByClubThisSeason.get(buyer.id) || 0) + 1);
                 aiTransfersThisRound++;
                 diag.transfersExecuted += 1;
                 clubPermanentDone = true;
@@ -2305,6 +2396,7 @@ export function advanceAutonomousMarketRound(
               loanCand,
               seller,
               getRoundClubWeeklyWages(seller.id),
+              { viewerClubId: buyer.id, perspective: 'buyer' },
             );
             const loanTerms: LoanOfferTerms = {
               type: rng() < 0.45 ? 'opcao_compra' : 'simples',

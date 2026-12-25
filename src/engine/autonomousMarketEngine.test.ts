@@ -732,5 +732,67 @@ describe('Autonomous Transfer Market — Etapa A.2 Matchmaking, Loans & Diagnost
     const moves2 = out2.autonomousMarket!.moves.map((m) => `${m.kind}:${m.playerId}:${m.toClubId}:${m.agreedFee}`);
     assert.deepEqual(moves1, moves2, 'Seasonal market cycle must be strictly deterministic for the same worldSeed');
   });
+
+  it('prevents hidden potential leakage to uninformed buyers while differentiating scouted knowledge', () => {
+    const state = createFixtureState(4242);
+    const sellerId = Object.keys(state.clubs).find((id) => id !== state.userClubId)!;
+    const buyerUninformedId = state.userClubId;
+    const buyerScoutedId = Object.keys(state.clubs).find(
+      (id) => id !== state.userClubId && id !== sellerId,
+    )!;
+    const seller = state.clubs[sellerId];
+    const basePlayer = Object.values(state.players).find((p) => p.clubId === sellerId)!;
+
+    const lowPotPlayer = { ...basePlayer, age: 19, overall: 70, potential: 72, marketValue: 2_000_000 };
+    const highPotPlayer = { ...basePlayer, age: 19, overall: 70, potential: 90, marketValue: 2_000_000 };
+
+    const uninformedLow = computeMarketValuation(state, lowPotPlayer, seller, undefined, {
+      viewerClubId: buyerUninformedId,
+      perspective: 'buyer',
+    });
+    const uninformedHigh = computeMarketValuation(state, highPotPlayer, seller, undefined, {
+      viewerClubId: buyerUninformedId,
+      perspective: 'buyer',
+    });
+
+    assert.equal(uninformedLow.estimatedValue, uninformedHigh.estimatedValue, 'Uninformed buyer estimate must not leak hidden potential');
+    assert.equal(uninformedLow.askingPrice, uninformedHigh.askingPrice, 'Uninformed buyer asking price must not leak hidden potential');
+    assert.equal(uninformedLow.reasonTag, uninformedHigh.reasonTag, 'Uninformed buyer reasonTag must not leak hidden potential');
+    assert.doesNotMatch(uninformedHigh.reasonTag, /alto potencial/i);
+
+    // Informed buyer with reliable scout report observing high potential sees a distinct valuation
+    const scoutedHigh = computeMarketValuation(state, highPotPlayer, seller, undefined, {
+      viewerClubId: buyerScoutedId,
+      perspective: 'buyer',
+      observedOverall: 70,
+      observedPotential: 89,
+      scoutConfidence: 82,
+    });
+    assert.ok(
+      scoutedHigh.askingPrice > uninformedHigh.askingPrice,
+      `Informed buyer with reliable scouted potential (${scoutedHigh.askingPrice}) should value prospect higher than uninformed buyer (${uninformedHigh.askingPrice})`,
+    );
+  });
+
+  it('prevents same-season repeat transfers and A->B->A ping-pong cycles', () => {
+    const state = createFixtureState(5151);
+    const out = runSeasonalAutonomousMarketCycle(state);
+    const compras = (out.autonomousMarket?.moves || []).filter(
+      (m) => m.kind === 'compra' && m.season === out.season && !m.involvesUser,
+    );
+    const movedIds = compras.map((m) => m.playerId);
+    assert.equal(
+      new Set(movedIds).size,
+      movedIds.length,
+      'No player should be permanently transferred twice in the same season',
+    );
+    const buysByClub = new Map<string, number>();
+    for (const m of compras) {
+      if (m.toClubId) buysByClub.set(m.toClubId, (buysByClub.get(m.toClubId) || 0) + 1);
+    }
+    for (const [cid, count] of buysByClub.entries()) {
+      assert.ok(count <= 3, `Club ${cid} exceeded balanced seasonal AI buy limit (${count})`);
+    }
+  });
 });
 

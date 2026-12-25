@@ -599,23 +599,41 @@ export function computeEcosystemMarketValue(params: {
   worldSeed: number;
   interestCount?: number;
   clubFormationReputation?: number;
+  /** When true, omits true hidden `player.potential` from valuation (buyer-safe perspective). */
+  hideHiddenPotential?: boolean;
+  /** Optional scouted overall estimate used instead of exact hidden `player.overall`. */
+  observedOverall?: number;
 }): number {
-  const { player, club, leagueTier, season, worldSeed } = params;
+  const { player, club, leagueTier, season, worldSeed, hideHiddenPotential } = params;
   if (isPlayerRetired(player)) return 0;
 
-  const baseAnchor = calculateMarketValue(player.overall, player.overall, player.age);
-  const potentialGap = Math.max(0, player.potential - player.overall);
+  const anchorOverall = params.observedOverall ?? player.overall;
+  const baseAnchor = calculateMarketValue(anchorOverall, anchorOverall, player.age);
 
-  // Preserve real scouting uncertainty: potential edge carries deterministic estimation noise
-  const noiseUnit = deterministicUnitSigned(worldSeed, season, player.id);
-  const exposureTrust = clamp((player.careerHistory.length + 1) / 6, 0.25, 1.0);
-  const uncertaintyMultiplier = 1 + noiseUnit * (0.26 - exposureTrust * 0.14);
-  const estimatedUpside = clamp(potentialGap * uncertaintyMultiplier, 0, 18);
-
-  // Youth upside premium decays quickly if prospect turns 22+ without high current overall
-  const upsideAgeGate =
-    player.age <= 19 ? 1.0 : player.age <= 21 ? 0.72 : player.age <= 23 ? 0.36 : 0.08;
-  const upsideFactor = 1 + estimatedUpside * 0.022 * upsideAgeGate;
+  // Youth upside premium decays quickly if prospect turns 22+ without high current overall.
+  // Buyer-safe mode strictly avoids reading hidden `player.potential`.
+  let upsideFactor = 1.0;
+  if (!hideHiddenPotential) {
+    const potentialGap = Math.max(0, player.potential - anchorOverall);
+    const noiseUnit = deterministicUnitSigned(worldSeed, season, player.id);
+    const exposureTrust = clamp((player.careerHistory.length + 1) / 6, 0.25, 1.0);
+    const uncertaintyMultiplier = 1 + noiseUnit * (0.26 - exposureTrust * 0.14);
+    const estimatedUpside = clamp(potentialGap * uncertaintyMultiplier, 0, 18);
+    const upsideAgeGate =
+      player.age <= 19 ? 1.0 : player.age <= 21 ? 0.72 : player.age <= 23 ? 0.36 : 0.08;
+    upsideFactor = 1 + estimatedUpside * 0.022 * upsideAgeGate;
+  } else if (player.age <= 21) {
+    // Observable youth form signal only (no access to hidden potential)
+    const obsRating =
+      player.seasonStats.ratingCount > 0
+        ? player.seasonStats.ratingSum / player.seasonStats.ratingCount
+        : player.form.length > 0
+          ? player.form.reduce((s, r) => s + r, 0) / player.form.length
+          : 6.5;
+    if (obsRating >= 6.9) {
+      upsideFactor = clamp(1 + (obsRating - 6.7) * 0.09, 1.0, 1.08);
+    }
+  }
 
   // Age curve multiplier
   let ageFactor: number;

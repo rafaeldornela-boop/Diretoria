@@ -55,7 +55,9 @@ function roundToStep(value: number, step: number): number {
 
 function roundMoneyNice(amount: number): number {
   if (amount <= 0) return 0;
-  if (amount < 250_000) return roundToStep(amount, 25_000);
+  if (amount < 100_000) return roundToStep(amount, 1_000);
+  if (amount < 250_000) return roundToStep(amount, 5_000);
+  if (amount < 1_000_000) return roundToStep(amount, 10_000);
   if (amount < 2_000_000) return roundToStep(amount, 50_000);
   if (amount < 15_000_000) return roundToStep(amount, 250_000);
   return roundToStep(amount, 500_000);
@@ -614,7 +616,8 @@ export function evaluateLoanProposal(params: {
       };
     }
 
-    if (loanFee > maxWillingLoanFee + 25_000) {
+    const outFeeTolerance = Math.min(25_000, Math.round(maxWillingLoanFee * 0.03));
+    if (loanFee > maxWillingLoanFee + outFeeTolerance) {
       return {
         accepted: false,
         reason: `${targetClub.shortName} considera a taxa de empréstimo alta e topa pagar até ${formatMoney(maxWillingLoanFee)}.`,
@@ -798,9 +801,11 @@ export function evaluateLoanProposal(params: {
             ),
         );
 
+  const feeTolerance = Math.min(25_000, Math.round(requiredLoanFee * 0.03));
+  const buyTolerance = Math.min(50_000, Math.round(requiredBuyFee * 0.03));
   const shareShort = share + 0.001 < requiredShare;
-  const feeShort = loanFee + 25_000 < requiredLoanFee;
-  const buyShort = terms.type !== 'simples' && buyFee + 50_000 < requiredBuyFee;
+  const feeShort = loanFee + feeTolerance < requiredLoanFee;
+  const buyShort = terms.type !== 'simples' && buyFee + buyTolerance < requiredBuyFee;
 
   if (shareShort || feeShort || buyShort) {
     const reasons: string[] = [];
