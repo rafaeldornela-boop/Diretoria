@@ -161,9 +161,60 @@ function potentialBandToAssessment(
 }
 
 /**
+ * Computes a deterministic overall estimate strictly from publicly observable signals
+ * (club reputation, league tier, starter status, age curve, and recent match rating).
+ * NEVER reads `player.overall`, `player.potential`, or `player.marketValue`.
+ */
+function estimateObservableOverallBaseline(
+  state: GameState,
+  player: Player,
+  sellerClub?: Club | null,
+): number {
+  const club = sellerClub !== undefined ? sellerClub : player.clubId ? state.clubs[player.clubId] || null : null;
+  const league = club ? state.leagues.find((l) => l.id === club.leagueId) : null;
+  const tier = league?.tier ?? 2;
+
+  const baseFromClub = club
+    ? club.reputation
+    : tier === 1
+      ? 72
+      : tier === 2
+        ? 66
+        : tier === 3
+          ? 60
+          : 55;
+  const tierAdj = tier === 1 ? 0 : tier === 2 ? -2 : tier === 3 ? -4 : -6;
+  const isStarter = club ? club.tactics.starterIds.includes(player.id) : false;
+  const roleAdj = club ? (isStarter ? 2 : -4) : -2;
+
+  const ageAdj =
+    player.age <= 19
+      ? -6
+      : player.age <= 21
+        ? -3
+        : player.age <= 23
+          ? -1
+          : player.age <= 29
+            ? 1
+            : player.age <= 32
+              ? -1
+              : -3;
+
+  const avgRating =
+    player.seasonStats.ratingCount > 0
+      ? player.seasonStats.ratingSum / player.seasonStats.ratingCount
+      : player.form.length > 0
+        ? player.form.reduce((s, r) => s + r, 0) / player.form.length
+        : 6.5;
+  const formAdj = clamp(Math.round((avgRating - 6.5) * 4), -4, 5);
+
+  return clamp(Math.round(baseFromClub + tierAdj + roleAdj + ageAdj + formAdj), 42, 92);
+}
+
+/**
  * Evaluates a club's individual, fallible, deterministic perception of an external player.
  * Reuses scoutingEngine.estimatePotentialBand() and regional capture network metadata,
- * WITHOUT exposing raw true potential when observation is insufficient or unreliable.
+ * WITHOUT exposing raw true overall or potential when observation is insufficient or unreliable.
  */
 export function evaluateClubPlayerPerception(params: {
   state: GameState;
@@ -175,6 +226,7 @@ export function evaluateClubPlayerPerception(params: {
   const { state, club, player } = params;
   const worldSeed = state.worldSeed ?? DEFAULT_WORLD_SEED;
   const persisted = state.autonomousMarket?.clubScoutKnowledge?.[club.id]?.[player.id];
+  const sellerClub = player.clubId ? state.clubs[player.clubId] : null;
 
   // Estimate club judging accuracy (1..20) from facilities & reputation (no new scouting system)
   const youthFac = club.facilities?.youth ?? 2;
@@ -197,7 +249,6 @@ export function evaluateClubPlayerPerception(params: {
     knowledge = clamp(Math.round(persisted.knowledge), 0, 100);
   } else {
     // Baseline exposure only from observable public/regional signals (never true potential)
-    const sellerClub = player.clubId ? state.clubs[player.clubId] : null;
     const sameLeague = Boolean(sellerClub && sellerClub.leagueId === club.leagueId);
     const sameCountry = Boolean(sellerClub && sellerClub.country === club.country);
     const netBonus = club.captureNetwork && sellerClub && sameCountry ? 8 : 0;
@@ -233,7 +284,14 @@ export function evaluateClubPlayerPerception(params: {
     7,
   );
   const overallNoise = Math.round((rng() * 2 - 1) * overallErrorMargin);
-  const estimatedOverall = clamp(player.overall + overallNoise, 35, 99);
+
+  // Without reliable scouting (knowledge < 65), NEVER read player.overall directly or indirectly.
+  // With reliable scouting (knowledge >= 65), the scout has actually observed the player and only
+  // carries deterministic scouting noise inversely proportional to knowledge and judging accuracy.
+  const baseOverall = isReliableForPotential
+    ? player.overall
+    : estimateObservableOverallBaseline(state, player, sellerClub);
+  const estimatedOverall = clamp(baseOverall + overallNoise, 35, 99);
 
   // Critical guard: insufficient knowledge NEVER yields a trusted potential band
   let estimatedPotentialBand: PotentialBand | null = null;
@@ -429,7 +487,8 @@ export function computeMarketValuation(
     } else {
       const worldSeed = state.worldSeed ?? DEFAULT_WORLD_SEED;
       const noiseRng = createSeededRng(`mkt_blind_${worldSeed}_${player.id}`);
-      const estOvr = clamp(player.overall + Math.round((noiseRng() * 2 - 1) * 5), 35, 99);
+      const blindBaseline = estimateObservableOverallBaseline(state, player, club);
+      const estOvr = clamp(blindBaseline + Math.round((noiseRng() * 2 - 1) * 5), 35, 99);
       derivedPerception = {
         knowledge: 20,
         judgingAccuracy: 8,
@@ -2424,6 +2483,7 @@ export function advanceAutonomousMarketRound(
           let sawSquadOrGk = false;
           const perceptionByCandId = new Map<string, ClubPlayerMarketPerception>();
           const objectiveByCandId = new Map<string, AcquisitionObjective>();
+          const valuationByCandId = new Map<string, MarketValuationBreakdown>();
 
           const matches = sellerPool
             .filter((cand) => {
@@ -2436,10 +2496,6 @@ export function advanceAutonomousMarketRound(
                 recentSellersByPlayer.get(cand.id)?.has(buyerId)
               ) {
                 sawUnavailable = true;
-                return false;
-              }
-              if (cand.marketValue > buyerStrat.maxSingleFee * 1.15) {
-                sawPriceOrBudget = true;
                 return false;
               }
               const sClub = cand.clubId ? working.clubs[cand.clubId] : null;
@@ -2497,8 +2553,30 @@ export function advanceAutonomousMarketRound(
                 return false;
               }
 
+              const perceivedVal = computeMarketValuation(
+                working,
+                cand,
+                sClub,
+                getRoundClubWeeklyWages(sClub.id),
+                {
+                  viewerClubId: buyer.id,
+                  perspective: 'buyer',
+                  observedOverall: perception.estimatedOverall,
+                  observedPotential:
+                    perception.isReliableForPotential && perception.potentialAssessment === 'alto'
+                      ? perception.estimatedOverall + 8
+                      : null,
+                  scoutConfidence: perception.knowledge,
+                },
+              );
+              if (perceivedVal.estimatedValue > buyerStrat.maxSingleFee * 1.15) {
+                sawPriceOrBudget = true;
+                return false;
+              }
+
               perceptionByCandId.set(cand.id, perception);
               objectiveByCandId.set(cand.id, cls.objective);
+              valuationByCandId.set(cand.id, perceivedVal);
               return true;
             })
             .sort((a, b) => {
@@ -2539,22 +2617,7 @@ export function advanceAutonomousMarketRound(
             );
             const seller = working.clubs[target.clubId];
             const sellerSquad = seniorByClub.get(seller.id) || [];
-            const val = computeMarketValuation(
-              working,
-              target,
-              seller,
-              getRoundClubWeeklyWages(seller.id),
-              {
-                viewerClubId: buyer.id,
-                perspective: 'buyer',
-                observedOverall: targetPerception.estimatedOverall,
-                observedPotential:
-                  targetPerception.isReliableForPotential && targetPerception.potentialAssessment === 'alto'
-                    ? targetPerception.estimatedOverall + 8
-                    : null,
-                scoutConfidence: targetPerception.knowledge,
-              },
-            );
+            const val = valuationByCandId.get(target.id)!;
             const sellerIsStarter = seller.tactics.starterIds.includes(target.id);
 
             // Seller willingness: protect core starters unless big fee, distress, listed, or expiring

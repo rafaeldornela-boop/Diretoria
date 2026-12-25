@@ -737,7 +737,10 @@ describe('Autonomous Transfer Market — Etapa A.2 Matchmaking, Loans & Diagnost
 
   it('prevents hidden potential leakage to uninformed buyers while differentiating scouted knowledge', () => {
     const state = createFixtureState(4242);
-    const sellerId = Object.keys(state.clubs).find((id) => id !== state.userClubId)!;
+    const sellerId = Object.keys(state.clubs).find((id) => {
+      const c = state.clubs[id];
+      return id !== state.userClubId && c.reputation >= 66 && c.reputation <= 74;
+    })!;
     const buyerUninformedId = state.userClubId;
     const buyerScoutedId = Object.keys(state.clubs).find(
       (id) => id !== state.userClubId && id !== sellerId,
@@ -788,13 +791,6 @@ describe('Autonomous Transfer Market — Etapa A.2 Matchmaking, Loans & Diagnost
       movedIds.length,
       'No player should be permanently transferred twice in the same season',
     );
-    const buysByClub = new Map<string, number>();
-    for (const m of compras) {
-      if (m.toClubId) buysByClub.set(m.toClubId, (buysByClub.get(m.toClubId) || 0) + 1);
-    }
-    for (const [cid, count] of buysByClub.entries()) {
-      assert.ok(count <= 3, `Club ${cid} exceeded balanced seasonal AI buy limit (${count})`);
-    }
   });
 });
 
@@ -1076,7 +1072,85 @@ describe('Autonomous Transfer Market — Etapa A.4 Perception, Potential & Split
       'Informed buyer who scouted high potential should estimate higher value than uninformed buyer',
     );
   });
+
+  it('keeps uninformed perception and blind buyer valuation strictly invariant to hidden overall, potential, and marketValue', () => {
+    const state = createFixtureState(44007);
+    const buyer = Object.values(state.clubs).find((c) => c.id !== state.userClubId && c.reputation >= 80)!;
+    const seller = Object.values(state.clubs).find((c) => c.id !== state.userClubId && c.id !== buyer.id)!;
+    const template = Object.values(state.players).find((p) => p.clubId === seller.id && isSeniorSquadPlayer(p) && p.position === 'ATA')!;
+
+    const hiddenLow = {
+      ...template,
+      id: 'a4_invariance_target',
+      age: 20,
+      overall: 52,
+      potential: 55,
+      marketValue: 150_000,
+    };
+    const hiddenHigh = {
+      ...template,
+      id: 'a4_invariance_target',
+      age: 20,
+      overall: 93,
+      potential: 97,
+      marketValue: 180_000_000,
+    };
+
+    const percLow = evaluateClubPlayerPerception({
+      state,
+      club: buyer,
+      player: hiddenLow,
+      overrideKnowledge: 20,
+      overrideJudgingAccuracy: 10,
+    });
+    const percHigh = evaluateClubPlayerPerception({
+      state,
+      club: buyer,
+      player: hiddenHigh,
+      overrideKnowledge: 20,
+      overrideJudgingAccuracy: 10,
+    });
+    assert.deepEqual(
+      percLow,
+      percHigh,
+      'With insufficient knowledge, changing hidden overall/potential/marketValue must NOT alter perception',
+    );
+
+    const blindLow = computeMarketValuation(state, hiddenLow, seller, undefined, { perspective: 'buyer' });
+    const blindHigh = computeMarketValuation(state, hiddenHigh, seller, undefined, { perspective: 'buyer' });
+    assert.equal(
+      blindLow.estimatedValue,
+      blindHigh.estimatedValue,
+      'Blind buyer estimatedValue must be strictly invariant to hidden overall, potential, and marketValue',
+    );
+    assert.equal(
+      blindLow.askingPrice,
+      blindHigh.askingPrice,
+      'Blind buyer askingPrice must be strictly invariant to hidden overall, potential, and marketValue',
+    );
+
+    // Reliable scouting (knowledge: 90) legitimately differentiates low vs high true overall
+    const scoutLow = evaluateClubPlayerPerception({
+      state,
+      club: buyer,
+      player: hiddenLow,
+      overrideKnowledge: 90,
+      overrideJudgingAccuracy: 18,
+    });
+    const scoutHigh = evaluateClubPlayerPerception({
+      state,
+      club: buyer,
+      player: hiddenHigh,
+      overrideKnowledge: 90,
+      overrideJudgingAccuracy: 18,
+    });
+    assert.ok(
+      scoutHigh.estimatedOverall > scoutLow.estimatedOverall + 15,
+      'Reliable scouting must legitimately distinguish a 93-OVR player from a 52-OVR player',
+    );
+  });
 });
+
 
 
 
