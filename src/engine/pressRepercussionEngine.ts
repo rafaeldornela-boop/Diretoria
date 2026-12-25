@@ -216,6 +216,19 @@ export function getEffectiveOutletCredibility(
   return clamp(base + adj, 25, 98);
 }
 
+function isUnconfirmedMarketInquiry(article: NewsArticle): boolean {
+  if (article.category !== 'mercado' || article.verifiedEventRef) return false;
+  const text = `${article.headline} ${article.summary}`.toLowerCase();
+  const hasConfirmedDealCue =
+    /(proposta oficial|proposta formal|negociação avançada|mercado fechado|venda oficial|anuncia|contrata|assinou|transferência concluída|empréstimo concluído|renova)/.test(
+      text,
+    );
+  if (hasConfirmedDealCue) return false;
+  return /(sondagem|sondado|monitora|monitorado|observa|desperta interesse|teria sondado|rumor|especulaç|oportunidade de ouro)/.test(
+    text,
+  );
+}
+
 export function resolveArticleVerificationStatus(
   article: NewsArticle,
 ): NewsVerificationStatus {
@@ -232,8 +245,9 @@ export function resolveArticleVerificationStatus(
     case 'noticia':
     case 'entrevista':
     case 'coletiva':
-    default:
       return 'fato_confirmado';
+    default:
+      return isUnconfirmedMarketInquiry(article) ? 'especulacao' : 'fato_confirmado';
   }
 }
 
@@ -1271,39 +1285,41 @@ export function applyNewsRepercussionOnCharacters(
             ? 'Moral -1 e registro na memória do atleta'
             : 'Registrado na memória contextual do atleta';
 
-      const nextPlayer = {
-        ...player,
-        morale: clamp(player.morale + moraleDelta, 20, 100),
-      };
-
-      if (player.behavior) {
-        const memEntry: PlayerMemoryEntry = {
-          id: `pmem_news_${article.id}_${player.id}`,
-          season: nextState.season,
-          round: nextState.currentRound,
-          kind: 'relacao',
-          summary: summary.slice(0, 190),
-          sentiment: isPraise ? 'positivo' : isCritical && !isSpeculation ? 'negativo' : 'neutro',
-          impactWeight: isSpeculation ? 3 : 5,
-          relatedEntityId: article.id,
-          relatedEntityName: article.outlet,
+      if (!isSpeculation) {
+        const nextPlayer = {
+          ...player,
+          morale: clamp(player.morale + moraleDelta, 20, 100),
         };
-        nextPlayer.behavior = {
-          ...player.behavior,
-          memories: [
-            memEntry,
-            ...player.behavior.memories.filter((m) => m.id !== memEntry.id),
-          ].slice(0, 12),
+
+        if (player.behavior) {
+          const memEntry: PlayerMemoryEntry = {
+            id: `pmem_news_${article.id}_${player.id}`,
+            season: nextState.season,
+            round: nextState.currentRound,
+            kind: 'relacao',
+            summary: summary.slice(0, 190),
+            sentiment: isPraise ? 'positivo' : isCritical ? 'negativo' : 'neutro',
+            impactWeight: 5,
+            relatedEntityId: article.id,
+            relatedEntityName: article.outlet,
+          };
+          nextPlayer.behavior = {
+            ...player.behavior,
+            memories: [
+              memEntry,
+              ...player.behavior.memories.filter((m) => m.id !== memEntry.id),
+            ].slice(0, 12),
+          };
+        }
+
+        nextState = {
+          ...nextState,
+          players: {
+            ...nextState.players,
+            [player.id]: nextPlayer,
+          },
         };
       }
-
-      nextState = {
-        ...nextState,
-        players: {
-          ...nextState.players,
-          [player.id]: nextPlayer,
-        },
-      };
 
       const reaction: PressCharacterReactionRecord = {
         id: `creact_pl_${article.id}_${player.id}`,

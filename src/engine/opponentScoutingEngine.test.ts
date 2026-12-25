@@ -725,4 +725,64 @@ describe('opponentScoutingEngine (ETAPA 3.2)', () => {
     assert.equal(fxA.homeGoals, fxB.homeGoals);
     assert.equal(fxA.awayGoals, fxB.awayGoals);
   });
+
+  it('16. Bounded deterministic retention (Item F): caps reports, interpretations, and appliedFixtureIds while preserving recent entries', () => {
+    let state = createNewGameState('flamengo', undefined, { worldSeed: 2026 });
+    const oppId = Object.keys(state.clubs).find((id) => id !== state.userClubId)!;
+    const baseReport = generateOpponentScoutReport(state, oppId, { referenceRound: 5 });
+    const baseInterp = interpretOpponentReport(baseReport, state.owner.coach);
+
+    // Persist 60 reports across seasons 1..3 and mark 140 fixtures applied
+    for (let i = 1; i <= 60; i++) {
+      const season = i <= 20 ? 1 : i <= 40 ? 2 : 3;
+      const round = ((i - 1) % 20) + 1;
+      const fxId = `fx_ret_${i}`;
+      const key = `fx:${fxId}`;
+      state = persistOpponentIntel(
+        state,
+        {
+          reportKey: key,
+          report: {
+            ...baseReport,
+            id: `rep_${i}`,
+            fixtureId: fxId,
+            generatedAtSeason: season,
+            generatedAtRound: round,
+          },
+          interpretation: {
+            ...baseInterp,
+            id: `int_${i}`,
+            reportId: `rep_${i}`,
+            fixtureId: fxId,
+          },
+          reusedFromCache: false,
+        },
+        true,
+      );
+    }
+
+    assert.ok(state.opponentScouting);
+    assert.equal(Object.keys(state.opponentScouting.reports).length, 48);
+    assert.equal(Object.keys(state.opponentScouting.interpretations).length, 48);
+    assert.ok(state.opponentScouting.reports['fx:fx_ret_60'], 'Most recent report must be preserved');
+    assert.equal(state.opponentScouting.reports['fx:fx_ret_1'], undefined, 'Oldest report must be pruned');
+    assert.ok(state.opponentScouting.appliedFixtureIds.includes('fx_ret_60'));
+
+    // Exceeding appliedFixtureIds cap via legacy save migrates cleanly and idempotently
+    const oversizedApplied = Array.from({ length: 150 }, (_, idx) => `fx_old_${idx + 1}`);
+    const legacyOversized = {
+      ...state,
+      opponentScouting: {
+        ...state.opponentScouting,
+        appliedFixtureIds: oversizedApplied,
+      },
+    };
+    const migratedOnce = migrateOpponentScoutingState(legacyOversized);
+    assert.equal(migratedOnce.opponentScouting!.appliedFixtureIds.length, 120);
+    assert.ok(migratedOnce.opponentScouting!.appliedFixtureIds.includes('fx_old_150'));
+    assert.ok(!migratedOnce.opponentScouting!.appliedFixtureIds.includes('fx_old_1'));
+
+    const migratedTwice = migrateOpponentScoutingState(migratedOnce);
+    assert.equal(migratedTwice, migratedOnce, 'Migration must be idempotent once within limits');
+  });
 });

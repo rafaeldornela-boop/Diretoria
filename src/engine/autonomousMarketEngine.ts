@@ -2707,18 +2707,22 @@ export function respondToIncomingOffer(
     rationale: offer.rationale,
   });
 
-  const saleNews = createBehavioralNewsArticle({
-    id: `news_mkt_sold_${offer.id}`,
-    season: nextState.season,
-    round: nextState.currentRound,
-    category: 'mercado',
-    headline: `Venda oficial: ${userClub.shortName} negocia ${player.name} com o ${buyerClub.name} por ${formatMoney(offer.upfrontFee + offer.installmentsTotal)}`,
-    summary: `Após aval do clube e do atleta, ${player.name} assinou por ${offer.contractYears} temporadas com o ${buyerClub.shortName}.${offer.sellOnPct > 0 ? ` O ${userClub.shortName} manteve ${offer.sellOnPct}% de futura venda.` : ''}`,
-    relatedClubId: userClub.id,
-    relatedPlayerId: player.id,
-    outlet: 'Portal Mercado FC',
-    isBreaking: offer.upfrontFee + offer.installmentsTotal >= 15_000_000,
-  });
+  const recordedSaleMoveId = nextState.autonomousMarket?.moves?.[0]?.id;
+  const saleNews = {
+    ...createBehavioralNewsArticle({
+      id: `news_mkt_sold_${offer.id}`,
+      season: nextState.season,
+      round: nextState.currentRound,
+      category: 'mercado',
+      headline: `Venda oficial: ${userClub.shortName} negocia ${player.name} com o ${buyerClub.name} por ${formatMoney(offer.upfrontFee + offer.installmentsTotal)}`,
+      summary: `Após aval do clube e do atleta, ${player.name} assinou por ${offer.contractYears} temporadas com o ${buyerClub.shortName}.${offer.sellOnPct > 0 ? ` O ${userClub.shortName} manteve ${offer.sellOnPct}% de futura venda.` : ''}`,
+      relatedClubId: userClub.id,
+      relatedPlayerId: player.id,
+      outlet: 'Portal Mercado FC',
+      isBreaking: offer.upfrontFee + offer.installmentsTotal >= 15_000_000,
+    }),
+    ...(recordedSaleMoveId ? { verifiedEventRef: recordedSaleMoveId } : {}),
+  };
 
   nextState = {
     ...nextState,

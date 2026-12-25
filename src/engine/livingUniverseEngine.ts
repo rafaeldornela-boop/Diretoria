@@ -198,6 +198,11 @@ export interface LivingUniverseState {
   publishedArticleEventIds: string[];
   lastProcessedSeason: number;
   lastProcessedRound: number;
+  /** Tracks last round whose rivalries were synchronized (prevents double-processing across post-match & round end). */
+  lastRivalryProcessedSeason?: number;
+  lastRivalryProcessedRound?: number;
+  /** Tracks seasons already finalized by rollover (guarantees rollover idempotency). */
+  finalizedSeasons?: number[];
   /** Stage 5.2 continuous historical memory per club (optional for legacy save compatibility). */
   clubHistories?: Record<string, ClubHistoricalMemory>;
   /** Stage 5.2 dynamic club-to-club rivalries (strictly separate from personal player relations). */
@@ -596,7 +601,11 @@ function composeArticleByOutlet(
     journalistId: voice.journalistId,
     journalistName: voice.journalistName,
     journalistRole: voice.journalistRole,
-    verifiedEventRef: event.verified ? event.id : undefined,
+    verifiedEventRef: event.verified
+      ? typeof event.metrics?.moveId === 'string'
+        ? event.metrics.moveId
+        : event.id
+      : undefined,
     verificationStatus,
     repercussionNote: consequenceNote,
   };
@@ -873,9 +882,12 @@ export function getClubHistoricalSummary(
 function ensureLivingState(state: GameState): LivingUniverseState {
   const existing = state.livingUniverse;
   const leagueTierById = new Map((state.leagues || []).map((l) => [l.id, l.tier]));
-  const clubStates: Record<string, ClubLivingState> = existing?.clubStates
-    ? { ...existing.clubStates }
-    : {};
+  const clubStates: Record<string, ClubLivingState> = {};
+  if (existing?.clubStates) {
+    for (const [cid, cs] of Object.entries(existing.clubStates)) {
+      clubStates[cid] = { ...cs };
+    }
+  }
   const clubHistories: Record<string, ClubHistoricalMemory> = {};
   if (existing?.clubHistories) {
     for (const [cid, h] of Object.entries(existing.clubHistories)) {
@@ -888,6 +900,13 @@ function ensureLivingState(state: GameState): LivingUniverseState {
       rivalries[k] = { ...r, reasons: [...(r.reasons || [])] };
     }
   }
+  const archivedSeasons: LivingUniverseSeasonArchive[] = existing?.archivedSeasons
+    ? existing.archivedSeasons.map((a) => ({
+        ...a,
+        byKind: { ...(a.byKind || {}) },
+        topHighlights: [...(a.topHighlights || [])],
+      }))
+    : [];
 
   for (const club of Object.values(state.clubs || {})) {
     if (!clubStates[club.id]) {
@@ -902,93 +921,54 @@ function ensureLivingState(state: GameState): LivingUniverseState {
     version: LIVING_UNIVERSE_VERSION,
     clubStates,
     events: existing?.events ? [...existing.events] : [],
-    archivedSeasons: existing?.archivedSeasons ? [...existing.archivedSeasons] : [],
+    archivedSeasons,
     processedEventIds: existing?.processedEventIds ? [...existing.processedEventIds] : [],
     publishedArticleEventIds: existing?.publishedArticleEventIds
       ? [...existing.publishedArticleEventIds]
       : [],
     lastProcessedSeason: existing?.lastProcessedSeason ?? 0,
     lastProcessedRound: existing?.lastProcessedRound ?? 0,
+    lastRivalryProcessedSeason: existing?.lastRivalryProcessedSeason,
+    lastRivalryProcessedRound: existing?.lastRivalryProcessedRound,
+    finalizedSeasons: existing?.finalizedSeasons ? [...existing.finalizedSeasons] : [],
     clubHistories,
     rivalries,
   };
 }
 
 /**
- * Generates proportional, deterministic living-universe events across all 92 clubs,
- * converts only the most relevant events into differentiated dynamic press articles,
- * and applies grounded consequences without touching user CEO/coach autonomy.
+ * Synchronizes dynamic club-to-club rivalries from played fixtures in `completedRound`.
+ * Idempotent per (season, completedRound) so calling it before post-match reactions
+ * and again inside `advanceLivingUniverseRound` never double-counts matches or events.
  */
-export function advanceLivingUniverseRound(
+export function syncLivingUniverseRivalriesForRound(
   state: GameState,
   completedRound: number,
 ): GameState {
   const season = state.season ?? 1;
-  const worldSeed = state.worldSeed ?? 2026;
   const prev = state.livingUniverse;
-
-  // Idempotency guard against double-processing the same round
   if (
     prev &&
-    prev.lastProcessedSeason === season &&
-    prev.lastProcessedRound === completedRound
+    prev.lastRivalryProcessedSeason === season &&
+    prev.lastRivalryProcessedRound === completedRound
   ) {
     return state;
   }
 
   const living = ensureLivingState(state);
   const processedSet = new Set(living.processedEventIds);
-  const publishedSet = new Set(living.publishedArticleEventIds);
-  const { ranksByClub, leagueById } = buildLeagueRankMap(state);
-
-  const nextClubs: Record<string, Club> = { ...state.clubs };
-  let clubsMutated = false;
-  let nextTown = state.town;
-  const newEvents: LivingUniverseEvent[] = [];
-
-  // Map latest fixture result per club in completedRound in a single O(fixtures) pass
-  const roundResultByClub = new Map<
-    string,
-    { outcome: 'W' | 'D' | 'L'; goalsFor: number; goalsAgainst: number; fixture: Fixture }
-  >();
-  for (const fx of state.fixtures || []) {
-    if (!fx.played || fx.round !== completedRound || fx.homeGoals === null || fx.awayGoals === null) {
-      continue;
-    }
-    const hg = fx.homeGoals;
-    const ag = fx.awayGoals;
-    roundResultByClub.set(fx.homeClubId, {
-      outcome: hg > ag ? 'W' : hg === ag ? 'D' : 'L',
-      goalsFor: hg,
-      goalsAgainst: ag,
-      fixture: fx,
-    });
-    roundResultByClub.set(fx.awayClubId, {
-      outcome: ag > hg ? 'W' : ag === hg ? 'D' : 'L',
-      goalsFor: ag,
-      goalsAgainst: hg,
-      fixture: fx,
-    });
-  }
-
+  const leagueById = new Map((state.leagues || []).map((l) => [l.id, l]));
   const clubHistories = living.clubHistories!;
   const rivalries = living.rivalries!;
   let negotiationsToSync = state.negotiations;
+  const rivalryEvents: LivingUniverseEvent[] = [];
 
-  const pushEvent = (ev: LivingUniverseEvent) => {
-    if (processedSet.has(ev.id)) return;
-    processedSet.add(ev.id);
-    newEvents.push(ev);
-    recordEventInClubHistory(clubHistories, ev);
-  };
-
-  // 0. Update dynamic club-to-club rivalries from real played fixtures (never personal player relations)
   for (const fx of state.fixtures || []) {
     if (!fx.played || fx.round !== completedRound || fx.homeGoals === null || fx.awayGoals === null) {
       continue;
     }
-    const homeClub = nextClubs[fx.homeClubId];
-    const awayClub = nextClubs[fx.awayClubId];
+    const homeClub = state.clubs?.[fx.homeClubId];
+    const awayClub = state.clubs?.[fx.awayClubId];
     if (!homeClub || !awayClub || homeClub.id === awayClub.id) continue;
 
     const baseRivalry = getClubRivalryLevel(homeClub, awayClub);
@@ -1098,38 +1078,129 @@ export function advanceLivingUniverseRound(
       const bWins = rec.clubAId === homeClub.id ? rec.clubBWins : rec.clubAWins;
       const compName = fx.competitionName || leagueById.get(homeClub.leagueId)?.name || 'Competição';
       const sev: 1 | 2 | 3 | 4 | 5 = isFinal || rec.level === 3 ? 5 : escalated || fx.isKnockout ? 4 : 3;
-      pushEvent({
-        id: `lu_riv_${key}_s${season}_r${completedRound}`,
-        season,
-        round: completedRound,
-        clubId: homeClub.id,
-        clubName: homeClub.name,
-        leagueId: homeClub.leagueId,
-        leagueName: compName,
-        kind: 'confronto_rivalidade',
-        severity: sev,
-        isRumor: false,
-        verified: true,
-        secondaryClubId: awayClub.id,
-        secondaryClubName: awayClub.name,
-        headlineFact: isFinal
-          ? `Decisão histórica: ${homeClub.shortName} ${hg}x${ag} ${awayClub.shortName} eleva rivalidade`
-          : escalated
-            ? `Rivalidade em ebulição: ${homeClub.shortName} x ${awayClub.shortName} ganha peso de clássico`
-            : `Clássico tenso: ${homeClub.shortName} ${hg}x${ag} ${awayClub.shortName} marca a rodada`,
-        details: `No retrospecto recente (${rec.matchesPlayed}j: ${homeClub.shortName} ${aWins}V · ${rec.draws}E · ${bWins}V ${awayClub.shortName}), o encontro pela ${compName} (${rec.lastScoreSummary}) ampliou a tensão entre os clubes.`,
-        metrics: { intensity: rec.intensity, level: rec.level, matchesPlayed: rec.matchesPlayed },
-        historicalTag: isFinal ? 'historic_final_rivalry' : 'rivalry_clash',
-        consequences: [
-          {
-            target: 'intensidade_rivalidade',
-            delta: heatDelta,
-            reason: rec.reasons[0] || 'Confronto decisivo entre os clubes',
-          },
-        ],
-      });
+      const evId = `lu_riv_${key}_s${season}_r${completedRound}`;
+      if (!processedSet.has(evId)) {
+        processedSet.add(evId);
+        const ev: LivingUniverseEvent = {
+          id: evId,
+          season,
+          round: completedRound,
+          clubId: homeClub.id,
+          clubName: homeClub.name,
+          leagueId: homeClub.leagueId,
+          leagueName: compName,
+          kind: 'confronto_rivalidade',
+          severity: sev,
+          isRumor: false,
+          verified: true,
+          secondaryClubId: awayClub.id,
+          secondaryClubName: awayClub.name,
+          headlineFact: isFinal
+            ? `Decisão histórica: ${homeClub.shortName} ${hg}x${ag} ${awayClub.shortName} eleva rivalidade`
+            : escalated
+              ? `Rivalidade em ebulição: ${homeClub.shortName} x ${awayClub.shortName} ganha peso de clássico`
+              : `Clássico tenso: ${homeClub.shortName} ${hg}x${ag} ${awayClub.shortName} marca a rodada`,
+          details: `No retrospecto recente (${rec.matchesPlayed}j: ${homeClub.shortName} ${aWins}V · ${rec.draws}E · ${bWins}V ${awayClub.shortName}), o encontro pela ${compName} (${rec.lastScoreSummary}) ampliou a tensão entre os clubes.`,
+          metrics: { intensity: rec.intensity, level: rec.level, matchesPlayed: rec.matchesPlayed },
+          historicalTag: isFinal ? 'historic_final_rivalry' : 'rivalry_clash',
+          consequences: [
+            {
+              target: 'intensidade_rivalidade',
+              delta: heatDelta,
+              reason: rec.reasons[0] || 'Confronto decisivo entre os clubes',
+            },
+          ],
+        };
+        rivalryEvents.push(ev);
+        recordEventInClubHistory(clubHistories, ev);
+      }
     }
   }
+
+  return {
+    ...state,
+    ...(negotiationsToSync !== state.negotiations ? { negotiations: negotiationsToSync } : {}),
+    livingUniverse: {
+      ...living,
+      events: [...rivalryEvents, ...living.events].slice(0, MAX_ACTIVE_EVENTS),
+      processedEventIds: dedupeCap([...processedSet], MAX_PROCESSED_EVENT_IDS),
+      lastRivalryProcessedSeason: season,
+      lastRivalryProcessedRound: completedRound,
+      clubHistories,
+      rivalries: pruneRivalries(rivalries),
+    },
+  };
+}
+
+/**
+ * Generates proportional, deterministic living-universe events across all 92 clubs,
+ * converts only the most relevant events into differentiated dynamic press articles,
+ * and applies grounded consequences without touching user CEO/coach autonomy.
+ */
+export function advanceLivingUniverseRound(
+  state: GameState,
+  completedRound: number,
+): GameState {
+  const season = state.season ?? 1;
+  const worldSeed = state.worldSeed ?? 2026;
+  const prev = state.livingUniverse;
+
+  // Idempotency guard against double-processing the same round
+  if (
+    prev &&
+    prev.lastProcessedSeason === season &&
+    prev.lastProcessedRound === completedRound
+  ) {
+    return state;
+  }
+
+  // 0. Ensure dynamic rivalries are synchronized exactly once for completedRound
+  const syncedState = syncLivingUniverseRivalriesForRound(state, completedRound);
+  const living = ensureLivingState(syncedState);
+  const processedSet = new Set(living.processedEventIds);
+  const publishedSet = new Set(living.publishedArticleEventIds);
+  const { ranksByClub, leagueById } = buildLeagueRankMap(syncedState);
+
+  const nextClubs: Record<string, Club> = { ...syncedState.clubs };
+  let clubsMutated = false;
+  let nextTown = syncedState.town;
+  const newEvents: LivingUniverseEvent[] = [];
+
+  // Map latest fixture result per club in completedRound in a single O(fixtures) pass
+  const roundResultByClub = new Map<
+    string,
+    { outcome: 'W' | 'D' | 'L'; goalsFor: number; goalsAgainst: number; fixture: Fixture }
+  >();
+  for (const fx of syncedState.fixtures || []) {
+    if (!fx.played || fx.round !== completedRound || fx.homeGoals === null || fx.awayGoals === null) {
+      continue;
+    }
+    const hg = fx.homeGoals;
+    const ag = fx.awayGoals;
+    roundResultByClub.set(fx.homeClubId, {
+      outcome: hg > ag ? 'W' : hg === ag ? 'D' : 'L',
+      goalsFor: hg,
+      goalsAgainst: ag,
+      fixture: fx,
+    });
+    roundResultByClub.set(fx.awayClubId, {
+      outcome: ag > hg ? 'W' : ag === hg ? 'D' : 'L',
+      goalsFor: ag,
+      goalsAgainst: hg,
+      fixture: fx,
+    });
+  }
+
+  const clubHistories = living.clubHistories!;
+  const rivalries = living.rivalries!;
+  const negotiationsToSync = syncedState.negotiations;
+
+  const pushEvent = (ev: LivingUniverseEvent) => {
+    if (processedSet.has(ev.id)) return;
+    processedSet.add(ev.id);
+    newEvents.push(ev);
+    recordEventInClubHistory(clubHistories, ev);
+  };
 
   // 1. Ingest notable autonomous market moves across all 92 clubs, explicitly by move.kind
   const moves: AutonomousMarketMove[] = state.autonomousMarket?.moves || [];
@@ -1803,34 +1874,54 @@ export function advanceLivingUniverseRound(
   }
 
   // 4. Dynamic editorial selection: publish ONLY top-value events (avoid spam & cross-engine duplicates)
-  const existingRoundFeed = (state.newsFeed || []).filter(
+  const existingRoundFeed = (syncedState.newsFeed || []).filter(
     (a) => a.season === season && a.round === completedRound,
   );
-  const hasExistingPrimaryMarketArticle = (ev: LivingUniverseEvent, primaryOutlet: NewsOutlet): boolean => {
+  const isSpeculativeOrDenied = (a: NewsArticle): boolean =>
+    a.editorialKind === 'especulacao' ||
+    a.verificationStatus === 'especulacao' ||
+    a.verificationStatus === 'desmentida';
+
+  const hasExistingPrimaryMarketArticle = (
+    ev: LivingUniverseEvent,
+    extraArticles: NewsArticle[],
+  ): boolean => {
     if (ev.kind !== 'contratacao_relevante' && ev.kind !== 'venda_relevante') return false;
     const moveId = typeof ev.metrics?.moveId === 'string' ? ev.metrics.moveId : undefined;
-    return existingRoundFeed.some((a) => {
+    const pool = [...existingRoundFeed, ...extraArticles];
+    return pool.some((a) => {
       if (a.category !== 'mercado') return false;
-      if (moveId && (a.verifiedEventRef === moveId || a.id === `news_mkt_${moveId}`)) {
-        return true;
+      if (isSpeculativeOrDenied(a)) return false;
+      // Only treat as duplicate when explicitly linked to the verified move/event
+      const matchesMove = moveId
+        ? a.verifiedEventRef === moveId || a.id === `news_mkt_${moveId}`
+        : a.verifiedEventRef === ev.id;
+      if (!matchesMove) return false;
+      // Preserve distinct buyer vs seller club coverage when the existing article targets the other club
+      if (a.relatedClubId && a.relatedClubId !== ev.clubId) {
+        return false;
       }
-      return Boolean(
-        ev.relatedPlayerId &&
-          a.relatedPlayerId === ev.relatedPlayerId &&
-          a.outlet === primaryOutlet &&
-          (a.id.startsWith('news_mkt_') || a.id.startsWith('lu_art_')),
-      );
+      return true;
     });
   };
 
-  const userClub = nextClubs[state.userClubId];
+  const userClub = nextClubs[syncedState.userClubId];
   const userLeagueId = userClub?.leagueId || '';
-  const rankedEvents = [...newEvents]
+  const candidateEventsMap = new Map<string, LivingUniverseEvent>();
+  for (const ev of newEvents) {
+    candidateEventsMap.set(ev.id, ev);
+  }
+  for (const ev of living.events) {
+    if (ev.season === season && ev.round === completedRound && !candidateEventsMap.has(ev.id)) {
+      candidateEventsMap.set(ev.id, ev);
+    }
+  }
+  const rankedEvents = [...candidateEventsMap.values()]
     .filter((ev) => !publishedSet.has(ev.id) && ev.severity >= 2)
     .sort(
       (a, b) =>
-        scoreEventEditorialValue(b, nextClubs[b.clubId], state.userClubId, userLeagueId) -
-          scoreEventEditorialValue(a, nextClubs[a.clubId], state.userClubId, userLeagueId) ||
+        scoreEventEditorialValue(b, nextClubs[b.clubId], syncedState.userClubId, userLeagueId) -
+          scoreEventEditorialValue(a, nextClubs[a.clubId], syncedState.userClubId, userLeagueId) ||
         a.id.localeCompare(b.id),
     );
 
@@ -1841,7 +1932,7 @@ export function advanceLivingUniverseRound(
   for (const ev of rankedEvents) {
     if (articlesBudget <= 0) break;
     const primaryOutlet = choosePrimaryOutletForEvent(ev);
-    const alreadyCoveredByPrimary = hasExistingPrimaryMarketArticle(ev, primaryOutlet);
+    const alreadyCoveredByPrimary = hasExistingPrimaryMarketArticle(ev, generatedArticles);
 
     if (!alreadyCoveredByPrimary) {
       generatedArticles.push(composeArticleByOutlet(ev, primaryOutlet, false, dayOffset++));
@@ -1870,19 +1961,22 @@ export function advanceLivingUniverseRound(
     publishedArticleEventIds: dedupeCap([...publishedSet], MAX_PUBLISHED_EVENT_IDS),
     lastProcessedSeason: season,
     lastProcessedRound: completedRound,
+    lastRivalryProcessedSeason: living.lastRivalryProcessedSeason ?? season,
+    lastRivalryProcessedRound: living.lastRivalryProcessedRound ?? completedRound,
+    finalizedSeasons: living.finalizedSeasons,
     clubHistories,
     rivalries: pruneRivalries(rivalries),
   };
 
   return {
-    ...state,
+    ...syncedState,
     ...(clubsMutated ? { clubs: nextClubs } : {}),
-    ...(nextTown !== state.town ? { town: nextTown } : {}),
-    ...(negotiationsToSync !== state.negotiations ? { negotiations: negotiationsToSync } : {}),
+    ...(nextTown !== syncedState.town ? { town: nextTown } : {}),
+    ...(negotiationsToSync !== syncedState.negotiations ? { negotiations: negotiationsToSync } : {}),
     newsFeed:
       generatedArticles.length > 0
-        ? prependNewsArticles(state.newsFeed, generatedArticles)
-        : state.newsFeed,
+        ? prependNewsArticles(syncedState.newsFeed, generatedArticles)
+        : syncedState.newsFeed,
     livingUniverse: nextLiving,
   };
 }
@@ -1897,6 +1991,15 @@ export function finalizeLivingUniverseSeasonRollover(
   finishedSeason: number,
   summary: SeasonRolloverSummary,
 ): GameState {
+  const prev = state.livingUniverse;
+  if (
+    prev &&
+    (prev.finalizedSeasons?.includes(finishedSeason) ||
+      prev.archivedSeasons?.some((a) => a.season === finishedSeason))
+  ) {
+    return state;
+  }
+
   const living = ensureLivingState(state);
   const processedSet = new Set(living.processedEventIds);
   const publishedSet = new Set(living.publishedArticleEventIds);
@@ -2106,6 +2209,11 @@ export function finalizeLivingUniverseSeasonRollover(
     publishedSet.add(ev.id);
   }
 
+  const nextFinalizedSeasons = [
+    finishedSeason,
+    ...(living.finalizedSeasons || []).filter((s) => s !== finishedSeason),
+  ].slice(0, MAX_ARCHIVED_SEASONS);
+
   return {
     ...state,
     clubs: nextClubs,
@@ -2123,6 +2231,9 @@ export function finalizeLivingUniverseSeasonRollover(
       publishedArticleEventIds: dedupeCap([...publishedSet], MAX_PUBLISHED_EVENT_IDS),
       lastProcessedSeason: finishedSeason,
       lastProcessedRound: 0,
+      lastRivalryProcessedSeason: living.lastRivalryProcessedSeason,
+      lastRivalryProcessedRound: living.lastRivalryProcessedRound,
+      finalizedSeasons: nextFinalizedSeasons,
       clubHistories,
       rivalries: prunedRivalries,
     },
@@ -2160,6 +2271,12 @@ export function migrateLivingUniverseState(state: GameState): GameState {
     return state;
   }
 
+  const normalizedClubStates: Record<string, ClubLivingState> = {};
+  if (existing.clubStates && typeof existing.clubStates === 'object') {
+    for (const [cid, cs] of Object.entries(existing.clubStates)) {
+      normalizedClubStates[cid] = { ...cs };
+    }
+  }
   const normalizedRivalries: Record<string, ClubRivalryRecord> =
     existing.rivalries && typeof existing.rivalries === 'object'
       ? pruneRivalries({ ...existing.rivalries })
@@ -2168,19 +2285,23 @@ export function migrateLivingUniverseState(state: GameState): GameState {
     existing.clubHistories && typeof existing.clubHistories === 'object'
       ? { ...existing.clubHistories }
       : {};
+  const normalizedArchives = Array.isArray(existing.archivedSeasons)
+    ? existing.archivedSeasons.slice(0, MAX_ARCHIVED_SEASONS)
+    : [];
+  const normalizedFinalized = Array.isArray(existing.finalizedSeasons)
+    ? [...new Set(existing.finalizedSeasons.filter((n) => typeof n === 'number'))].slice(
+        0,
+        MAX_ARCHIVED_SEASONS,
+      )
+    : normalizedArchives.map((a) => a.season);
 
   return {
     ...state,
     livingUniverse: {
       version: LIVING_UNIVERSE_VERSION,
-      clubStates:
-        existing.clubStates && typeof existing.clubStates === 'object'
-          ? { ...existing.clubStates }
-          : {},
+      clubStates: normalizedClubStates,
       events: Array.isArray(existing.events) ? existing.events.slice(0, MAX_ACTIVE_EVENTS) : [],
-      archivedSeasons: Array.isArray(existing.archivedSeasons)
-        ? existing.archivedSeasons.slice(0, MAX_ARCHIVED_SEASONS)
-        : [],
+      archivedSeasons: normalizedArchives,
       processedEventIds: Array.isArray(existing.processedEventIds)
         ? dedupeCap(existing.processedEventIds.filter((x) => typeof x === 'string'), MAX_PROCESSED_EVENT_IDS)
         : [],
@@ -2191,6 +2312,13 @@ export function migrateLivingUniverseState(state: GameState): GameState {
         typeof existing.lastProcessedSeason === 'number' ? existing.lastProcessedSeason : 0,
       lastProcessedRound:
         typeof existing.lastProcessedRound === 'number' ? existing.lastProcessedRound : 0,
+      ...(typeof existing.lastRivalryProcessedSeason === 'number'
+        ? { lastRivalryProcessedSeason: existing.lastRivalryProcessedSeason }
+        : {}),
+      ...(typeof existing.lastRivalryProcessedRound === 'number'
+        ? { lastRivalryProcessedRound: existing.lastRivalryProcessedRound }
+        : {}),
+      finalizedSeasons: normalizedFinalized,
       clubHistories: normalizedHistories,
       rivalries: normalizedRivalries,
     },

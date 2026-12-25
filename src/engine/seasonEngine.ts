@@ -50,7 +50,9 @@ import {
 import {
   advanceLivingUniverseRound,
   finalizeLivingUniverseSeasonRollover,
+  syncLivingUniverseRivalriesForRound,
 } from './livingUniverseEngine';
+import { createMatchRng, deriveMatchSeed } from './matchSeed';
 import { clamp } from './deterministicRng';
 import {
   advancePlayerInjuryRecovery,
@@ -774,6 +776,10 @@ export function advanceRoundAndSimulateOthers(
   // Advance any Cup brackets that just completed a stage in currentRound
   working = advanceCupBracketsAfterRound(working, working.currentRound);
 
+  // Sync dynamic club-to-club rivalries BEFORE post-match reactions so the just-played
+  // clash informs press, fans, coach, and board narratives without double-processing later.
+  working = syncLivingUniverseRivalriesForRound(working, working.currentRound);
+
   // Enrich user's completed fixture report with contextual multi-character post-match reactions
   const completedUserFx = working.fixtures.find(
     (f) =>
@@ -922,22 +928,29 @@ export function advanceRoundAndSimulateOthers(
 
     if (nextProg >= 100) {
       nextProg -= 100;
-      const regionCandidates = Object.values(working.players).filter(
-        (p) =>
-          isPlayerActive(p) &&
-          !isUnattachedYouth(p) &&
-          (isSeniorSquadPlayer(p) || p.age >= 17) &&
-          p.region === scout.assignedRegion &&
-          p.clubId !== working.userClubId &&
-          (scout.missionFocus === 'wonderkids' ? p.age <= 22 : true),
-      );
+      const regionCandidates = Object.values(working.players)
+        .filter(
+          (p) =>
+            isPlayerActive(p) &&
+            !isUnattachedYouth(p) &&
+            (isSeniorSquadPlayer(p) || p.age >= 17) &&
+            p.region === scout.assignedRegion &&
+            p.clubId !== working.userClubId &&
+            (scout.missionFocus === 'wonderkids' ? p.age <= 22 : true),
+        )
+        .sort((a, b) => a.id.localeCompare(b.id));
       if (regionCandidates.length > 0) {
         const existingMap = new Map(nextReports.map((r) => [r.playerId, r]));
         const undiscovered = regionCandidates.filter((p) => !existingMap.has(p.id));
-        const target =
-          undiscovered.length > 0
-            ? undiscovered[Math.floor(Math.random() * undiscovered.length)]
-            : regionCandidates[Math.floor(Math.random() * regionCandidates.length)];
+        const pool = undiscovered.length > 0 ? undiscovered : regionCandidates;
+        const scoutRng = createMatchRng(
+          deriveMatchSeed(
+            `regional_scout_${scout.id}_${scout.assignedRegion}_r${working.currentRound}`,
+            working.season ?? 1,
+            working.worldSeed ?? DEFAULT_WORLD_SEED,
+          ),
+        );
+        const target = pool[Math.floor(scoutRng() * pool.length)];
 
         const prevReport = existingMap.get(target.id);
         const updatedReport = prevReport

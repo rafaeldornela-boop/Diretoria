@@ -684,4 +684,173 @@ describe('livingUniverseEngine (Etapa 3.3 + 5.1)', () => {
     assert.equal(secondaryAnalysis.length, 1, 'Must preserve complementary divergent outlet analysis');
     assert.equal(secondaryAnalysis[0].editorialKind, 'analise');
   });
+
+  it('11. Immutability (Item A): round advance and season rollover never mutate previous ClubLivingState or nested state', () => {
+    const base = buildState(2026);
+    const r1 = advanceLivingUniverseRound(base, 1);
+    const beforeR2Snapshot = JSON.stringify(r1.livingUniverse);
+    const prevClubStateRef = r1.livingUniverse!.clubStates[r1.userClubId];
+
+    const r2 = advanceLivingUniverseRound(r1, 2);
+    assert.equal(
+      JSON.stringify(r1.livingUniverse),
+      beforeR2Snapshot,
+      'Previous livingUniverse must remain completely untouched after round advance',
+    );
+    assert.notEqual(
+      r2.livingUniverse!.clubStates[r1.userClubId],
+      prevClubStateRef,
+      'ClubLivingState entries must be new objects on update',
+    );
+
+    const beforeRolloverSnapshot = JSON.stringify(r2.livingUniverse);
+    const prevRolloverClubRef = r2.livingUniverse!.clubStates[r2.userClubId];
+    const afterRollover = finalizeLivingUniverseSeasonRollover(r2, r2.season, {
+      championClubIds: [r2.userClubId],
+    });
+    assert.equal(
+      JSON.stringify(r2.livingUniverse),
+      beforeRolloverSnapshot,
+      'Previous livingUniverse must remain completely untouched after season rollover',
+    );
+    assert.notEqual(
+      afterRollover.livingUniverse!.clubStates[r2.userClubId],
+      prevRolloverClubRef,
+      'ClubLivingState entries must be new objects on rollover',
+    );
+  });
+
+  it('12. Market deduplication (Item B): generic speculation never suppresses confirmed transfer, and seller coverage is preserved', () => {
+    const state = buildState(2026);
+    const aiClubs = Object.keys(state.clubs).filter(
+      (id) => id !== state.userClubId && state.clubs[id].leagueId === 'br_a',
+    );
+    const buyerId = aiClubs[0];
+    const sellerId = aiClubs[1];
+    const moveId = `mv_ai_${state.season}_5_p_rumor_deal_${buyerId}`;
+
+    state.autonomousMarket = {
+      ...(state.autonomousMarket || {
+        version: 1,
+        incomingOffers: [],
+        agentPitches: [],
+        moves: [],
+        clubStrategies: {},
+        pendingReplacements: [],
+        transferRequestedPlayerIds: [],
+        clubOfferCooldowns: {},
+        processedMarketEventIds: [],
+        lastProcessedSeason: 0,
+        lastProcessedRound: 0,
+      }),
+      moves: [
+        {
+          id: moveId,
+          season: state.season,
+          round: 5,
+          windowId: 'janela_1',
+          kind: 'compra',
+          playerId: 'p_rumor_deal',
+          playerName: 'Meia Cobizado',
+          playerPosition: 'MEI',
+          playerAge: 23,
+          fromClubId: sellerId,
+          fromClubName: state.clubs[sellerId].name,
+          toClubId: buyerId,
+          toClubName: state.clubs[buyerId].name,
+          estimatedValue: 8_000_000,
+          askingPrice: 8_000_000,
+          agreedFee: 8_000_000,
+          wageWeekly: 85_000,
+          contractYears: 4,
+          rationale: 'Reforço de criação',
+          involvesUser: false,
+        },
+      ],
+    };
+
+    // Generic speculation article with news_mkt_ prefix mentioning the same player (NO verifiedEventRef)
+    state.newsFeed = [
+      {
+        id: `news_mkt_s${state.season}_r5`,
+        season: state.season,
+        round: 5,
+        dayLabel: 'T1 · Sem. 5 · Ter',
+        category: 'mercado',
+        outlet: 'Portal Mercado FC',
+        editorialKind: 'especulacao',
+        verificationStatus: 'especulacao',
+        headline: 'Mercado da Bola: Meia Cobizado desperta interesse',
+        summary: 'Sondagem sem proposta oficial.',
+        relatedPlayerId: 'p_rumor_deal',
+      },
+      ...state.newsFeed,
+    ];
+
+    const next = advanceLivingUniverseRound(state, 5);
+    const confirmedArticles = next.newsFeed.filter(
+      (a) => a.relatedPlayerId === 'p_rumor_deal' && a.verifiedEventRef === moveId,
+    );
+    assert.ok(
+      confirmedArticles.length >= 1,
+      'Generic speculation must NOT suppress the confirmed transfer article',
+    );
+    assert.ok(
+      confirmedArticles.some((a) => a.outlet === 'Portal Mercado FC'),
+      'Primary market outlet must still publish confirmed deal despite prior speculation',
+    );
+
+    // Now test buyer article present: buyer primary deduplicated, but seller coverage still allowed
+    const stateWithBuyer = buildState(2026);
+    stateWithBuyer.autonomousMarket = structuredClone(state.autonomousMarket);
+    stateWithBuyer.newsFeed = [
+      {
+        id: `news_mkt_${moveId}`,
+        season: stateWithBuyer.season,
+        round: 5,
+        dayLabel: 'T1 · Sem. 5 · Ter',
+        category: 'mercado',
+        outlet: 'Portal Mercado FC',
+        headline: `Mercado fechado: ${stateWithBuyer.clubs[buyerId].shortName} contrata Meia Cobizado`,
+        summary: 'Operação concluída pelo comprador.',
+        relatedClubId: buyerId,
+        relatedPlayerId: 'p_rumor_deal',
+        verifiedEventRef: moveId,
+      },
+      ...stateWithBuyer.newsFeed,
+    ];
+
+    const nextBuyerSeller = advanceLivingUniverseRound(stateWithBuyer, 5);
+    const buyerPrimary = nextBuyerSeller.newsFeed.filter(
+      (a) =>
+        a.relatedPlayerId === 'p_rumor_deal' &&
+        a.outlet === 'Portal Mercado FC' &&
+        a.relatedClubId === buyerId,
+    );
+    assert.equal(buyerPrimary.length, 1, 'Buyer primary article must not be duplicated');
+  });
+
+  it('13. Rollover idempotency (Item G): running finalizeLivingUniverseSeasonRollover twice produces identical state', () => {
+    const base = advanceLivingUniverseRound(buildState(2026), 1);
+    const summary = {
+      championClubIds: [base.userClubId],
+      relegatedClubIds: [
+        {
+          clubId: Object.keys(base.clubs).find((id) => id !== base.userClubId)!,
+          fromLeagueId: 'br_a',
+          toLeagueId: 'br_b',
+        },
+      ],
+    };
+
+    const once = finalizeLivingUniverseSeasonRollover(base, base.season, summary);
+    const onceSnapshot = JSON.stringify(once.livingUniverse);
+    const onceFeedLen = once.newsFeed.length;
+
+    const twice = finalizeLivingUniverseSeasonRollover(once, base.season, summary);
+    assert.equal(twice, once, 'Second rollover for the same finishedSeason must be a strict no-op');
+    assert.equal(JSON.stringify(twice.livingUniverse), onceSnapshot);
+    assert.equal(twice.newsFeed.length, onceFeedLen);
+    assert.ok(once.livingUniverse?.finalizedSeasons?.includes(base.season));
+  });
 });

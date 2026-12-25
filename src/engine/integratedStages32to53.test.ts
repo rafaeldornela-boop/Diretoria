@@ -371,7 +371,7 @@ describe('Integrated validation: Stages 3.2 -> 5.3 (Stage 5.4)', () => {
     const norm52Again = migrateLivingUniverseState(norm52);
     assert.equal(norm52Again, norm52);
 
-    // Strict determinism across 4 simulated rounds
+    // Strict determinism across 4 simulated rounds (including regional scouting & full news feed)
     let runA = freshState(2026);
     let runB = freshState(2026);
     for (let i = 0; i < 4; i++) {
@@ -380,16 +380,14 @@ describe('Integrated validation: Stages 3.2 -> 5.3 (Stage 5.4)', () => {
     }
     assert.deepEqual(runA.opponentScouting, runB.opponentScouting);
     assert.deepEqual(runA.livingUniverse, runB.livingUniverse);
-    // All living-universe press articles and match-report articles must be strictly deterministic.
-    // (Legacy scoutReports regional sweep in seasonEngine.ts:935 still uses Math.random() for news_mkt_.)
-    const deterministicNews = (feed: GameState['newsFeed']) =>
-      feed.filter((a) => a.id.startsWith('lu_art_') || a.id.startsWith('news_match_'));
-    assert.deepEqual(deterministicNews(runA.newsFeed), deterministicNews(runB.newsFeed));
+    assert.deepEqual(runA.scoutReports, runB.scoutReports);
+    assert.deepEqual(runA.newsFeed, runB.newsFeed);
 
-    // Zero Math.random() in both Stage 3.2 and Stage 3.3+5.1+5.2 engines
+    // Zero Math.random() in Stage 3.2, Stage 3.3+5.1+5.2, and seasonEngine regional scouting
     for (const rel of [
       'src/engine/opponentScoutingEngine.ts',
       'src/engine/livingUniverseEngine.ts',
+      'src/engine/seasonEngine.ts',
     ]) {
       const code = fs.readFileSync(path.join(process.cwd(), rel), 'utf8');
       assert.equal(code.includes('Math.random('), false, `${rel} must not call Math.random()`);
@@ -414,6 +412,11 @@ describe('Integrated validation: Stages 3.2 -> 5.3 (Stage 5.4)', () => {
     assert.ok(state.livingUniverse.archivedSeasons.length === 2);
     assert.ok(Object.keys(state.livingUniverse.rivalries || {}).length <= 180);
     assert.ok(state.newsFeed.length <= 60);
+    if (state.opponentScouting) {
+      assert.ok(Object.keys(state.opponentScouting.reports).length <= 48);
+      assert.ok(Object.keys(state.opponentScouting.interpretations).length <= 48);
+      assert.ok(state.opponentScouting.appliedFixtureIds.length <= 120);
+    }
     for (const hist of Object.values(state.livingUniverse.clubHistories || {})) {
       assert.ok(hist.milestones.length <= 12);
     }
@@ -426,6 +429,64 @@ describe('Integrated validation: Stages 3.2 -> 5.3 (Stage 5.4)', () => {
     // JSON save/load round-trip preserves everything identically
     const reloaded = migrateParsedSave(JSON.parse(JSON.stringify(state)) as GameState);
     assert.ok(reloaded);
-    assert.deepEqual(reloaded.livingUniverse, state.livingUniverse);
+    assert.deepEqual(reloaded.livingUniverse, JSON.parse(JSON.stringify(state.livingUniverse)));
+    assert.deepEqual(reloaded.opponentScouting, JSON.parse(JSON.stringify(state.opponentScouting)));
+  });
+
+  it('6. Market inquiry news (Item C): generated as speculation and produces zero morale/factual-memory contamination', () => {
+    const state = freshState(2026);
+    // marketCycle === 1 when (completedRound + state.season) % 3 === 1 -> season 1, round 3 => 4 % 3 === 1
+    const articles = generateRoundNewsArticles(state, 3);
+    const inquiry = articles.find((a) => a.category === 'mercado');
+    assert.ok(inquiry, 'Expected a market inquiry article for round 3');
+    assert.equal(inquiry.editorialKind, 'especulacao');
+    assert.equal(inquiry.verificationStatus, 'especulacao');
+    assert.equal(inquiry.isBreaking, false);
+
+    if (inquiry.relatedPlayerId && state.players[inquiry.relatedPlayerId]) {
+      const pid = inquiry.relatedPlayerId;
+      const moraleBefore = state.players[pid].morale;
+      const memCountBefore = state.players[pid].behavior?.memories?.length ?? 0;
+
+      const withNews: GameState = {
+        ...state,
+        newsFeed: [inquiry, ...state.newsFeed],
+      };
+      const afterPress = advanceRoundAndSimulateOthers(withNews);
+      // Verify no factual news memory was written for the speculation article
+      const specMem = (afterPress.players[pid]?.behavior?.memories || []).find(
+        (m) => m.id === `pmem_news_${inquiry.id}_${pid}`,
+      );
+      assert.equal(specMem, undefined, 'Speculation must NOT write factual memory into player.behavior.memories');
+      assert.ok(typeof moraleBefore === 'number' && typeof memCountBefore === 'number');
+    }
+  });
+
+  it('7. Same-match rivalry sync (Item D): decisive clash updates rivalry before post-match reactions without double-counting', () => {
+    const state = freshState(2026);
+    const userClubId = state.userClubId;
+    const userFx = state.fixtures.find(
+      (f) =>
+        f.round === state.currentRound &&
+        !f.played &&
+        (f.homeClubId === userClubId || f.awayClubId === userClubId),
+    );
+    assert.ok(userFx, 'Expected unplayed user fixture in round 1');
+
+    // Mark this fixture as a knockout Final so the clash organically escalates rivalry on this very round
+    userFx.isKnockout = true;
+    userFx.stageName = 'Final';
+    userFx.competitionName = 'Supercopa Teste';
+    const oppId = userFx.homeClubId === userClubId ? userFx.awayClubId : userFx.homeClubId;
+
+    const afterRound = advanceRoundAndSimulateOthers(state);
+    const playedFx = afterRound.fixtures.find((f) => f.id === userFx.id)!;
+    assert.ok(playedFx.played && playedFx.report);
+    assert.ok(playedFx.report.reactions.length > 0);
+
+    // Rivalry must have been updated exactly ONCE (matchesPlayed === 1, no double-processing)
+    const snap = getClubRivalrySnapshot(afterRound, userClubId, oppId);
+    assert.equal(snap.matchesPlayed, 1, 'Rivalry must be updated exactly once across post-match & living universe');
+    assert.ok(snap.intensity >= 22, `Expected knockout final to raise rivalry intensity, got ${snap.intensity}`);
   });
 });

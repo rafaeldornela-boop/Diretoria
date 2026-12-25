@@ -1997,8 +1997,79 @@ export function prepareNextMatchOpponentIntel(
   };
 }
 
+export const MAX_OPPONENT_SCOUT_REPORTS = 48;
+export const MAX_OPPONENT_SCOUT_INTERPRETATIONS = 48;
+export const MAX_OPPONENT_APPLIED_FIXTURE_IDS = 120;
+
+function compareReportRecency(
+  aKey: string,
+  a: { generatedAtSeason?: number; generatedAtRound?: number },
+  bKey: string,
+  b: { generatedAtSeason?: number; generatedAtRound?: number },
+): number {
+  const seasonDiff = (b.generatedAtSeason ?? 0) - (a.generatedAtSeason ?? 0);
+  if (seasonDiff !== 0) return seasonDiff;
+  const roundDiff = (b.generatedAtRound ?? 0) - (a.generatedAtRound ?? 0);
+  if (roundDiff !== 0) return roundDiff;
+  return aKey.localeCompare(bKey);
+}
+
+export function pruneOpponentScoutingState(
+  scouting: OpponentScoutingState,
+): OpponentScoutingState {
+  const reportEntries = Object.entries(scouting.reports || {}).sort(([kA, rA], [kB, rB]) =>
+    compareReportRecency(kA, rA, kB, rB),
+  );
+  const keptReports: Record<string, OpponentScoutReport> = {};
+  const keptKeys = new Set<string>();
+  for (const [key, rep] of reportEntries.slice(0, MAX_OPPONENT_SCOUT_REPORTS)) {
+    keptReports[key] = rep;
+    keptKeys.add(key);
+  }
+
+  const keptInterpretations: Record<string, CoachOpponentInterpretation> = {};
+  const interpEntries = Object.entries(scouting.interpretations || {});
+  for (const [key, interp] of interpEntries) {
+    if (keptKeys.has(key)) {
+      keptInterpretations[key] = interp;
+    }
+  }
+  if (Object.keys(keptInterpretations).length < MAX_OPPONENT_SCOUT_INTERPRETATIONS) {
+    const remainingSlots =
+      MAX_OPPONENT_SCOUT_INTERPRETATIONS - Object.keys(keptInterpretations).length;
+    const orphanInterps = interpEntries
+      .filter(([key]) => !keptKeys.has(key))
+      .sort(([kA], [kB]) => kB.localeCompare(kA))
+      .slice(0, remainingSlots);
+    for (const [key, interp] of orphanInterps) {
+      keptInterpretations[key] = interp;
+    }
+  }
+
+  // Deduplicate keeping the most recently appended fixture IDs at the tail
+  const seen = new Set<string>();
+  const reversedDedup: string[] = [];
+  const rawApplied = Array.isArray(scouting.appliedFixtureIds) ? scouting.appliedFixtureIds : [];
+  for (let i = rawApplied.length - 1; i >= 0; i--) {
+    const id = rawApplied[i];
+    if (typeof id !== 'string' || seen.has(id)) continue;
+    seen.add(id);
+    reversedDedup.push(id);
+    if (reversedDedup.length >= MAX_OPPONENT_APPLIED_FIXTURE_IDS) break;
+  }
+  reversedDedup.reverse();
+
+  return {
+    version: 1,
+    reports: keptReports,
+    interpretations: keptInterpretations,
+    appliedFixtureIds: reversedDedup,
+  };
+}
+
 /**
- * Returns a new GameState with the prepared opponent intel persisted idempotently.
+ * Returns a new GameState with the prepared opponent intel persisted idempotently
+ * and bounded by deterministic retention limits.
  */
 export function persistOpponentIntel(
   state: GameState,
@@ -2016,20 +2087,22 @@ export function persistOpponentIntel(
       ? [...prev.appliedFixtureIds, intel.report.fixtureId]
       : prev.appliedFixtureIds;
 
+  const pruned = pruneOpponentScoutingState({
+    version: 1,
+    reports: {
+      ...prev.reports,
+      [intel.reportKey]: intel.report,
+    },
+    interpretations: {
+      ...prev.interpretations,
+      [intel.reportKey]: intel.interpretation,
+    },
+    appliedFixtureIds: nextApplied,
+  });
+
   return {
     ...state,
-    opponentScouting: {
-      version: 1,
-      reports: {
-        ...prev.reports,
-        [intel.reportKey]: intel.report,
-      },
-      interpretations: {
-        ...prev.interpretations,
-        [intel.reportKey]: intel.interpretation,
-      },
-      appliedFixtureIds: nextApplied,
-    },
+    opponentScouting: pruned,
   };
 }
 
@@ -2074,7 +2147,8 @@ export function formatOpponentIntelForStaffPrompt(
 
 /**
  * Idempotent migration helper for legacy saves lacking `opponentScouting`.
- * Never overwrites valid existing reports, interpretations, or appliedFixtureIds.
+ * Never overwrites valid existing reports, interpretations, or appliedFixtureIds,
+ * while enforcing bounded deterministic retention when legacy saves exceed caps.
  */
 export function migrateOpponentScoutingState(state: GameState): GameState {
   const existing = state.opponentScouting;
@@ -2082,32 +2156,31 @@ export function migrateOpponentScoutingState(state: GameState): GameState {
   if (existing === undefined || existing === null) {
     return state;
   }
+  const reportsValid = Boolean(existing.reports && typeof existing.reports === 'object');
+  const interpsValid = Boolean(existing.interpretations && typeof existing.interpretations === 'object');
+  const appliedValid = Array.isArray(existing.appliedFixtureIds);
+
   if (
     existing.version === 1 &&
-    existing.reports &&
-    typeof existing.reports === 'object' &&
-    existing.interpretations &&
-    typeof existing.interpretations === 'object' &&
-    Array.isArray(existing.appliedFixtureIds)
+    reportsValid &&
+    interpsValid &&
+    appliedValid &&
+    Object.keys(existing.reports).length <= MAX_OPPONENT_SCOUT_REPORTS &&
+    Object.keys(existing.interpretations).length <= MAX_OPPONENT_SCOUT_INTERPRETATIONS &&
+    existing.appliedFixtureIds.length <= MAX_OPPONENT_APPLIED_FIXTURE_IDS
   ) {
     return state;
   }
 
   return {
     ...state,
-    opponentScouting: {
+    opponentScouting: pruneOpponentScoutingState({
       version: 1,
-      reports:
-        existing.reports && typeof existing.reports === 'object'
-          ? { ...existing.reports }
-          : {},
-      interpretations:
-        existing.interpretations && typeof existing.interpretations === 'object'
-          ? { ...existing.interpretations }
-          : {},
-      appliedFixtureIds: Array.isArray(existing.appliedFixtureIds)
-        ? [...new Set(existing.appliedFixtureIds.filter((id) => typeof id === 'string'))]
+      reports: reportsValid ? { ...existing.reports } : {},
+      interpretations: interpsValid ? { ...existing.interpretations } : {},
+      appliedFixtureIds: appliedValid
+        ? existing.appliedFixtureIds.filter((id) => typeof id === 'string')
         : [],
-    },
+    }),
   };
 }
