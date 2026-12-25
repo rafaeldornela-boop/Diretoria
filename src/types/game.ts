@@ -2898,6 +2898,15 @@ export interface AutonomousMarketMove {
   involvesUser: boolean;
 }
 
+export interface ClubScoutKnowledgeEntry {
+  knowledge: number;
+  lastSeenSeason: number;
+  lastSeenRound: number;
+  estimatedOverall?: number;
+  potentialBand?: PotentialBand | null;
+  confidence?: 'insuficiente' | 'baixa' | 'media' | 'alta';
+}
+
 export interface AutonomousMarketState {
   version: number;
   incomingOffers: IncomingTransferOffer[];
@@ -2908,6 +2917,7 @@ export interface AutonomousMarketState {
   transferRequestedPlayerIds: string[];
   clubOfferCooldowns: Record<string, number>;
   processedMarketEventIds: string[];
+  clubScoutKnowledge?: Record<string, Record<string, ClubScoutKnowledgeEntry>>;
   lastProcessedSeason: number;
   lastProcessedRound: number;
 }

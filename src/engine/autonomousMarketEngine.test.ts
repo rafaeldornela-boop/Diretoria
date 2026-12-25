@@ -7,9 +7,11 @@ import {
   advanceAutonomousMarketRound,
   advanceAutonomousMarketSeason,
   canExecuteMarketOperation,
+  classifyAcquisitionObjective,
   computeMarketValuation,
   countPendingMarketDecisions,
   evaluateClubMarketStrategy,
+  evaluateClubPlayerPerception,
   evaluatePlayerTransferWillingness,
   getTransferWindowStatus,
   migrateAutonomousMarketState,
@@ -795,4 +797,287 @@ describe('Autonomous Transfer Market — Etapa A.2 Matchmaking, Loans & Diagnost
     }
   });
 });
+
+describe('Autonomous Transfer Market — Etapa A.4 Perception, Potential & Split Diagnostics', () => {
+  it('hides true potential when scouting knowledge is insufficient (no report) and rejects with insufficientInfo', () => {
+    const state = createFixtureState(44001);
+    const buyer = Object.values(state.clubs).find((c) => c.id !== state.userClubId && c.reputation >= 80 && c.facilities.youth >= 3)!;
+    const seller = Object.values(state.clubs).find((c) => c.id !== state.userClubId && c.id !== buyer.id && c.reputation <= 70)!;
+    const template = Object.values(state.players).find((p) => p.clubId === seller.id && isSeniorSquadPlayer(p) && p.position === 'ATA')!;
+
+    const youth = {
+      ...template,
+      id: 'a4_youth_no_report',
+      age: 19,
+      overall: buyer.reputation - 15,
+      potential: 92,
+    };
+
+    const perception = evaluateClubPlayerPerception({
+      state,
+      club: buyer,
+      player: youth,
+      overrideKnowledge: 15,
+      overrideJudgingAccuracy: 16,
+    });
+    assert.equal(perception.confidence, 'insuficiente');
+    assert.equal(perception.isReliableForPotential, false);
+    assert.equal(perception.estimatedPotentialBand, null, 'True potential must NOT leak when knowledge < 35');
+    assert.equal(perception.potentialAssessment, 'desconhecido');
+
+    const buyerStrat = evaluateClubMarketStrategy(state, buyer.id)!;
+    const cls = classifyAcquisitionObjective({ buyer, buyerStrat, player: youth, perception });
+    assert.equal(cls.objective, null);
+    assert.equal(cls.rejectionReason, 'insufficientInfo');
+  });
+
+  it('allows development investment for a modest-overall youth when a reliable scout report shows high potential', () => {
+    const state = createFixtureState(44002);
+    const buyer = Object.values(state.clubs).find((c) => c.id !== state.userClubId && c.reputation >= 80 && c.facilities.youth >= 3)!;
+    const seller = Object.values(state.clubs).find((c) => c.id !== state.userClubId && c.id !== buyer.id && c.reputation <= 70)!;
+    const template = Object.values(state.players).find((p) => p.clubId === seller.id && isSeniorSquadPlayer(p) && p.position === 'ATA')!;
+
+    const youth = {
+      ...template,
+      id: 'a4_youth_reliable',
+      age: 19,
+      overall: buyer.reputation - 14,
+      potential: 91,
+    };
+    const perception = evaluateClubPlayerPerception({
+      state,
+      club: buyer,
+      player: youth,
+      overrideKnowledge: 88,
+      overrideJudgingAccuracy: 18,
+    });
+    assert.equal(perception.isReliableForPotential, true);
+    assert.equal(perception.potentialAssessment, 'alto');
+
+    const buyerStrat = evaluateClubMarketStrategy(state, buyer.id)!;
+    const cls = classifyAcquisitionObjective({ buyer, buyerStrat, player: youth, perception });
+    assert.equal(cls.objective, 'desenvolvimento');
+    assert.equal(cls.rejectionReason, null);
+  });
+
+  it('rejects a youth with reliable low potential assessment via unfavorablePotential', () => {
+    const state = createFixtureState(44003);
+    const buyer = Object.values(state.clubs).find((c) => c.id !== state.userClubId && c.reputation >= 80 && c.facilities.youth >= 3)!;
+    const seller = Object.values(state.clubs).find((c) => c.id !== state.userClubId && c.id !== buyer.id && c.reputation <= 70)!;
+    const template = Object.values(state.players).find((p) => p.clubId === seller.id && isSeniorSquadPlayer(p) && p.position === 'ATA')!;
+
+    const lowPotYouth = {
+      ...template,
+      id: 'a4_youth_low_pot',
+      age: 19,
+      overall: 58,
+      potential: 62,
+    };
+    const perception = evaluateClubPlayerPerception({
+      state,
+      club: buyer,
+      player: lowPotYouth,
+      overrideKnowledge: 90,
+      overrideJudgingAccuracy: 18,
+    });
+    assert.equal(perception.isReliableForPotential, true);
+    assert.equal(perception.potentialAssessment, 'baixo');
+
+    const buyerStrat = evaluateClubMarketStrategy(state, buyer.id)!;
+    const cls = classifyAcquisitionObjective({ buyer, buyerStrat, player: lowPotYouth, perception });
+    assert.equal(cls.objective, null);
+    assert.equal(cls.rejectionReason, 'unfavorablePotential');
+  });
+
+  it('treats inaccurate/low-knowledge reports as unreliable and produces distinct perceptions across clubs', () => {
+    const state = createFixtureState(44004);
+    const clubs = Object.values(state.clubs).filter((c) => c.id !== state.userClubId);
+    const clubA = clubs[0];
+    const clubB = clubs[1];
+    const seller = clubs.find((c) => c.id !== clubA.id && c.id !== clubB.id)!;
+    const player = Object.values(state.players).find((p) => p.clubId === seller.id && isSeniorSquadPlayer(p))!;
+
+    const weakReport = evaluateClubPlayerPerception({
+      state,
+      club: clubA,
+      player,
+      overrideKnowledge: 45,
+      overrideJudgingAccuracy: 4,
+    });
+    const strongReport = evaluateClubPlayerPerception({
+      state,
+      club: clubB,
+      player,
+      overrideKnowledge: 90,
+      overrideJudgingAccuracy: 19,
+    });
+    assert.equal(weakReport.isReliableForPotential, false);
+    assert.equal(weakReport.confidence, 'baixa');
+    assert.equal(strongReport.isReliableForPotential, true);
+    assert.ok(
+      weakReport.overallErrorMargin >= strongReport.overallErrorMargin,
+      'Weaker scout reports must carry greater or equal error margins',
+    );
+
+    // Determinism check for identical inputs
+    const repeat = evaluateClubPlayerPerception({
+      state,
+      club: clubB,
+      player,
+      overrideKnowledge: 90,
+      overrideJudgingAccuracy: 19,
+    });
+    assert.deepEqual(strongReport, repeat);
+  });
+
+  it('keeps experienced players eligible for immediate impact and persists scout knowledge across seasons', () => {
+    const state = createFixtureState(44005);
+    const buyer = Object.values(state.clubs).find((c) => c.id !== state.userClubId && c.reputation >= 78)!;
+    const seller = Object.values(state.clubs).find((c) => c.id !== state.userClubId && c.id !== buyer.id)!;
+    const template = Object.values(state.players).find((p) => p.clubId === seller.id && isSeniorSquadPlayer(p) && p.position === 'MC')!;
+
+    const expPlayer = {
+      ...template,
+      id: 'a4_exp_player',
+      age: 28,
+      overall: buyer.reputation,
+      potential: buyer.reputation,
+      isTransferListed: false,
+      contractYears: 3,
+    };
+    const perception = evaluateClubPlayerPerception({
+      state,
+      club: buyer,
+      player: expPlayer,
+      overrideKnowledge: 82,
+      overrideJudgingAccuracy: 15,
+    });
+    const buyerStrat = evaluateClubMarketStrategy(state, buyer.id)!;
+    const cls = classifyAcquisitionObjective({ buyer, buyerStrat, player: expPlayer, perception });
+    assert.equal(cls.objective, 'rendimento_imediato');
+
+    // Run one open round and verify split diagnostics & knowledge persistence across season rollover
+    const aiClubCount = Object.keys(state.clubs).filter((cid) => cid !== state.userClubId).length;
+    const captured: { value: AutonomousMarketDiagnostics | null } = { value: null };
+    const afterRound = advanceAutonomousMarketRound(state, 1, {
+      clubsPerPass: aiClubCount,
+      maxAiTransfers: 6,
+      maxAiLoans: 4,
+      onDiagnostics: (d) => {
+        captured.value = d;
+      },
+    });
+    assert.ok(captured.value);
+    const diag = captured.value!;
+    assert.ok(diag.transferDiagnostics, 'Must expose separate transferDiagnostics');
+    assert.ok(diag.loanDiagnostics, 'Must expose separate loanDiagnostics');
+    assert.equal(diag.transfersExecuted, diag.transferDiagnostics.executed);
+    assert.equal(diag.loansExecuted, diag.loanDiagnostics.executed);
+
+    const savedKnowledgeCount = Object.keys(afterRound.autonomousMarket?.clubScoutKnowledge || {}).length;
+    const nextSeason = advanceAutonomousMarketSeason(
+      { ...afterRound, season: 2, currentRound: 1 },
+      1,
+      2,
+    );
+    assert.ok(
+      Object.keys(nextSeason.autonomousMarket?.clubScoutKnowledge || {}).length >= savedKnowledgeCount,
+      'Club scout knowledge must persist across season transitions',
+    );
+    assert.equal(Object.keys(nextSeason.clubs).length, 92);
+  });
+
+  it('prevents hidden true potential from leaking through computeMarketValuation for uninformed buyers', () => {
+    const state = createFixtureState(44006);
+    const buyer = Object.values(state.clubs).find((c) => c.id !== state.userClubId && c.reputation >= 80)!;
+    const seller = Object.values(state.clubs).find((c) => c.id !== state.userClubId && c.id !== buyer.id)!;
+    const template = Object.values(state.players).find((p) => p.clubId === seller.id && isSeniorSquadPlayer(p) && p.position === 'ATA')!;
+
+    const lowTruePot = { ...template, id: 'a4_leak_check', age: 19, overall: 65, potential: 66 };
+    const highTruePot = { ...template, id: 'a4_leak_check', age: 19, overall: 65, potential: 94 };
+
+    const uninformedLow = evaluateClubPlayerPerception({
+      state,
+      club: buyer,
+      player: lowTruePot,
+      overrideKnowledge: 15,
+      overrideJudgingAccuracy: 12,
+    });
+    const uninformedHigh = evaluateClubPlayerPerception({
+      state,
+      club: buyer,
+      player: highTruePot,
+      overrideKnowledge: 15,
+      overrideJudgingAccuracy: 12,
+    });
+
+    const valLow = computeMarketValuation(state, lowTruePot, seller, undefined, {
+      viewerClubId: buyer.id,
+      perspective: 'buyer',
+      observedOverall: uninformedLow.estimatedOverall,
+      observedPotential: null,
+      scoutConfidence: uninformedLow.knowledge,
+    });
+    const valHigh = computeMarketValuation(state, highTruePot, seller, undefined, {
+      viewerClubId: buyer.id,
+      perspective: 'buyer',
+      observedOverall: uninformedHigh.estimatedOverall,
+      observedPotential: null,
+      scoutConfidence: uninformedHigh.knowledge,
+    });
+    assert.equal(
+      valLow.estimatedValue,
+      valHigh.estimatedValue,
+      'Uninformed buyer estimatedValue must NOT change when hidden true potential changes',
+    );
+    assert.equal(
+      valLow.askingPrice,
+      valHigh.askingPrice,
+      'Uninformed buyer askingPrice estimate must NOT leak hidden true potential',
+    );
+
+    // Blind buyer without viewerClubId or observedOverall must also never leak true potential
+    const blindLow = computeMarketValuation(state, lowTruePot, seller, undefined, {
+      perspective: 'buyer',
+    });
+    const blindHigh = computeMarketValuation(state, highTruePot, seller, undefined, {
+      perspective: 'buyer',
+    });
+    assert.equal(
+      blindLow.estimatedValue,
+      blindHigh.estimatedValue,
+      'Blind buyer estimatedValue must NOT leak hidden true potential',
+    );
+    assert.equal(
+      blindLow.askingPrice,
+      blindHigh.askingPrice,
+      'Blind buyer askingPrice must NOT leak hidden true potential',
+    );
+
+    const informedHigh = evaluateClubPlayerPerception({
+      state,
+      club: buyer,
+      player: highTruePot,
+      overrideKnowledge: 90,
+      overrideJudgingAccuracy: 18,
+    });
+    const valInformedHigh = computeMarketValuation(state, highTruePot, seller, undefined, {
+      viewerClubId: buyer.id,
+      perspective: 'buyer',
+      observedOverall: informedHigh.estimatedOverall,
+      observedPotential:
+        informedHigh.isReliableForPotential && informedHigh.potentialAssessment === 'alto'
+          ? informedHigh.estimatedOverall + 8
+          : null,
+      scoutConfidence: informedHigh.knowledge,
+    });
+    assert.ok(
+      valInformedHigh.askingPrice > valHigh.askingPrice,
+      'Informed buyer who scouted high potential should estimate higher value than uninformed buyer',
+    );
+  });
+});
+
+
+
 
