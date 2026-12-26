@@ -6,6 +6,7 @@ import { generatePersonNameForNationality } from '../data/nameDatabase';
 import {
   AttributeRange,
   Club,
+  ClubFinancialSnapshot,
   ClubYouthAcademy,
   FinancialRecord,
   GameState,
@@ -1495,6 +1496,7 @@ export function runAnnualYouthDevelopmentAndAI(params: {
   leagues: League[];
   clubs: Record<string, Club>;
   players: Record<string, Player>;
+  financialSnapshotsByClub?: Record<string, ClubFinancialSnapshot>;
 }): AnnualYouthCyclePreResult {
   const { finishedSeason, nextSeason, worldSeed, userClubId, clubs, players } = params;
   const rng = createSeededRng(`youth_annual_dev_${worldSeed}_s${nextSeason}`);
@@ -1632,8 +1634,9 @@ export function runAnnualYouthDevelopmentAndAI(params: {
     const club = nextClubs[clubId];
     const isAI = clubId !== userClubId;
 
-    // 2A. AI Club Infrastructure Investment
+    // 2A. AI Club Infrastructure Investment & Crisis Austerity (grounded in real finances)
     if (isAI) {
+      const snap = params.financialSnapshotsByClub?.[clubId];
       const currentLvl = club.facilities.youth;
       const upgradeCost = getYouthFacilityUpgradeCost(club);
       const desiredLvl =
@@ -1646,10 +1649,16 @@ export function runAnnualYouthDevelopmentAndAI(params: {
               : club.reputation >= 59
                 ? 2
                 : 1;
+      const canAffordUpgrade = snap
+        ? snap.financialHealth === 'solida' &&
+          snap.effectiveAvailableCash >= upgradeCost * 1.6 + snap.minCashReserve &&
+          snap.expectedWeeklyNetCashflow >= 0
+        : club.balance >= upgradeCost * 1.45;
+
       if (
         currentLvl < desiredLvl &&
         currentLvl < 5 &&
-        club.balance >= upgradeCost * 1.45 &&
+        canAffordUpgrade &&
         rng() < 0.35
       ) {
         nextClubs[clubId] = syncClubYouthAcademyWithFacilities({
@@ -1661,6 +1670,44 @@ export function runAnnualYouthDevelopmentAndAI(params: {
           },
         });
         aiInfrastructureUpgrades.push(clubId);
+      } else if (
+        snap &&
+        snap.financialHealth === 'critica' &&
+        club.balance < 0 &&
+        snap.expectedWeeklyNetCashflow < 0 &&
+        club.youthAcademy
+      ) {
+        // Real austerity: step down highest optional youth staff tier to cut weekly cash burn
+        const cats = { ...club.youthAcademy.categories };
+        let steppedDown = false;
+        for (const catId of YOUTH_CATEGORY_ORDER) {
+          const cat = cats[catId];
+          if (!cat.active) continue;
+          if (cat.staff.tier === 'especialista') {
+            cats[catId] = {
+              ...cat,
+              staff: buildYouthCategoryStaff(club, catId, 'qualificada', `aust_${nextSeason}`),
+            };
+            steppedDown = true;
+            break;
+          } else if (cat.staff.tier === 'qualificada') {
+            cats[catId] = {
+              ...cat,
+              staff: buildYouthCategoryStaff(club, catId, 'basica', `aust_${nextSeason}`),
+            };
+            steppedDown = true;
+            break;
+          }
+        }
+        if (steppedDown) {
+          nextClubs[clubId] = {
+            ...club,
+            youthAcademy: {
+              ...club.youthAcademy,
+              categories: cats,
+            },
+          };
+        }
       }
     }
 
@@ -2073,19 +2120,19 @@ export function replenishAnnualYouthIntakes(params: {
       const freeSlots = Math.max(0, catState.maxCapacity - roster.length);
       if (freeSlots === 0) continue;
 
-      // Target healthy occupancy without filling 100% blindly; lower categories get primary fresh blood
-      const targetRatio = isUser ? 0.72 : 0.56;
+      // Target healthy occupancy without bloating global youth pools over 50 seasons
+      const targetRatio = isUser ? 0.72 : club.balance < 0 ? 0.36 : 0.48;
       const desiredSize = Math.min(
         catState.maxCapacity,
-        Math.max(isUser ? 8 : 5, Math.round(catState.maxCapacity * targetRatio)),
+        Math.max(isUser ? 8 : 4, Math.round(catState.maxCapacity * targetRatio)),
       );
       const deficit = Math.max(0, desiredSize - roster.length);
 
-      // Lowest active category receives natural new cohort every season (2–4 athletes if space)
+      // Lowest active category receives natural new cohort every season (1–3 athletes if space)
       const isEntryCategory =
         YOUTH_CATEGORY_ORDER.find((c) => updatedCategories[c].active) === catId;
       const annualCohort = isEntryCategory
-        ? Math.min(freeSlots, Math.max(deficit, isUser ? 3 : 2))
+        ? Math.min(freeSlots, Math.max(deficit, isUser ? 3 : 1))
         : Math.min(freeSlots, deficit);
 
       const workingRoster = [...roster];

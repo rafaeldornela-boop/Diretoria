@@ -28,6 +28,10 @@ import {
 } from './youthAcademyEngine';
 import { syncClubCaptureNetwork } from './regionalCaptureEngine';
 import { computeWeeklyStaffPayroll } from './staffMarketEngine';
+import {
+  computeAnnualClubOperationalMaintenance,
+  computeClubFinancialSnapshot,
+} from './seasonRoundFinances';
 import { prependNewsArticles } from './newsEngine';
 import { formatMoney } from '../utils/format';
 import type { NewsArticle } from '../types/game';
@@ -509,26 +513,37 @@ export function computeFinancialProjections(state: GameState): FinancialProjecti
   const gov = prepared.governance!;
   const policy = gov.financialPolicy!;
 
-  const squad = Object.values(prepared.players).filter(
-    (p) => p.clubId === club.id && p.squadLevel !== 'youth',
-  );
+  const snapshot = computeClubFinancialSnapshot(prepared, club.id);
+  const leagueTier =
+    snapshot?.leagueTier ??
+    prepared.leagues.find((l) => l.id === club.leagueId)?.tier ??
+    (club.leagueId === 'conmebol_ext' ? 1 : 2);
+
   const wageBreakdown = computeClubEffectiveWeeklyWages(club.id, prepared.players);
-  const weeklyPlayerWages = wageBreakdown
-    ? wageBreakdown.totalWeeklyWages
-    : squad.reduce((sum, p) => sum + p.wage, 0);
-  const weeklyScoutsCost = prepared.scouts
+  const weeklyPlayerWages = snapshot
+    ? snapshot.effectiveWeeklyWages
+    : wageBreakdown.totalWeeklyWages;
+  const hiredUserScoutsCost = prepared.scouts
     .filter((s) => s.hired)
     .reduce((sum, s) => sum + s.weeklyWage, 0);
-  const weeklyYouthCost = computeClubYouthWeeklyCost(club, prepared.players).totalWeeklyCost;
+  const weeklyCaptureCost = snapshot ? snapshot.captureWeeklyCost : 0;
+  const weeklyScoutsCost = hiredUserScoutsCost + weeklyCaptureCost;
+  const weeklyYouthCost = snapshot
+    ? snapshot.youthWeeklyCost
+    : computeClubYouthWeeklyCost(club, prepared.players).totalWeeklyCost;
   const weeklyStaffCost = computeWeeklyStaffPayroll(prepared.owner).totalWeeklyStaffPayroll;
   const weeklyWageBill = weeklyPlayerWages + weeklyScoutsCost + weeklyYouthCost + weeklyStaffCost;
 
-  const avgHomeTicket = Math.round(
-    (club.stadiumCapacity * (0.76 + (club.reputation / 100) * 0.2) * 38) / 2,
+  const weeklyRecurringRevenue = snapshot
+    ? snapshot.totalExpectedWeeklyRevenue
+    : club.sponsorWeekly + club.tvRightsWeekly;
+  const totalRounds = Math.max(1, prepared.totalRounds || 32);
+  const annualMaint = computeAnnualClubOperationalMaintenance(
+    club,
+    leagueTier,
+    weeklyRecurringRevenue * totalRounds,
   );
-  const weeklyRecurringRevenue = club.sponsorWeekly + club.tvRightsWeekly + avgHomeTicket;
-  const weeklyOperationalCosts =
-    (club.facilities.training + club.facilities.youth + club.facilities.analytics) * 3_500;
+  const weeklyOperationalCosts = Math.round(annualMaint.totalAnnualOperationalCost / totalRounds);
   const weeklyProjectedNet = weeklyRecurringRevenue - weeklyWageBill - weeklyOperationalCosts;
 
   const seasonRecords = prepared.finances.filter(
@@ -542,13 +557,18 @@ export function computeFinancialProjections(state: GameState): FinancialProjecti
   );
   const realizedNet = realizedIncome - realizedExpense;
 
-  const futureTransferCommitments = (prepared.negotiations?.installments || [])
-    .filter((inst) => inst.fromClubId === club.id && inst.remainingAmount > 0)
-    .reduce((sum, inst) => sum + inst.remainingAmount, 0);
+  const futureTransferCommitments =
+    (snapshot
+      ? snapshot.pendingInstallmentsPayable + snapshot.pendingLoanBuyObligations
+      : (prepared.negotiations?.installments || [])
+          .filter((inst) => inst.fromClubId === club.id && inst.remainingAmount > 0)
+          .reduce((sum, inst) => sum + inst.remainingAmount, 0));
 
-  const conditionalBonusExposure = (prepared.negotiations?.activeBonuses || [])
-    .filter((b) => b.payerClubId === club.id && !b.settled)
-    .reduce((sum, b) => sum + b.amount, 0);
+  const conditionalBonusExposure = snapshot
+    ? snapshot.pendingConditionalBonuses
+    : (prepared.negotiations?.activeBonuses || [])
+        .filter((b) => b.payerClubId === club.id && !b.settled)
+        .reduce((sum, b) => sum + b.amount, 0);
 
   const projects = gov.projects || [];
   const approvedProjectsCommitment = projects

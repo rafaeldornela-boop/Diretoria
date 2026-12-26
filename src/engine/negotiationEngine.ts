@@ -2854,44 +2854,66 @@ export function settleSellOnClauseOnSale(
   state: GameState,
   playerId: string,
   grossSaleFee: number,
+  sellingClubId?: string,
 ): GameState {
   const migrated = migrateNegotiationState(state);
   const neg = migrated.negotiations!;
+  const sellerId = sellingClubId ?? migrated.userClubId;
   const clause = neg.sellOnClauses.find(
-    (c) => c.playerId === playerId && c.active && c.holdingClubId === migrated.userClubId,
+    (c) => c.playerId === playerId && c.active && c.holdingClubId === sellerId,
   );
   if (!clause || grossSaleFee <= 0) return migrated;
 
   const payout = Math.round((grossSaleFee * clause.percentage) / 100);
   if (payout <= 0) return migrated;
 
-  const userClub = migrated.clubs[migrated.userClubId];
+  const sellingClub = migrated.clubs[sellerId];
   const beneficiary = migrated.clubs[clause.beneficiaryClubId];
+  if (!sellingClub) return migrated;
+
   const nextClubs = { ...migrated.clubs };
-  nextClubs[userClub.id] = {
-    ...userClub,
-    balance: userClub.balance - payout,
-    transferBudget: Math.max(0, userClub.transferBudget - payout),
+  nextClubs[sellingClub.id] = {
+    ...sellingClub,
+    balance: sellingClub.balance - payout,
+    transferBudget: Math.max(0, sellingClub.transferBudget - payout),
   };
   if (beneficiary) {
+    const isUserBeneficiary = beneficiary.id === migrated.userClubId;
     nextClubs[beneficiary.id] = {
       ...beneficiary,
       balance: beneficiary.balance + payout,
-      transferBudget: beneficiary.transferBudget + Math.round(payout * 0.6),
+      transferBudget:
+        beneficiary.transferBudget +
+        (isUserBeneficiary || beneficiary.balance + payout > 0 ? Math.round(payout * 0.6) : 0),
     };
   }
 
-  const nextFinances: FinancialRecord[] = [
-    {
-      id: `fin_sellon_${migrated.season}_${migrated.currentRound}_${playerId}`,
-      round: migrated.currentRound,
-      season: migrated.season,
-      category: 'Transferência' as const,
-      description: `Cláusula de revenda (${clause.percentage}%) paga ao ${clause.beneficiaryClubName} por ${clause.playerName}`,
-      amount: -payout,
-    },
-    ...migrated.finances,
-  ].slice(0, 120);
+  let nextFinances: FinancialRecord[] = migrated.finances;
+  if (sellingClub.id === migrated.userClubId) {
+    nextFinances = [
+      {
+        id: `fin_sellon_pay_${migrated.season}_${migrated.currentRound}_${playerId}`,
+        round: migrated.currentRound,
+        season: migrated.season,
+        category: 'Transferência' as const,
+        description: `Cláusula de revenda (${clause.percentage}%) paga ao ${clause.beneficiaryClubName} por ${clause.playerName}`,
+        amount: -payout,
+      },
+      ...nextFinances,
+    ].slice(0, 120);
+  } else if (beneficiary && beneficiary.id === migrated.userClubId) {
+    nextFinances = [
+      {
+        id: `fin_sellon_rec_${migrated.season}_${migrated.currentRound}_${playerId}`,
+        round: migrated.currentRound,
+        season: migrated.season,
+        category: 'Transferência' as const,
+        description: `Cláusula de revenda (${clause.percentage}%) recebida do ${sellingClub.shortName} por ${clause.playerName}`,
+        amount: payout,
+      },
+      ...nextFinances,
+    ].slice(0, 120);
+  }
 
   return {
     ...migrated,

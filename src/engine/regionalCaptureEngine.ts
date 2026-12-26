@@ -2620,13 +2620,13 @@ export function advanceRegionalCaptureRound(state: GameState): GameState {
 
     // Periodic budget-aware partnership & scout adjustment
     const weeklyCaptureCost = computeClubCaptureWeeklyCost(aiClub).totalWeeklyCost;
-    if (updatedBalance > 1_600_000 && weeklyCaptureCost < Math.max(20_000, aiClub.sponsorWeekly * 0.16)) {
+    if (updatedBalance > 1_600_000 && weeklyCaptureCost < Math.max(20_000, aiClub.sponsorWeekly * 0.14)) {
       const unlockablePartner = updatedNet.partnerships.find((p) => {
         if (p.active) return false;
         const loc = updatedNet.accessibleLocations.find((l) => l.id === p.locationId);
         return Boolean(loc?.unlocked);
       });
-      if (unlockablePartner && rng() < 0.22) {
+      if (unlockablePartner && rng() < 0.20) {
         const fee = unlockablePartner.weeklyCost * 3;
         if (updatedBalance > fee * 4) {
           updatedBalance -= fee;
@@ -2640,7 +2640,7 @@ export function advanceRegionalCaptureRound(state: GameState): GameState {
         }
       }
     } else if (updatedBalance < 250_000) {
-      // Cost discipline: pause non-municipal optional partner if low on cash
+      // Cost discipline: pause non-municipal optional partner and excess capture scouts if low/negative on cash
       const expendable = updatedNet.partnerships.find(
         (p) => p.active && p.type !== 'escolinha_municipal',
       );
@@ -2651,6 +2651,18 @@ export function advanceRegionalCaptureRound(state: GameState): GameState {
             p.id === expendable.id ? { ...p, active: false } : p,
           ),
         };
+      }
+      if (updatedBalance < 0) {
+        const hiredScouts = updatedNet.scouts.filter((s) => s.hired);
+        if (hiredScouts.length > 1) {
+          const priciestScout = [...hiredScouts].sort((a, b) => b.weeklyWage - a.weeklyWage)[0];
+          updatedNet = {
+            ...updatedNet,
+            scouts: updatedNet.scouts.map((s) =>
+              s.id === priciestScout.id ? { ...s, hired: false, assignedLocationId: null } : s,
+            ),
+          };
+        }
       }
     }
 

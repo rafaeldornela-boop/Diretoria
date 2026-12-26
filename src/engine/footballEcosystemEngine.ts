@@ -5,7 +5,10 @@ import {
 import {
   CareerTrajectoryState,
   Club,
+  ClubFinancialSnapshot,
   ClubFormationStats,
+  ClubManagementArchetype,
+  ClubManagementProfile,
   EcosystemCompensationRules,
   FinancialRecord,
   FootballEcosystemState,
@@ -61,6 +64,95 @@ import {
 } from './squadMinimumRule';
 
 export const ECOSYSTEM_VERSION = 1;
+
+/**
+ * Deterministic club management profile derived from club identity, structure, and worldSeed.
+ * Produces authentic differentiation across the 92 clubs (prudent, aggressive, developer/seller,
+ * opportunistic, and disorganized administrations) without altering legacy save schemas.
+ */
+export function getClubManagementProfile(
+  club: Club,
+  worldSeed: number = DEFAULT_WORLD_SEED,
+): ClubManagementProfile {
+  const rng = createSeededRng(`club_mgmt_profile_${worldSeed}_${club.id}`);
+  const roll = rng();
+
+  let archetype: ClubManagementArchetype;
+  if (club.reputation >= 84) {
+    if (roll < 0.36) archetype = 'ambiciosa_agressiva';
+    else if (roll < 0.68) archetype = 'gestao_disciplinada';
+    else if (roll < 0.84) archetype = 'formadora_vendedora';
+    else if (roll < 0.94) archetype = 'oportunista_mercado';
+    else archetype = 'desorganizada';
+  } else if (club.facilities.youth >= 4 && club.reputation <= 79) {
+    if (roll < 0.44) archetype = 'formadora_vendedora';
+    else if (roll < 0.72) archetype = 'gestao_disciplinada';
+    else if (roll < 0.86) archetype = 'oportunista_mercado';
+    else if (roll < 0.94) archetype = 'ambiciosa_agressiva';
+    else archetype = 'desorganizada';
+  } else if (club.reputation <= 66) {
+    if (roll < 0.30) archetype = 'gestao_disciplinada';
+    else if (roll < 0.56) archetype = 'formadora_vendedora';
+    else if (roll < 0.78) archetype = 'oportunista_mercado';
+    else if (roll < 0.88) archetype = 'ambiciosa_agressiva';
+    else archetype = 'desorganizada';
+  } else {
+    if (roll < 0.28) archetype = 'gestao_disciplinada';
+    else if (roll < 0.50) archetype = 'ambiciosa_agressiva';
+    else if (roll < 0.70) archetype = 'formadora_vendedora';
+    else if (roll < 0.86) archetype = 'oportunista_mercado';
+    else archetype = 'desorganizada';
+  }
+
+  const jitter = (rng() - 0.5) * 0.08;
+  switch (archetype) {
+    case 'gestao_disciplinada':
+      return {
+        archetype,
+        wageDiscipline: clamp(0.84 + jitter, 0.78, 0.92),
+        spendingAppetite: clamp(0.82 + jitter, 0.72, 0.94),
+        youthFocus: clamp(1.08 + jitter, 0.96, 1.2),
+        riskTolerance: clamp(0.68 + jitter, 0.58, 0.78),
+        valuationDiscipline: clamp(0.95 + jitter * 0.5, 0.9, 1.0),
+      };
+    case 'ambiciosa_agressiva':
+      return {
+        archetype,
+        wageDiscipline: clamp(1.10 + jitter, 1.02, 1.18),
+        spendingAppetite: clamp(1.22 + jitter, 1.1, 1.3),
+        youthFocus: clamp(0.78 + jitter, 0.66, 0.9),
+        riskTolerance: clamp(1.24 + jitter, 1.12, 1.35),
+        valuationDiscipline: clamp(1.10 + jitter * 0.5, 1.04, 1.16),
+      };
+    case 'formadora_vendedora':
+      return {
+        archetype,
+        wageDiscipline: clamp(0.86 + jitter, 0.78, 0.94),
+        spendingAppetite: clamp(0.88 + jitter, 0.76, 0.98),
+        youthFocus: clamp(1.28 + jitter, 1.16, 1.35),
+        riskTolerance: clamp(0.78 + jitter, 0.68, 0.88),
+        valuationDiscipline: clamp(0.94 + jitter * 0.5, 0.88, 1.0),
+      };
+    case 'oportunista_mercado':
+      return {
+        archetype,
+        wageDiscipline: clamp(0.95 + jitter, 0.88, 1.04),
+        spendingAppetite: clamp(0.96 + jitter, 0.85, 1.08),
+        youthFocus: clamp(0.98 + jitter, 0.86, 1.1),
+        riskTolerance: clamp(0.95 + jitter, 0.85, 1.08),
+        valuationDiscipline: clamp(0.92 + jitter * 0.5, 0.86, 0.98),
+      };
+    case 'desorganizada':
+      return {
+        archetype,
+        wageDiscipline: clamp(1.14 + jitter, 1.06, 1.22),
+        spendingAppetite: clamp(1.08 + jitter, 0.95, 1.24),
+        youthFocus: clamp(0.74 + jitter, 0.65, 0.86),
+        riskTolerance: clamp(1.28 + jitter, 1.16, 1.38),
+        valuationDiscipline: clamp(1.12 + jitter * 0.5, 1.05, 1.18),
+      };
+  }
+}
 
 export const DEFAULT_ECOSYSTEM_RULES: EcosystemCompensationRules = {
   solidarityPoolPct: 0.05,
@@ -1902,9 +1994,13 @@ export interface AnnualEcosystemCycleParams {
   finishedSeason: number;
   nextSeason: number;
   championClubIds: Set<string>;
+  /** Optional clubs relegated at the end of finishedSeason (triggers standard contractual relegation wage clauses). */
+  relegatedClubIds?: Set<string>;
   finishedAwards: SeasonAward[];
   /** AI youth players promoted earlier in the same turnover by runAnnualYouthDevelopmentAndAI. */
   newlyPromotedPlayerIds?: Iterable<string>;
+  /** Optional precomputed real financial snapshots across all 92 clubs. */
+  financialSnapshotsByClub?: Record<string, ClubFinancialSnapshot>;
 }
 
 function buildEcosystemNewsArticle(params: {
@@ -2519,31 +2615,93 @@ export function runAnnualFootballEcosystemCycle(
     }
   }
 
-  // Step C2: AI Contract renewals & smart market listing (do not sell freshly promoted Season nextSeason kids)
+  // Step C2: AI Contract renewals & smart market listing (financially grounded)
   const sortedAiClubIds = Object.keys(nextClubs)
     .filter((cid) => cid !== baseState.userClubId)
     .sort();
+  const effectiveWagesByClubC2 = computeAllClubsEffectiveWeeklyWages(nextPlayers);
 
   for (const cid of sortedAiClubIds) {
     const club = nextClubs[cid];
     const squad = seniorByClub.get(cid) || [];
+    const profile = getClubManagementProfile(club, worldSeed);
+    const snap = params.financialSnapshotsByClub?.[cid];
+    const weeklyRev =
+      snap?.totalExpectedWeeklyRevenue ??
+      Math.max(120_000, club.tvRightsWeekly + club.sponsorWeekly);
+    let currentWages = effectiveWagesByClubC2.get(cid) ?? 0;
+
+    // Contractual relegation wage clause (-18%) on contracted senior players above division norm
+    if (params.relegatedClubIds?.has(cid)) {
+      const avgNormWage = Math.max(4_000, (weeklyRev * 0.72) / Math.max(18, squad.length));
+      for (let i = 0; i < squad.length; i++) {
+        const p = squad[i];
+        if (p.activeLoan && p.activeLoan.loanClubId === cid) continue;
+        if (p.wage > avgNormWage) {
+          const reducedWage = Math.max(2_500, Math.round((p.wage * 0.82) / 500) * 500);
+          const delta = p.wage - reducedWage;
+          if (delta > 0) {
+            const adjusted: Player = { ...p, wage: reducedWage };
+            nextPlayers[p.id] = adjusted;
+            squad[i] = adjusted;
+            currentWages = Math.max(0, currentWages - delta);
+          }
+        }
+      }
+    }
+
+    const sustainablePayrollCeiling = weeklyRev * 0.82 * profile.wageDiscipline;
+    const isCritical =
+      snap?.financialHealth === 'critica' ||
+      club.balance < 0 ||
+      currentWages > weeklyRev * 1.08;
+    const isPressured =
+      isCritical ||
+      snap?.financialHealth === 'pressionada' ||
+      currentWages > weeklyRev * 0.92;
+    const maxAffordablePlayerWage = Math.max(
+      4_000,
+      Math.round((weeklyRev * 0.135 * profile.wageDiscipline) / 500) * 500,
+    );
+
     for (let i = 0; i < squad.length; i++) {
       const p = squad[i];
       if (p.activeLoan) continue;
-      // Renew valuable starters or young prospects whose contract is running down
+      // Renew valuable starters or young prospects whose contract is running down — respecting real solvency
       const isValuable =
         p.overall >= club.reputation - 5 ||
         (p.age <= 22 && p.overall >= club.reputation - 11);
-      if (p.contractYears <= 1 && isValuable && club.balance > 250_000) {
-        const renewedWage = calculateWeeklyWage(p.overall);
-        const renewed: Player = {
-          ...p,
-          contractYears: p.age <= 24 ? 4 : p.age <= 29 ? 3 : 2,
-          wage: renewedWage,
-          isTransferListed: false,
-        };
-        nextPlayers[p.id] = renewed;
-        squad[i] = renewed;
+      if (p.contractYears <= 1 && isValuable) {
+        const marketTargetWage = calculateWeeklyWage(p.overall);
+        const capWage = isCritical
+          ? Math.min(p.wage, Math.round(maxAffordablePlayerWage * 0.82))
+          : isPressured
+            ? Math.min(Math.round(p.wage * 1.04), maxAffordablePlayerWage)
+            : Math.min(maxAffordablePlayerWage, Math.round(marketTargetWage * (0.94 + (profile.wageDiscipline - 0.9) * 0.4)));
+        const proposedWage = Math.max(2_500, Math.round(capWage / 500) * 500);
+        const projectedPayroll = currentWages - p.wage + proposedWage;
+        const canAffordRenewal =
+          !isCritical &&
+          club.balance > 250_000 &&
+          projectedPayroll <= sustainablePayrollCeiling * 1.06 &&
+          proposedWage >= marketTargetWage * 0.62;
+
+        if (canAffordRenewal) {
+          const renewed: Player = {
+            ...p,
+            contractYears: p.age <= 24 ? 4 : p.age <= 29 ? 3 : 2,
+            wage: proposedWage,
+            isTransferListed: false,
+          };
+          nextPlayers[p.id] = renewed;
+          squad[i] = renewed;
+          currentWages = projectedPayroll;
+        } else if (squad.length > MIN_PROFESSIONAL_SQUAD_SIZE && p.promotedSeason !== nextSeason) {
+          // Cannot afford renewal -> showcase on market instead of bleeding wages
+          const listed: Player = { ...p, isTransferListed: true };
+          nextPlayers[p.id] = listed;
+          squad[i] = listed;
+        }
       } else if (
         squad.length > MIN_PROFESSIONAL_SQUAD_SIZE &&
         p.promotedSeason !== nextSeason &&
@@ -2551,13 +2709,114 @@ export function runAnnualFootballEcosystemCycle(
         p.overall >= club.reputation - 8 &&
         p.age >= 19 &&
         p.age <= 25 &&
-        club.reputation < 78 &&
-        rng() < 0.14
+        (club.reputation < 78 || profile.archetype === 'formadora_vendedora') &&
+        rng() < (profile.archetype === 'formadora_vendedora' ? 0.24 : 0.14)
       ) {
-        // Smaller clubs showcase emerging assets when deep enough
+        // Selling/developer clubs showcase emerging assets when deep enough
         const listed: Player = { ...p, isTransferListed: true };
         nextPlayers[p.id] = listed;
         squad[i] = listed;
+      }
+    }
+
+    // Distressed AI clubs proactively list highest-wage sellable assets to relieve payroll
+    if (isPressured && squad.length > MIN_PROFESSIONAL_SQUAD_SIZE) {
+      const listTargetCount = isCritical ? 3 : 1;
+      const candidates = squad
+        .filter(
+          (p) =>
+            !p.activeLoan &&
+            !p.isTransferListed &&
+            p.promotedSeason !== nextSeason &&
+            p.position !== 'GOL' &&
+            p.age <= 32,
+        )
+        .sort((a, b) => b.wage - a.wage || b.marketValue - a.marketValue);
+      let listedCount = 0;
+      for (const cand of candidates) {
+        if (listedCount >= listTargetCount) break;
+        const listed: Player = { ...cand, isTransferListed: true };
+        nextPlayers[cand.id] = listed;
+        const idx = squad.findIndex((x) => x.id === cand.id);
+        if (idx >= 0) squad[idx] = listed;
+        listedCount += 1;
+      }
+
+      // Severe deficit restructuring: mutually release up to 2 highest-wage non-core surplus players
+      // AND renegotiate overpaid contracts down (-12%) during formal debt restructuring (preserving min squad size)
+      if (club.balance < 0 && currentWages > weeklyRev * 1.02) {
+        const minRes = snap?.minCashReserve ?? 1_500_000;
+        if (club.balance < -minRes * 2 && currentWages > weeklyRev * 1.05) {
+          const normWage = Math.max(4_000, (weeklyRev * 0.72) / Math.max(18, squad.length));
+          for (let i = 0; i < squad.length; i++) {
+            const p = squad[i];
+            if (p.activeLoan && p.activeLoan.loanClubId === cid) continue;
+            if (p.wage > normWage * 1.05) {
+              const cutWage = Math.max(2_500, Math.round((p.wage * 0.88) / 500) * 500);
+              const saved = p.wage - cutWage;
+              if (saved > 0) {
+                const restructured: Player = { ...p, wage: cutWage };
+                nextPlayers[p.id] = restructured;
+                squad[i] = restructured;
+                currentWages = Math.max(0, currentWages - saved);
+              }
+            }
+          }
+        }
+
+        if (squad.length > MIN_PROFESSIONAL_SQUAD_SIZE + 2 && currentWages > weeklyRev * 1.02) {
+          const starterSet = new Set(club.tactics.starterIds);
+          const gkCount = squad.filter((p) => p.position === 'GOL').length;
+          let releasedCount = 0;
+          const releaseCandidates = [...squad]
+            .filter(
+              (p) =>
+                !p.activeLoan &&
+                p.promotedSeason !== nextSeason &&
+                !starterSet.has(p.id) &&
+                (p.position !== 'GOL' || gkCount > 2) &&
+                p.wage > maxAffordablePlayerWage * 0.75,
+            )
+            .sort((a, b) => b.wage - a.wage);
+
+          for (const rc of releaseCandidates) {
+            if (releasedCount >= 2 || squad.length <= MIN_PROFESSIONAL_SQUAD_SIZE + 1) break;
+            if (currentWages <= weeklyRev * 0.96) break;
+            const released: Player = {
+              ...rc,
+              clubId: null,
+              contractYears: 0,
+              isTransferListed: false,
+              transferRequested: false,
+            };
+            nextPlayers[rc.id] = released;
+            const idx = squad.findIndex((x) => x.id === rc.id);
+            if (idx >= 0) squad.splice(idx, 1);
+            currentWages = Math.max(0, currentWages - rc.wage);
+            releasedCount += 1;
+          }
+        }
+      }
+    }
+  }
+
+  // Also apply standard contractual relegation wage clause if user club was relegated (equal rules)
+  const userClubId = params.state.userClubId;
+  if (params.relegatedClubIds?.has(userClubId)) {
+    const uClub = nextClubs[userClubId];
+    const uSquad = seniorByClub.get(userClubId) || [];
+    const uSnap = params.financialSnapshotsByClub?.[userClubId];
+    const uRev =
+      uSnap?.totalExpectedWeeklyRevenue ??
+      Math.max(120_000, (uClub?.tvRightsWeekly ?? 0) + (uClub?.sponsorWeekly ?? 0));
+    const uAvgNorm = Math.max(4_000, (uRev * 0.72) / Math.max(18, uSquad.length));
+    for (const p of uSquad) {
+      if (p.activeLoan && p.activeLoan.loanClubId === userClubId) continue;
+      if (p.wage > uAvgNorm) {
+        const reducedWage = Math.max(2_500, Math.round((p.wage * 0.82) / 500) * 500);
+        if (reducedWage < p.wage) {
+          nextPlayers[p.id] = { ...p, wage: reducedWage };
+        }
       }
     }
   }
@@ -2674,7 +2933,7 @@ export function runAnnualFootballEcosystemCycle(
     .filter((entry) => entry.season === finishedSeason && entry.mechanism === 'solidariedade')
     .reduce((sum, entry) => sum + entry.amount, 0);
 
-  // Step C6: Small/Medium AI Club Organic Reinvestment & Sustainable Transfer Budget Calibration
+  // Step C6: Organic Infrastructure Reinvestment Across All Tiers & Real Financial Budget Calibration
   const finalClubs = workingState.clubs;
   const finalEco = workingState.ecosystem!;
 
@@ -2682,32 +2941,88 @@ export function runAnnualFootballEcosystemCycle(
     let c = finalClubs[cid];
     const cStats = finalEco.clubFormationStats[cid];
     const leagueTier = leagueById[c.leagueId]?.tier ?? 2;
+    const profile = getClubManagementProfile(c, worldSeed);
+    const snap = params.financialSnapshotsByClub?.[cid];
+    const weeklyRev =
+      snap?.totalExpectedWeeklyRevenue ??
+      Math.max(120_000, c.tvRightsWeekly + c.sponsorWeekly);
+    const committedOutflows = snap?.totalCommittedOutflows ?? 0;
 
-    // Small/medium clubs earning transfer/solidarity surpluses upgrade training/analytics organically
-    const minReserve = leagueTier === 4 ? 1_600_000 : leagueTier === 3 ? 3_800_000 : leagueTier === 2 ? 9_500_000 : 28_000_000;
-    const trainingUpgradeCost = Math.round(
-      950_000 * c.facilities.training * (leagueTier === 4 ? 0.65 : leagueTier === 3 ? 0.85 : 1.0),
-    );
-    if (
-      c.reputation < 73 &&
-      c.facilities.training < 4 &&
-      c.balance > minReserve + trainingUpgradeCost &&
-      rng() < 0.45
-    ) {
-      c = {
-        ...c,
-        balance: c.balance - trainingUpgradeCost,
-        facilities: { ...c.facilities, training: c.facilities.training + 1 },
-        reputation: clamp(c.reputation + 1, 50, 73),
-      };
+    // Solvent clubs across ALL tiers invest surplus cash into real existing structures (CT, analytics, stadium)
+    const minReserve =
+      snap?.minCashReserve ??
+      (leagueTier === 4 ? 1_200_000 : leagueTier === 3 ? 3_000_000 : leagueTier === 2 ? 8_000_000 : 22_000_000);
+    const tierCostFactor =
+      leagueTier === 4 ? 0.55 : leagueTier === 3 ? 0.8 : leagueTier === 2 ? 1.15 : c.country === 'Brasil' ? 1.85 : 2.6;
+    const isFinanciallySolid =
+      c.balance - committedOutflows > minReserve * 1.4 &&
+      (snap ? snap.expectedWeeklyNetCashflow >= -weeklyRev * 0.04 : true);
+
+    if (isFinanciallySolid) {
+      const trainingTarget = c.reputation >= 84 ? 5 : c.reputation >= 74 ? 4 : c.reputation >= 64 ? 3 : 2;
+      const analyticsTarget = c.reputation >= 82 ? 5 : c.reputation >= 72 ? 4 : c.reputation >= 64 ? 3 : 2;
+      const maxStadiumTarget =
+        c.reputation >= 85 ? 72_000 : c.reputation >= 76 ? 54_000 : c.reputation >= 67 ? 38_000 : 24_000;
+
+      const trainingUpgradeCost = Math.round(2_400_000 * c.facilities.training * tierCostFactor);
+      const analyticsUpgradeCost = Math.round(1_800_000 * c.facilities.analytics * tierCostFactor);
+      const stadiumExpansionCost = Math.round(
+        (5_500_000 + Math.round(c.stadiumCapacity * 140)) * tierCostFactor,
+      );
+
+      if (
+        c.facilities.training < trainingTarget &&
+        c.balance - committedOutflows > minReserve * 1.5 + trainingUpgradeCost &&
+        rng() < 0.42
+      ) {
+        c = {
+          ...c,
+          balance: c.balance - trainingUpgradeCost,
+          facilities: { ...c.facilities, training: c.facilities.training + 1 },
+          reputation: clamp(c.reputation + (c.reputation < 75 ? 1 : 0), 50, 95),
+        };
+      } else if (
+        c.facilities.analytics < analyticsTarget &&
+        c.balance - committedOutflows > minReserve * 1.5 + analyticsUpgradeCost &&
+        rng() < 0.38
+      ) {
+        c = {
+          ...c,
+          balance: c.balance - analyticsUpgradeCost,
+          facilities: { ...c.facilities, analytics: c.facilities.analytics + 1 },
+        };
+      } else if (
+        c.stadiumCapacity < maxStadiumTarget &&
+        c.balance - committedOutflows > minReserve * 2.2 + stadiumExpansionCost &&
+        rng() < 0.25
+      ) {
+        const capacityGain = leagueTier === 1 ? 3_500 : leagueTier === 2 ? 2_200 : 1_400;
+        c = {
+          ...c,
+          balance: c.balance - stadiumExpansionCost,
+          stadiumCapacity: Math.min(82_000, c.stadiumCapacity + capacityGain),
+        };
+      }
     }
 
-    // Calibrate AI transfer budget cleanly from club balance + revenue (zero runaway inflation)
-    const sustainableBudget = Math.max(
-      250_000,
-      Math.round(Math.max(0, c.balance) * 0.32 + (c.sponsorWeekly + c.tvRightsWeekly) * 2.5),
+    // Calibrate AI transferBudget & wageBudget from REAL net cash after commitments and recurring revenue
+    const availableAfterCommitments = Math.max(0, c.balance - committedOutflows - minReserve * 0.55);
+    let nextTransferBudget = 0;
+    if (c.balance > 0 && availableAfterCommitments > 0) {
+      const sustainableBudget = Math.round(
+        availableAfterCommitments * (0.42 * profile.spendingAppetite) +
+          Math.max(0, snap?.expectedWeeklyNetCashflow ?? 0) * 6,
+      );
+      const blended =
+        Math.round((Math.min(c.transferBudget, availableAfterCommitments) * 0.35 + sustainableBudget * 0.65) / 50_000) *
+        50_000;
+      nextTransferBudget = clamp(blended, 0, Math.min(260_000_000, Math.round(availableAfterCommitments * 0.85)));
+    }
+
+    const nextWageBudget = Math.max(
+      80_000,
+      Math.round((weeklyRev * (0.76 * profile.wageDiscipline)) / 5_000) * 5_000,
     );
-    const blendedBudget = Math.round((c.transferBudget * 0.45 + sustainableBudget * 0.55) / 50_000) * 50_000;
 
     // Update formative reputation & season reputation history snapshot
     if (cStats) {
@@ -2736,7 +3051,8 @@ export function runAnnualFootballEcosystemCycle(
 
     finalClubs[cid] = {
       ...c,
-      transferBudget: clamp(blendedBudget, 200_000, 260_000_000),
+      transferBudget: nextTransferBudget,
+      wageBudget: nextWageBudget,
     };
   }
 

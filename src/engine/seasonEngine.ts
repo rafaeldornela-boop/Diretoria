@@ -134,6 +134,7 @@ import {
   createInitialStandings,
   generateLeagueSchedule,
   LEAGUE_CALENDAR_ROUNDS,
+  settleEndOfSeasonLeaguePrizes,
   sortLeagueStandings,
   TOTAL_SEASON_ROUNDS,
 } from './seasonCompetitions';
@@ -153,7 +154,11 @@ import {
   requestScoutReportForPlayer,
   toggleObservePlayer,
 } from './seasonScoutingActions';
-import { applyWeeklyClubFinancesAndTownLoop } from './seasonRoundFinances';
+import {
+  applyAnnualClubEconomicSettlement,
+  applyWeeklyClubFinancesAndTownLoop,
+  computeAllClubsFinancialSnapshots,
+} from './seasonRoundFinances';
 
 // Re-export cohesive domain APIs to preserve full backward compatibility for all consumers.
 export {
@@ -910,8 +915,14 @@ export function advanceRoundAndSimulateOthers(
   });
 
 
-  const { updatedClub, updatedClubs, updatedTown, updatedOwner, newFinances } =
-    applyWeeklyClubFinancesAndTownLoop(working);
+  const {
+    updatedClub,
+    updatedClubs,
+    updatedTown,
+    updatedOwner,
+    newFinances,
+    settlementKey,
+  } = applyWeeklyClubFinancesAndTownLoop(working);
 
   // Global Scout Missions Progress (structured missions run in advanceScoutingMissionsRound;
   // scouts without an active structured mission preserve their existing regional sweep)
@@ -1013,6 +1024,7 @@ export function advanceRoundAndSimulateOthers(
     observerReports: nextObserverReports,
     observedPlayerIds: activeObservedIds,
     finances: newFinances.slice(0, 90),
+    lastFinancialSettlementKey: settlementKey,
   };
 
   // Advance structured observation missions on the calendar round
@@ -1079,18 +1091,27 @@ export function startNextSeason(state: GameState): GameState {
     if (cup.championClubId) championClubIds.add(cup.championClubId);
   }
 
-  const leagueRank =
-    sortLeagueStandings(state.standings[userClub.leagueId] || {}).findIndex(
-      (s) => s.clubId === userClub.id,
-    ) + 1;
-
   const leagueObj = state.leagues.find((l) => l.id === userClub.leagueId)!;
-  const prizeMoney = Math.round(
-    leagueObj.prizePoolFirst * Math.max(0.18, 1 - (leagueRank - 1) * 0.08),
-  );
-
   const nextSeasonNum = state.season + 1;
   const worldSeed = state.worldSeed ?? DEFAULT_WORLD_SEED;
+
+  // Settle end-of-season league standings prizes for ALL 9 leagues (plus Conmebol solidarity)
+  const prizeSettlement = settleEndOfSeasonLeaguePrizes({
+    clubs: state.clubs,
+    leagues: state.leagues,
+    standings: state.standings,
+    userClubId: state.userClubId,
+    finishedSeason: state.season,
+    lastLeaguePrizesSeason: state.lastLeaguePrizesSeason,
+  });
+  const leagueRank = prizeSettlement.userLeagueRank;
+  const prizeMoney = prizeSettlement.userPrizeMoney;
+
+  // Compute real financial snapshots after prizes so AI youth decisions reflect real solvency
+  const preYouthSnapshots = computeAllClubsFinancialSnapshots({
+    ...state,
+    clubs: prizeSettlement.clubs,
+  });
 
   // Phase A: Youth Academy annual development, age-bracket transitions, and AI club academy decisions
   const youthPre = runAnnualYouthDevelopmentAndAI({
@@ -1099,8 +1120,9 @@ export function startNextSeason(state: GameState): GameState {
     worldSeed,
     userClubId: state.userClubId,
     leagues: state.leagues,
-    clubs: state.clubs,
+    clubs: prizeSettlement.clubs,
     players: state.players,
+    financialSnapshotsByClub: preYouthSnapshots,
   });
 
   // Steps 1-7 of annual world population cycle (senior universe):
@@ -1148,13 +1170,6 @@ export function startNextSeason(state: GameState): GameState {
     br_c: 'br_d',
   };
 
-  const tvMultipliers: Record<string, number> = {
-    br_d: 65_000,
-    br_c: 160_000,
-    br_b: 380_000,
-    br_a: 1_250_000,
-  };
-
   const newFinances = [...state.finances];
   const nextTrophies = [...state.trophyCabinet];
 
@@ -1186,8 +1201,6 @@ export function startNextSeason(state: GameState): GameState {
       ...c,
       leagueId: m.toLeague,
       reputation: Math.min(92, c.reputation + 4),
-      tvRightsWeekly: Math.max(c.tvRightsWeekly, tvMultipliers[m.toLeague] || c.tvRightsWeekly),
-      sponsorWeekly: Math.round(c.sponsorWeekly * 1.35),
     };
   }
   for (const m of movedDown) {
@@ -1197,17 +1210,8 @@ export function startNextSeason(state: GameState): GameState {
       ...c,
       leagueId: m.toLeague,
       reputation: Math.max(52, c.reputation - 3),
-      tvRightsWeekly: Math.round(c.tvRightsWeekly * 0.72),
-      sponsorWeekly: Math.round(c.sponsorWeekly * 0.8),
     };
   }
-
-  const updatedUserClub = nextClubs[userClub.id];
-  nextClubs[userClub.id] = {
-    ...updatedUserClub,
-    balance: updatedUserClub.balance + prizeMoney,
-    transferBudget: updatedUserClub.transferBudget + Math.round(prizeMoney * 0.55),
-  };
 
   // Age Owner & Heirs (+1 year per season for Multi-Generational Dynasty)
   const nextOwner = {
@@ -1238,20 +1242,25 @@ export function startNextSeason(state: GameState): GameState {
   const userPromoted = movedUp.some((m) => m.id === userClub.id);
   const userRelegated = movedDown.some((m) => m.id === userClub.id);
 
-  newFinances.unshift({
-    id: `fin_prize_s${nextSeasonNum}`,
-    round: 1,
-    season: nextSeasonNum,
-    category: 'Premiação',
-    description: userPromoted
-      ? `ACESSO GARANTIDO! Premiação (${leagueRank}º lugar — Temp. ${state.season})`
-      : userRelegated
-        ? `Premiação de encerramento (${leagueRank}º lugar — Rebaixado)`
-        : `Premiação por ${leagueRank}º lugar na Temporada ${state.season}`,
-    amount: prizeMoney,
-  });
+  if (!prizeSettlement.alreadySettled) {
+    newFinances.unshift({
+      id: `fin_prize_s${nextSeasonNum}`,
+      round: 1,
+      season: nextSeasonNum,
+      category: 'Premiação',
+      description: userPromoted
+        ? `ACESSO GARANTIDO! Premiação (${leagueRank}º lugar — Temp. ${state.season})`
+        : userRelegated
+          ? `Premiação de encerramento (${leagueRank}º lugar — Rebaixado)`
+          : `Premiação por ${leagueRank}º lugar na Temporada ${state.season}`,
+      amount: prizeMoney,
+    });
+  }
 
-  const nextState: GameState = {
+  const promotedClubIds = new Set(movedUp.map((m) => m.id));
+  const relegatedClubIds = new Set(movedDown.map((m) => m.id));
+
+  const nextStateBeforeAnnualEcon: GameState = {
     ...state,
     season: nextSeasonNum,
     currentRound: 1,
@@ -1277,12 +1286,29 @@ export function startNextSeason(state: GameState): GameState {
     populationSequence: youthPost.populationSequence,
     lastProTrainingInjurySeason: nextSeasonNum,
     lastProTrainingInjuryRound: 0,
+    lastLeaguePrizesSeason: state.season,
   };
+
+  // Annual non-youth structural/operational upkeep, debt service, and division-anchored TV/sponsor calibration
+  // Pro-rated strictly by the fraction of weekly rounds actually played in the finished season
+  // (1.0 in every complete 32-round season; prevents billing full-year expenses when rollover is invoked with 0 rounds played)
+  const finishedRoundsPlayed = Math.max(0, Math.min(state.totalRounds, state.currentRound - 1));
+  const annualEcon = applyAnnualClubEconomicSettlement({
+    state: nextStateBeforeAnnualEcon,
+    finishedSeason: state.season,
+    nextSeason: nextSeasonNum,
+    promotedClubIds,
+    relegatedClubIds,
+    championClubIds,
+    previousStandings: state.standings,
+    accrualFraction: finishedRoundsPlayed / Math.max(1, state.totalRounds),
+  });
+  const nextState = annualEcon.state;
 
   nextState.proposals = generateRoundProposals(nextState);
   const newSeasonHeadline = createInitialNewsFeed(nextState)[0];
   const nextLeagueName =
-    nextState.leagues.find((l) => l.id === nextClubs[userClub.id].leagueId)?.name ||
+    nextState.leagues.find((l) => l.id === nextState.clubs[userClub.id].leagueId)?.name ||
     'nova temporada';
   const seasonTransitionArticle = {
     ...newSeasonHeadline,
@@ -1296,7 +1322,6 @@ export function startNextSeason(state: GameState): GameState {
   };
   nextState.newsFeed = prependNewsArticles(nextState.newsFeed, [seasonTransitionArticle]);
   const maintained = runAnnualCaptureMaintenance(nextState);
-  const relegatedClubIds = new Set(movedDown.map((m) => m.id));
   const afterLoans = processSeasonEndLoans(maintained, {
     finishedSeason: state.season,
     nextSeason: nextSeasonNum,
@@ -1322,13 +1347,16 @@ export function startNextSeason(state: GameState): GameState {
           players: postLoanMinSquad.players,
           populationSequence: postLoanMinSquad.populationSequence,
         };
+  const postLoanSnapshots = computeAllClubsFinancialSnapshots(afterPostLoanSquads);
   const afterEcosystem = runAnnualFootballEcosystemCycle({
     state: afterPostLoanSquads,
     finishedSeason: state.season,
     nextSeason: nextSeasonNum,
     championClubIds,
+    relegatedClubIds,
     finishedAwards: [userLeagueAward],
     newlyPromotedPlayerIds: youthPre.promotedToSeniorIds,
+    financialSnapshotsByClub: postLoanSnapshots,
   });
   const afterLivingSeason = finalizeLivingUniverseSeasonRollover(
     afterEcosystem,

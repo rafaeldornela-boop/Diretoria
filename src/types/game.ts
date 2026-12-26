@@ -2773,6 +2773,52 @@ export interface ClubReplacementTarget {
   resolved: boolean;
 }
 
+export type ClubManagementArchetype =
+  | 'gestao_disciplinada'
+  | 'ambiciosa_agressiva'
+  | 'formadora_vendedora'
+  | 'oportunista_mercado'
+  | 'desorganizada';
+
+export interface ClubManagementProfile {
+  archetype: ClubManagementArchetype;
+  wageDiscipline: number; // 0.78..1.18 (lower = stricter wage ceiling, higher = looser)
+  spendingAppetite: number; // 0.70..1.30 (higher = willing to spend more of available cash)
+  youthFocus: number; // 0.65..1.35 (higher = prioritizes academy & young resale)
+  riskTolerance: number; // 0.55..1.35 (higher = tolerates lower cash reserve)
+  valuationDiscipline: number; // 0.85..1.15 (overpay/bargain tendency)
+}
+
+export interface ClubFinancialSnapshot {
+  clubId: string;
+  leagueId: string;
+  leagueTier: number;
+  balance: number;
+  transferBudget: number;
+  wageBudget: number;
+  tvRightsWeekly: number;
+  sponsorWeekly: number;
+  expectedWeeklyTicketIncome: number;
+  totalExpectedWeeklyRevenue: number;
+  effectiveWeeklyWages: number;
+  youthWeeklyCost: number;
+  captureWeeklyCost: number;
+  ownerStaffWeeklyCost: number;
+  totalRecurringWeeklyExpenses: number;
+  expectedWeeklyNetCashflow: number;
+  payrollToRevenueRatio: number;
+  expenseToRevenueRatio: number;
+  pendingInstallmentsPayable: number;
+  nextSeasonInstallmentsDue: number;
+  pendingInstallmentsReceivable: number;
+  pendingLoanBuyObligations: number;
+  pendingConditionalBonuses: number;
+  totalCommittedOutflows: number;
+  effectiveAvailableCash: number;
+  minCashReserve: number;
+  financialHealth: 'solida' | 'estavel' | 'pressionada' | 'critica';
+}
+
 export interface ClubMarketStrategy {
   clubId: string;
   policy: ClubRecruitmentPolicy;
@@ -2781,6 +2827,11 @@ export interface ClubMarketStrategy {
   maxSingleFee: number;
   maxWeeklyWage: number;
   payrollRatio: number;
+  weeklyRevenue?: number;
+  weeklyExpenses?: number;
+  weeklyNetCashflow?: number;
+  committedOutflows?: number;
+  managementArchetype?: ClubManagementArchetype;
   needs: ClubMarketNeed[];
   surplusPlayerIds: string[];
   preferYouthPromotion: boolean;
@@ -3805,4 +3856,7 @@ export interface GameState {
   staffMarket?: StaffMarketState;
   lastProTrainingInjurySeason?: number;
   lastProTrainingInjuryRound?: number;
+  lastFinancialSettlementKey?: string;
+  lastLeaguePrizesSeason?: number;
+  lastAnnualEconomicSettlementSeason?: number;
 }

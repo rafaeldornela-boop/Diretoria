@@ -6,6 +6,7 @@ import type {
   AutonomousMarketMove,
   AutonomousMarketState,
   Club,
+  ClubFinancialSnapshot,
   ClubMarketNeed,
   ClubMarketStrategy,
   ClubRecruitmentPolicy,
@@ -36,7 +37,12 @@ import {
   computeAllClubsEffectiveWeeklyWages,
   computeClubEffectiveWeeklyWages,
   computeEcosystemMarketValue,
+  getClubManagementProfile,
 } from './footballEcosystemEngine';
+import {
+  computeAllClubsFinancialSnapshots,
+  computeClubFinancialSnapshot,
+} from './seasonRoundFinances';
 import { executeLoanAgreement } from './loanEngine';
 import { canClubReleaseSeniorPlayer } from './tacticsEngine';
 import {
@@ -454,6 +460,8 @@ export interface MarketValuationOptions {
   observedPotential?: number | null;
   /** Optional confidence (0..100) for the buyer's scouting estimate. */
   scoutConfidence?: number;
+  /** Optional precomputed seller financial snapshot to avoid redundant O(P) scans inside batch market rounds. */
+  sellerFinancialSnapshot?: ClubFinancialSnapshot | null;
 }
 
 export function computeMarketValuation(
@@ -553,22 +561,35 @@ export function computeMarketValuation(
           ? 1.12
           : 1.04;
 
-  // Club financial distress check (TV + sponsor + amortized matchday gate income)
-  const weeklyRevenue = Math.max(
-    80_000,
-    club.tvRightsWeekly + club.sponsorWeekly + Math.round((club.stadiumCapacity || 0) * 18),
-  );
+  // Club financial distress check using real recurring revenues, effective wages, youth, capture & commitments
+  const sellerSnap =
+    options?.sellerFinancialSnapshot !== undefined
+      ? options.sellerFinancialSnapshot
+      : computeClubFinancialSnapshot(state, club.id);
+  const weeklyRevenue = sellerSnap
+    ? sellerSnap.totalExpectedWeeklyRevenue
+    : Math.max(80_000, club.tvRightsWeekly + club.sponsorWeekly);
   const effectiveWages =
     precomputedTotalWeeklyWages ??
+    sellerSnap?.effectiveWeeklyWages ??
     computeClubEffectiveWeeklyWages(club.id, state.players).totalWeeklyWages;
-  const payrollRatio = effectiveWages / weeklyRevenue;
-  const lowCashThreshold = leagueTier === 1 ? 5_000_000 : leagueTier === 2 ? 1_800_000 : 750_000;
+  const totalRecurringExpenses = sellerSnap
+    ? effectiveWages +
+      sellerSnap.youthWeeklyCost +
+      sellerSnap.captureWeeklyCost +
+      sellerSnap.ownerStaffWeeklyCost
+    : effectiveWages;
+  const expenseRatio = totalRecurringExpenses / Math.max(1, weeklyRevenue);
+  const lowCashThreshold =
+    sellerSnap?.minCashReserve ??
+    (leagueTier === 1 ? 5_000_000 : leagueTier === 2 ? 1_800_000 : 750_000);
+  const availableCash = sellerSnap ? sellerSnap.effectiveAvailableCash : club.balance;
 
   let distressDiscountPct = 0;
-  if (club.balance < lowCashThreshold * 0.45 || payrollRatio > 1.15) {
-    distressDiscountPct = 22;
-  } else if (club.balance < lowCashThreshold || payrollRatio > 0.96) {
-    distressDiscountPct = 12;
+  if (club.balance < 0 || availableCash < lowCashThreshold * 0.45 || expenseRatio > 1.14) {
+    distressDiscountPct = 24;
+  } else if (availableCash < lowCashThreshold || expenseRatio > 0.96) {
+    distressDiscountPct = 13;
   }
 
   // Transfer list / player request vs key starter protection
@@ -666,6 +687,7 @@ export function evaluateClubMarketStrategy(
   clubId: string,
   precomputedSeniorSquad?: Player[],
   precomputedTotalWeeklyWages?: number,
+  precomputedSnapshot?: ClubFinancialSnapshot,
 ): ClubMarketStrategy | null {
   const club = state.clubs[clubId];
   if (!club) return null;
@@ -674,7 +696,7 @@ export function evaluateClubMarketStrategy(
     precomputedSeniorSquad ||
     Object.values(state.players).filter((p) => p.clubId === clubId && isSeniorSquadPlayer(p));
   const league = state.leagues.find((l) => l.id === club.leagueId);
-  const leagueTier = league?.tier ?? 2;
+  const leagueTier = league?.tier ?? (club.leagueId === 'conmebol_ext' ? 1 : 2);
 
   // Standing position & season objective
   const tableObj = state.standings[club.leagueId];
@@ -701,70 +723,117 @@ export function evaluateClubMarketStrategy(
           ? 'permanencia'
           : 'meio_tabela';
 
-  // Financial health & payroll capacity (TV + sponsor + amortized matchday gate income)
-  const weeklyRevenue = Math.max(
-    90_000,
-    club.tvRightsWeekly + club.sponsorWeekly + Math.round((club.stadiumCapacity || 0) * 18),
-  );
-  const totalWeeklyWages =
+  // Real economic reality from single-source financial snapshot + deterministic management profile
+  const snap = precomputedSnapshot ?? computeClubFinancialSnapshot(state, clubId);
+  const profile = getClubManagementProfile(club, state.worldSeed ?? DEFAULT_WORLD_SEED);
+
+  const weeklyRevenue = snap
+    ? snap.totalExpectedWeeklyRevenue
+    : Math.max(90_000, club.tvRightsWeekly + club.sponsorWeekly);
+  const effectiveWages =
     precomputedTotalWeeklyWages ??
+    snap?.effectiveWeeklyWages ??
     computeClubEffectiveWeeklyWages(clubId, state.players).totalWeeklyWages;
-  const payrollRatio = Number((totalWeeklyWages / weeklyRevenue).toFixed(2));
+  const nonWageRecurring = snap
+    ? snap.youthWeeklyCost + snap.captureWeeklyCost + snap.ownerStaffWeeklyCost
+    : 0;
+  const weeklyExpenses = effectiveWages + nonWageRecurring;
+  const weeklyNetCashflow = weeklyRevenue - weeklyExpenses;
+  const payrollRatio = Number((weeklyExpenses / Math.max(1, weeklyRevenue)).toFixed(2));
   const minCashReserve =
-    leagueTier === 1 ? 6_000_000 : leagueTier === 2 ? 2_200_000 : leagueTier === 3 ? 900_000 : 400_000;
+    snap?.minCashReserve ??
+    (leagueTier === 1 ? 6_000_000 : leagueTier === 2 ? 2_200_000 : leagueTier === 3 ? 900_000 : 400_000);
+  const committedOutflows = snap?.totalCommittedOutflows ?? 0;
+  const effectiveAvailableCash = club.balance - committedOutflows;
+  const reserveAdjusted = minCashReserve / Math.max(0.85, Math.min(1.15, profile.riskTolerance));
 
   let financialHealth: ClubMarketStrategy['financialHealth'] = 'estavel';
-  if (club.balance < minCashReserve * 0.5 || payrollRatio > 1.18) {
+  if (
+    club.balance < 0 ||
+    effectiveAvailableCash < reserveAdjusted * 0.45 ||
+    payrollRatio > 1.14
+  ) {
     financialHealth = 'critica';
-  } else if (club.balance < minCashReserve || payrollRatio > 0.96) {
+  } else if (
+    effectiveAvailableCash < reserveAdjusted ||
+    payrollRatio > 0.96 ||
+    weeklyNetCashflow < -weeklyRevenue * 0.04
+  ) {
     financialHealth = 'pressionada';
-  } else if (club.balance >= minCashReserve * 2.4 && payrollRatio <= 0.84) {
+  } else if (effectiveAvailableCash >= reserveAdjusted * 2.2 && payrollRatio <= 0.86) {
     financialHealth = 'solida';
   }
 
-  // Recruitment policy differentiated across big, medium, small, and distressed clubs
+  // Recruitment policy differentiated by real financial health, reputation, youth structure & management profile
   let policy: ClubRecruitmentPolicy = 'equilibrada';
   if (financialHealth === 'critica') {
     policy = 'base_e_livres';
-  } else if (club.reputation >= 81 && financialHealth === 'solida') {
+  } else if (
+    (club.reputation >= 81 || profile.archetype === 'ambiciosa_agressiva') &&
+    financialHealth === 'solida' &&
+    club.reputation >= 76
+  ) {
     policy = 'estrelas_prontas';
-  } else if (club.reputation <= 67 && club.facilities.youth >= 3) {
+  } else if (
+    profile.archetype === 'formadora_vendedora' ||
+    (club.reputation <= 67 && club.facilities.youth >= 3)
+  ) {
     policy = 'jovens_revenda';
-  } else if (financialHealth === 'pressionada' || club.reputation <= 70) {
+  } else if (
+    financialHealth === 'pressionada' ||
+    profile.archetype === 'oportunista_mercado' ||
+    club.reputation <= 70
+  ) {
     policy = 'oportunidades_mercado';
   } else if (club.facilities.youth >= 4 && club.reputation <= 78) {
     policy = 'jovens_revenda';
   }
 
-  // Safe max fee & max weekly wage so constrained clubs NEVER overspend repeatedly
-  const spendableCash = Math.max(0, club.balance - minCashReserve * 0.8);
-  const feeCapRatio =
+  // Safe max fee & max weekly wage grounded in cash after commitments, projected deficit & management profile
+  const projectedDeficitReserve = Math.max(0, -weeklyNetCashflow) * 14;
+  const spendableCash = Math.max(
+    0,
+    effectiveAvailableCash - reserveAdjusted * 0.75 - projectedDeficitReserve,
+  );
+  const baseFeeCapRatio =
     financialHealth === 'solida'
-      ? 0.72
+      ? 0.70
       : financialHealth === 'estavel'
-        ? 0.55
+        ? 0.52
         : financialHealth === 'pressionada'
-          ? 0.28
+          ? 0.24
           : 0.0;
+  const feeCapRatio = Math.min(0.84, baseFeeCapRatio * profile.spendingAppetite);
   const maxSingleFee =
-    financialHealth === 'critica'
+    financialHealth === 'critica' || club.balance <= 0
       ? 0
-      : roundNiceMoney(Math.min(club.transferBudget * 0.8, spendableCash * feeCapRatio));
+      : roundNiceMoney(
+          Math.min(
+            Math.max(0, club.transferBudget) * (0.78 * profile.spendingAppetite),
+            spendableCash * feeCapRatio,
+          ),
+        );
 
   const avgSquadWage =
     squad.length > 0
       ? squad.reduce((s, p) => s + p.wage, 0) / squad.length
       : calculateWeeklyWage(club.reputation - 4);
-  const wageHeadroomMult =
+  const baseWageHeadroomMult =
     financialHealth === 'solida'
-      ? 1.55
+      ? 1.50
       : financialHealth === 'estavel'
-        ? 1.25
+        ? 1.22
         : financialHealth === 'pressionada'
-          ? 0.95
-          : 0.78;
+          ? 0.92
+          : 0.74;
+  const wageHeadroomMult = baseWageHeadroomMult * profile.wageDiscipline;
+  const sustainableSingleWageCap =
+    Math.max(0, weeklyRevenue - nonWageRecurring) * (0.145 * profile.wageDiscipline);
   const maxWeeklyWage = roundWageNice(
-    Math.min(weeklyRevenue * 0.14, avgSquadWage * wageHeadroomMult),
+    Math.max(
+      3_000,
+      Math.min(sustainableSingleWageCap, avgSquadWage * wageHeadroomMult),
+    ),
   );
 
   // Positional depth & quality analysis
@@ -871,6 +940,11 @@ export function evaluateClubMarketStrategy(
     maxSingleFee,
     maxWeeklyWage,
     payrollRatio,
+    weeklyRevenue,
+    weeklyExpenses,
+    weeklyNetCashflow,
+    committedOutflows,
+    managementArchetype: profile.archetype,
     needs: needs.slice(0, 4),
     surplusPlayerIds: surplusPlayerIds.slice(0, 6),
     preferYouthPromotion,
@@ -1262,14 +1336,24 @@ function generateMarketAgentPitchesForUser(
   state: GameState,
   rng: () => number,
   maxNewPitches: number,
+  financialSnapshotsByClub?: Record<string, ClubFinancialSnapshot>,
 ): { pitches: MarketAgentPitch[]; newNews: NewsArticle[] } {
   const market = state.autonomousMarket!;
   const userClub = state.clubs[state.userClubId];
   if (!userClub) return { pitches: market.agentPitches, newNews: [] };
 
-  const wagesByClub = computeAllClubsEffectiveWeeklyWages(state.players);
+  const wagesByClub = financialSnapshotsByClub
+    ? new Map(Object.entries(financialSnapshotsByClub).map(([k, s]) => [k, s.effectiveWeeklyWages]))
+    : computeAllClubsEffectiveWeeklyWages(state.players);
   const userWeeklyWages = wagesByClub.get(userClub.id) ?? 0;
-  const userStrategy = evaluateClubMarketStrategy(state, userClub.id, undefined, userWeeklyWages);
+  const userSnap = financialSnapshotsByClub?.[userClub.id] ?? computeClubFinancialSnapshot(state, userClub.id);
+  const userStrategy = evaluateClubMarketStrategy(
+    state,
+    userClub.id,
+    undefined,
+    userWeeklyWages,
+    userSnap ?? undefined,
+  );
   const activePitches = market.agentPitches.filter(
     (p) => p.status === 'pendente' && p.expiresRound >= state.currentRound,
   );
@@ -1288,7 +1372,9 @@ function generateMarketAgentPitchesForUser(
 
     const agent = getAgentForPlayer(state, p);
     const agentRel = getAgentRelationship(state, agent.id);
-    const val = computeMarketValuation(state, p, userClub, userWeeklyWages);
+    const val = computeMarketValuation(state, p, userClub, userWeeklyWages, {
+      sellerFinancialSnapshot: userSnap,
+    });
 
     if (p.transferRequested && rng() < 0.55) {
       const pitch: MarketAgentPitch = {
@@ -1418,6 +1504,9 @@ function generateMarketAgentPitchesForUser(
         cand,
         seller,
         seller ? wagesByClub.get(seller.id) ?? 0 : 0,
+        {
+          sellerFinancialSnapshot: seller ? financialSnapshotsByClub?.[seller.id] : null,
+        },
       );
       const isFree = !seller;
       const reasonPiece = isFree
@@ -1484,6 +1573,7 @@ function generateIncomingOffersForUser(
   rng: () => number,
   maxNewOffers: number,
   precomputedWagesByClub?: Map<string, number>,
+  financialSnapshotsByClub?: Record<string, ClubFinancialSnapshot>,
 ): {
   offers: IncomingTransferOffer[];
   cooldowns: Record<string, number>;
@@ -1551,6 +1641,7 @@ function generateIncomingOffersForUser(
   const aiClubs = Object.values(state.clubs).filter((c) => c.id !== userClub.id);
   const wagesByClub = precomputedWagesByClub ?? computeAllClubsEffectiveWeeklyWages(state.players);
   const userWeeklyWages = wagesByClub.get(userClub.id) ?? 0;
+  const userSnap = financialSnapshotsByClub?.[userClub.id] ?? computeClubFinancialSnapshot(state, userClub.id);
   let created = 0;
 
   for (const target of candidateTargets) {
@@ -1558,7 +1649,9 @@ function generateIncomingOffersForUser(
     const isAttracting = target.isTransferListed || target.transferRequested || target.contractYears <= 1;
     if (!isAttracting && rng() > 0.38) continue;
 
-    const val = computeMarketValuation(state, target, userClub, userWeeklyWages);
+    const val = computeMarketValuation(state, target, userClub, userWeeklyWages, {
+      sellerFinancialSnapshot: userSnap,
+    });
     const targetSector = positionToSector(target.position);
     const isYoungLoanCandidate =
       target.age <= 21 &&
@@ -2057,12 +2150,17 @@ export function advanceAutonomousMarketRound(
   }
 
   const nextStrategies: Record<string, ClubMarketStrategy> = { ...market.clubStrategies };
-  const wagesByClub = computeAllClubsEffectiveWeeklyWages(working.players);
+  const initialSnapshots = computeAllClubsFinancialSnapshots(working);
+  const wagesByClub = new Map<string, number>();
+  for (const [cid, snap] of Object.entries(initialSnapshots)) {
+    wagesByClub.set(cid, snap.effectiveWeeklyWages);
+  }
   const userStrat = evaluateClubMarketStrategy(
     working,
     working.userClubId,
     seniorByClub.get(working.userClubId),
     wagesByClub.get(working.userClubId) ?? 0,
+    initialSnapshots[working.userClubId],
   );
   if (userStrat) nextStrategies[working.userClubId] = userStrat;
   for (const cid of activeSliceClubIds) {
@@ -2071,29 +2169,99 @@ export function advanceAutonomousMarketRound(
       cid,
       seniorByClub.get(cid),
       wagesByClub.get(cid) ?? 0,
+      initialSnapshots[cid],
     );
     if (st) nextStrategies[cid] = st;
   }
 
+  const roundSnapshotsByClub: Record<string, ClubFinancialSnapshot> = { ...initialSnapshots };
   let roundWagesByClub = wagesByClub;
   let roundWagesDirty = false;
-  const getRoundClubWeeklyWages = (clubId: string): number => {
-    if (roundWagesDirty) {
-      roundWagesByClub = computeAllClubsEffectiveWeeklyWages(working.players);
-      roundWagesDirty = false;
+  let lastRefreshMovesCount = -1;
+  const syncRoundFinancialCaches = (): void => {
+    if (!roundWagesDirty) return;
+    // Fast wage-only recomputation + in-place snapshot balance/wage update (avoids full O(92*P) youth/capture/commitments rescan)
+    roundWagesByClub = computeAllClubsEffectiveWeeklyWages(working.players);
+    for (const cid in roundSnapshotsByClub) {
+      const prev = roundSnapshotsByClub[cid];
+      const c = working.clubs[cid];
+      if (!prev || !c) continue;
+      const effWages = roundWagesByClub.get(cid) ?? 0;
+      if (effWages !== prev.effectiveWeeklyWages || c.balance !== prev.balance) {
+        const totalExp =
+          effWages + prev.youthWeeklyCost + prev.captureWeeklyCost + prev.ownerStaffWeeklyCost;
+        const rev = Math.max(1, prev.totalExpectedWeeklyRevenue);
+        const effAvail = c.balance - prev.totalCommittedOutflows;
+        roundSnapshotsByClub[cid] = {
+          ...prev,
+          balance: c.balance,
+          transferBudget: c.transferBudget,
+          effectiveWeeklyWages: effWages,
+          totalRecurringWeeklyExpenses: totalExp,
+          expectedWeeklyNetCashflow: prev.totalExpectedWeeklyRevenue - totalExp,
+          payrollToRevenueRatio: Number((effWages / rev).toFixed(2)),
+          expenseToRevenueRatio: Number((totalExp / rev).toFixed(2)),
+          effectiveAvailableCash: effAvail,
+        };
+      }
     }
+    lastRefreshMovesCount = nextMoves.length;
+    roundWagesDirty = false;
+  };
+  void lastRefreshMovesCount;
+  const getRoundClubWeeklyWages = (clubId: string): number => {
+    syncRoundFinancialCaches();
     return roundWagesByClub.get(clubId) ?? 0;
+  };
+  const getRoundClubSnapshot = (clubId: string): ClubFinancialSnapshot | null => {
+    syncRoundFinancialCaches();
+    return roundSnapshotsByClub[clubId] ?? null;
   };
 
   const movedThisRoundPlayerIds = new Set<string>();
   const modifiedLineupClubIds = new Set<string>();
+  const addressedSectorsByClub = new Map<string, Set<MarketSector>>();
+  const markClubSectorAddressed = (clubId: string, sector: MarketSector): void => {
+    let set = addressedSectorsByClub.get(clubId);
+    if (!set) {
+      set = new Set<MarketSector>();
+      addressedSectorsByClub.set(clubId, set);
+    }
+    set.add(sector);
+  };
 
-  // 5. AI Contract Renewals & Surplus Releases (works year-round for sampled clubs)
+  // 5. AI Contract Renewals, Proactive Distress Asset Listing & Austerity Releases
   for (const cid of activeSliceClubIds) {
     const club = working.clubs[cid];
     const squad = seniorByClub.get(cid) || [];
     const strat = nextStrategies[cid];
     if (!club || !strat) continue;
+
+    // Distressed clubs proactively put high-wage sellable assets on the transfer market
+    if (
+      (strat.financialHealth === 'critica' || strat.financialHealth === 'pressionada') &&
+      squad.length > MIN_PROFESSIONAL_SQUAD_SIZE
+    ) {
+      const highEarnerToSell = [...squad]
+        .filter(
+          (p) =>
+            !p.activeLoan &&
+            !p.isTransferListed &&
+            p.position !== 'GOL' &&
+            p.age <= 32 &&
+            p.wage > strat.maxWeeklyWage * (strat.financialHealth === 'critica' ? 0.72 : 1.05),
+        )
+        .sort((a, b) => b.wage - a.wage || b.marketValue - a.marketValue)[0];
+      if (highEarnerToSell) {
+        const listed: Player = { ...highEarnerToSell, isTransferListed: true };
+        working = {
+          ...working,
+          players: { ...working.players, [highEarnerToSell.id]: listed },
+        };
+        const idxListed = squad.findIndex((x) => x.id === highEarnerToSell.id);
+        if (idxListed >= 0) squad[idxListed] = listed;
+      }
+    }
 
     for (let i = 0; i < squad.length; i++) {
       const p = working.players[squad[i].id];
@@ -2101,8 +2269,16 @@ export function advanceAutonomousMarketRound(
 
       if (p.contractYears <= 1 && rng() < 0.22) {
         const isCore = p.overall >= club.reputation - 6 || (p.age <= 22 && p.potential >= club.reputation - 2);
-        if (isCore && strat.financialHealth !== 'critica' && p.wage <= strat.maxWeeklyWage * 1.15) {
-          const newWage = roundWageNice(Math.min(strat.maxWeeklyWage, Math.max(p.wage * 1.06, calculateWeeklyWage(p.overall))));
+        const sustainableRenewal =
+          strat.financialHealth !== 'critica' &&
+          (strat.weeklyNetCashflow ?? 0) >= -(strat.weeklyRevenue ?? 100_000) * 0.08;
+        if (isCore && sustainableRenewal && p.wage <= strat.maxWeeklyWage * 1.15) {
+          const newWage = roundWageNice(
+            Math.min(
+              strat.maxWeeklyWage,
+              Math.max(p.wage * 1.04, calculateWeeklyWage(p.overall)),
+            ),
+          );
           const newYears = p.age <= 25 ? 4 : p.age <= 30 ? 3 : 2;
           const renewed: Player = {
             ...p,
@@ -2118,6 +2294,7 @@ export function advanceAutonomousMarketRound(
           roundWagesDirty = true;
           squad[i] = renewed;
           movedThisRoundPlayerIds.add(p.id);
+          markClubSectorAddressed(cid, positionToSector(p.position));
           nextMoves = appendWorldMove(nextMoves, {
             id: `mv_ren_${working.season}_${currentRound}_${p.id}`,
             season: working.season,
@@ -2142,14 +2319,14 @@ export function advanceAutonomousMarketRound(
           });
           break;
         } else if (
-          !isCore &&
+          (!isCore || strat.financialHealth === 'critica') &&
           squad.length > MIN_PROFESSIONAL_SQUAD_SIZE &&
           p.position !== 'GOL' &&
-          p.age >= 29 &&
+          (p.age >= 29 || (strat.financialHealth === 'critica' && p.wage > strat.maxWeeklyWage)) &&
           !club.tactics.starterIds.includes(p.id) &&
-          rng() < 0.25
+          rng() < (strat.financialHealth === 'critica' ? 0.45 : 0.25)
         ) {
-          // Release aging unneeded surplus to free agent pool safely
+          // Release aging or financially unsustainable surplus to free agent pool safely
           const released: Player = {
             ...p,
             clubId: null,
@@ -2184,7 +2361,10 @@ export function advanceAutonomousMarketRound(
             agreedFee: 0,
             wageWeekly: 0,
             contractYears: 0,
-            rationale: `Ajuste de folha e elenco no ${club.shortName}`,
+            rationale:
+              strat.financialHealth === 'critica'
+                ? `Contenção emergencial de folha no ${club.shortName}`
+                : `Ajuste de folha e elenco no ${club.shortName}`,
             involvesUser: false,
           });
           break;
@@ -2357,8 +2537,8 @@ export function advanceAutonomousMarketRound(
   // 8. In-Window Autonomous AI-to-AI Transfers & Loans (S1–S6 and S16–S21)
   let aiTransfersThisRound = 0;
   let aiLoansThisRound = 0;
-  const maxAiTransfersPerRound = winStatus.isOpen ? (options?.maxAiTransfers ?? 4) : 0;
-  const maxAiLoansPerRound = winStatus.isOpen ? (options?.maxAiLoans ?? 2) : 0;
+  const maxAiTransfersPerRound = winStatus.isOpen ? (options?.maxAiTransfers ?? 6) : 0;
+  const maxAiLoansPerRound = winStatus.isOpen ? (options?.maxAiLoans ?? 3) : 0;
 
   if (winStatus.isOpen) {
     // Build a compact candidate pool from listed, expiring, surplus, or ambitious AI players
@@ -2452,7 +2632,9 @@ export function advanceAutonomousMarketRound(
       const orderedNeeds = [...buyerStrat.needs].sort(
         (a, b) => priorityRank[a.priority] - priorityRank[b.priority],
       );
-      const addressedSectorsThisPass = new Set<MarketSector>();
+      const addressedSectorsThisPass =
+        addressedSectorsByClub.get(buyerId) ?? new Set<MarketSector>();
+      addressedSectorsByClub.set(buyerId, addressedSectorsThisPass);
       let clubPermanentDone = false;
       let clubLoanDone = false;
 
@@ -2567,6 +2749,7 @@ export function advanceAutonomousMarketRound(
                       ? perception.estimatedOverall + 8
                       : null,
                   scoutConfidence: perception.knowledge,
+                  sellerFinancialSnapshot: getRoundClubSnapshot(sClub.id),
                 },
               );
               if (perceivedVal.estimatedValue > buyerStrat.maxSingleFee * 1.15) {
@@ -2628,13 +2811,32 @@ export function advanceAutonomousMarketRound(
               !sellerIsStarter ||
               (buyer.reputation >= seller.reputation + 4 && buyerStrat.maxSingleFee >= val.askingPrice * 1.05);
 
+            const buyerProfile = getClubManagementProfile(
+              buyer,
+              working.worldSeed ?? DEFAULT_WORLD_SEED,
+            );
             const agreedFee = roundNiceMoney(
-              Math.min(buyerStrat.maxSingleFee, val.askingPrice * (0.94 + rng() * 0.14)),
+              Math.min(
+                buyerStrat.maxSingleFee,
+                val.askingPrice * (0.92 + rng() * 0.14) * buyerProfile.valuationDiscipline,
+              ),
+            );
+            // Larger AI deals can structure 30% in 2 annual installments when buyer prefers cashflow flexibility
+            const useInstallments =
+              agreedFee >= 10_000_000 && agreedFee > buyer.balance * 0.28;
+            const installmentsTotal = useInstallments
+              ? roundNiceMoney(agreedFee * 0.3)
+              : 0;
+            const upfrontFee = Math.max(150_000, agreedFee - installmentsTotal);
+            const signingAndAgentFees = roundNiceMoney(agreedFee * 0.08);
+            const effectiveBuyerCash = Math.max(
+              0,
+              buyer.balance - (buyerStrat.committedOutflows ?? 0),
             );
             const canPayCleanly =
               agreedFee >= 150_000 &&
-              agreedFee <= buyer.transferBudget * 0.85 &&
-              agreedFee <= buyer.balance * 0.65;
+              upfrontFee <= buyer.transferBudget * 0.88 &&
+              upfrontFee + signingAndAgentFees <= effectiveBuyerCash * 0.72;
 
             if (!sellerWilling) {
               transferDiag.ownerRefusal += 1;
@@ -2642,7 +2844,7 @@ export function advanceAutonomousMarketRound(
               transferDiag.priceOrBudget += 1;
             } else {
               const targetMinWage = Math.max(
-                target.wage * (buyer.reputation > seller.reputation ? 1.1 : 1.02),
+                target.wage * (buyer.reputation > seller.reputation ? 1.08 : 1.01),
                 calculateWeeklyWage(targetPerception.estimatedOverall),
               );
               const offeredWage = roundWageNice(Math.min(buyerStrat.maxWeeklyWage, targetMinWage));
@@ -2674,13 +2876,61 @@ export function advanceAutonomousMarketRound(
                   state: working,
                   playerId: target.id,
                   buyingClubId: buyer.id,
-                  fee: agreedFee,
+                  fee: upfrontFee,
                   newWage: offeredWage,
                   contractYears,
                   rebuildSellerLineup: false,
                   addToBuyerBenchIfRoom: false,
                 });
                 working = res.state;
+
+                // Apply realistic signing bonus & agent commission friction to AI buyer (matching user reality)
+                if (signingAndAgentFees > 0 && working.clubs[buyer.id]) {
+                  const postBuyer = working.clubs[buyer.id];
+                  working = {
+                    ...working,
+                    clubs: {
+                      ...working.clubs,
+                      [buyer.id]: {
+                        ...postBuyer,
+                        balance: postBuyer.balance - signingAndAgentFees,
+                      },
+                    },
+                  };
+                }
+
+                // Register real installment obligation when AI deal is structured with deferred payments
+                if (installmentsTotal > 0) {
+                  working = migrateNegotiationState(working);
+                  const negState = working.negotiations!;
+                  const schedule: TransferInstallmentSchedule = {
+                    id: `inst_ai_${working.season}_${currentRound}_${target.id}_${buyer.id}`,
+                    playerId: target.id,
+                    playerName: target.name,
+                    fromClubId: buyer.id,
+                    toClubId: seller.id,
+                    totalAmount: installmentsTotal,
+                    remainingAmount: installmentsTotal,
+                    perSeasonAmount: Math.round(installmentsTotal / 2),
+                    seasonsRemaining: 2,
+                    nextDueSeason: working.season + 1,
+                    createdSeason: working.season,
+                    createdRound: currentRound,
+                  };
+                  working = {
+                    ...working,
+                    negotiations: {
+                      ...negState,
+                      installments: [schedule, ...negState.installments],
+                    },
+                  };
+                }
+
+                // Settle any active sell-on clause owed by the AI selling club
+                if (agreedFee > 0) {
+                  working = settleSellOnClauseOnSale(working, target.id, agreedFee, seller.id);
+                }
+
                 roundWagesDirty = true;
                 const movedP = working.players[target.id];
                 const idxOld = sellerSquad.findIndex((x) => x.id === target.id);
@@ -2747,6 +2997,7 @@ export function advanceAutonomousMarketRound(
                   estimatedValue: val.estimatedValue,
                   askingPrice: val.askingPrice,
                   agreedFee,
+                  installmentsTotal: installmentsTotal > 0 ? installmentsTotal : undefined,
                   wageWeekly: offeredWage,
                   contractYears,
                   rationale: `${objectiveTag}: ${primaryNeed.reason}`,
@@ -2851,6 +3102,7 @@ export function advanceAutonomousMarketRound(
                     ? loanValPerception.estimatedOverall + 8
                     : null,
                 scoutConfidence: loanValPerception.knowledge,
+                sellerFinancialSnapshot: getRoundClubSnapshot(seller.id),
               },
             );
             const loanTerms: LoanOfferTerms = {
@@ -2969,9 +3221,9 @@ export function advanceAutonomousMarketRound(
       if (cid === working.userClubId) continue;
       const c = nextClubs[cid];
       if (!c) continue;
-      const sq = Object.values(working.players).filter(
-        (p) => p.clubId === cid && isSeniorSquadPlayer(p),
-      );
+      const sq = (seniorByClub.get(cid) || [])
+        .map((p) => working.players[p.id])
+        .filter((p): p is Player => Boolean(p && p.clubId === cid && isSeniorSquadPlayer(p)));
       const { starterIds, benchIds } = autoPickBestLineup(sq, c.tactics.formation, working.currentRound, working.season);
       nextClubs[cid] = {
         ...c,
@@ -3002,10 +3254,7 @@ export function advanceAutonomousMarketRound(
     },
   };
 
-  if (roundWagesDirty) {
-    roundWagesByClub = computeAllClubsEffectiveWeeklyWages(working.players);
-    roundWagesDirty = false;
-  }
+  syncRoundFinancialCaches();
   const offerRes = generateIncomingOffersForUser(
     working,
     seniorByClub,
@@ -3013,11 +3262,13 @@ export function advanceAutonomousMarketRound(
     rng,
     winStatus.isOpen ? 1 : 0,
     roundWagesByClub,
+    roundSnapshotsByClub,
   );
   const pitchRes = generateMarketAgentPitchesForUser(
     working,
     rng,
     winStatus.isOpen ? 2 : 1,
+    roundSnapshotsByClub,
   );
 
   const combinedNews = [...newNews, ...offerRes.newNews, ...pitchRes.newNews].slice(0, 4);

@@ -1333,14 +1333,23 @@ export function runAnnualWorldPopulationCycle(
     generatedPlayerIds.push(newPlayer.id);
   }
 
-  // STEP 6: Recompute market values and weekly wages for all active senior players
+  // STEP 6: Recompute market values for all active senior players; preserve contracted wages
+  // (recalculate asking wage for free agents; apply realistic performance escalation only when a
+  // contracted player's salary falls far below their market OVR tier, e.g. academy breakout stars)
   for (const pid of Object.keys(nextPlayers)) {
     const p = nextPlayers[pid];
     if (!isSeniorSquadPlayer(p)) continue;
+    const marketWage = calculateWeeklyWage(p.overall);
+    let nextWage = p.wage;
+    if (p.clubId === null || p.wage <= 0) {
+      nextWage = marketWage;
+    } else if (p.wage < marketWage * 0.68) {
+      nextWage = Math.max(2_500, Math.round((p.wage * 0.45 + marketWage * 0.55) / 500) * 500);
+    }
     nextPlayers[pid] = {
       ...p,
       marketValue: calculateMarketValue(p.overall, p.potential, p.age),
-      wage: calculateWeeklyWage(p.overall),
+      wage: nextWage,
     };
   }
 

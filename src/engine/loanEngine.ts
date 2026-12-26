@@ -1311,7 +1311,7 @@ function convertLoanToPermanentTransferInternal(
 
   // Settle any prior sell-on clause owed by the origin club
   if (totalBuyFee > 0) {
-    nextState = settleSellOnClauseOnSale(nextState, player.id, totalBuyFee);
+    nextState = settleSellOnClauseOnSale(nextState, player.id, totalBuyFee, originClub.id);
   }
 
   // Record installment schedule for deferred buyFee if buyInstallmentSeasons > 1
@@ -1882,8 +1882,20 @@ export function processRoundLoanUpdates(state: GameState, completedRound: number
     clubFixturesThisRound.set(fx.awayClubId, (clubFixturesThisRound.get(fx.awayClubId) || 0) + 1);
   }
 
+  let nextPlayers: Record<string, Player> | null = null;
+  const ensureNextPlayers = (): Record<string, Player> => {
+    if (!nextPlayers) nextPlayers = { ...current.players };
+    return nextPlayers;
+  };
+  const flushPlayersToCurrent = (): void => {
+    if (nextPlayers) {
+      current = { ...current, players: nextPlayers };
+      nextPlayers = null;
+    }
+  };
+
   for (const pid of loanedPlayerIds) {
-    const player = current.players[pid];
+    const player = (nextPlayers ?? current.players)[pid];
     if (!player || !player.activeLoan) continue;
     let loan = normalizePlayerLoanState(player.activeLoan, player, current);
 
@@ -1911,16 +1923,10 @@ export function processRoundLoanUpdates(state: GameState, completedRound: number
       lastSeasonAssistsSnapshot: player.seasonStats.assists,
     };
 
-    // Persist updated stats snapshot before evaluating triggers
-    current = {
-      ...current,
-      players: {
-        ...current.players,
-        [pid]: {
-          ...player,
-          activeLoan: loan,
-        },
-      },
+    // Persist updated stats snapshot in the batch player map (O(1) instead of cloning all players per loan)
+    ensureNextPlayers()[pid] = {
+      ...player,
+      activeLoan: loan,
     };
 
     // 1. Mid-season obligation activation for 'jogos' condition (strictly once)
@@ -1942,16 +1948,11 @@ export function processRoundLoanUpdates(state: GameState, completedRound: number
             metRound: completedRound,
           },
         };
-        current = {
-          ...current,
-          players: {
-            ...current.players,
-            [pid]: {
-              ...current.players[pid],
-              activeLoan: triggeredLoan,
-            },
-          },
+        ensureNextPlayers()[pid] = {
+          ...ensureNextPlayers()[pid],
+          activeLoan: triggeredLoan,
         };
+        flushPlayersToCurrent();
         const conv = convertLoanToPermanentTransfer({
           state: current,
           playerId: pid,
@@ -1971,20 +1972,15 @@ export function processRoundLoanUpdates(state: GameState, completedRound: number
 
       if (current.season === deadlineSeason && completedRound >= Math.max(1, deadlineRound - 4)) {
         if (loan.status !== 'opcao_pendente') {
-          current = {
-            ...current,
-            players: {
-              ...current.players,
-              [pid]: {
-                ...current.players[pid],
-                activeLoan: {
-                  ...loan,
-                  status: 'opcao_pendente',
-                },
-              },
-            },
+          const pendingLoan: PlayerLoanState = {
+            ...loan,
+            status: 'opcao_pendente',
           };
-          loan = current.players[pid].activeLoan!;
+          ensureNextPlayers()[pid] = {
+            ...ensureNextPlayers()[pid],
+            activeLoan: pendingLoan,
+          };
+          loan = pendingLoan;
         }
       }
 
@@ -1994,6 +1990,7 @@ export function processRoundLoanUpdates(state: GameState, completedRound: number
 
       if (deadlineReached) {
         if (loan.loanClubId !== current.userClubId) {
+          flushPlayersToCurrent();
           // AI borrowing club evaluates option right at the deadline
           if (shouldAiExerciseBuyOption(current, current.players[pid], loan)) {
             const ex = exerciseLoanBuyOption(current, pid);
@@ -2012,15 +2009,13 @@ export function processRoundLoanUpdates(state: GameState, completedRound: number
             optionDecision: 'expirada',
             status: 'ativo',
           };
+          ensureNextPlayers()[pid] = {
+            ...ensureNextPlayers()[pid],
+            activeLoan: expiredLoan,
+          };
+          flushPlayersToCurrent();
           current = {
             ...current,
-            players: {
-              ...current.players,
-              [pid]: {
-                ...current.players[pid],
-                activeLoan: expiredLoan,
-              },
-            },
             newsFeed: prependNewsArticles(current.newsFeed, [
               createEcosystemNewsArticle({
                 id: `news_opt_exp_${loan.id}`,
@@ -2041,6 +2036,7 @@ export function processRoundLoanUpdates(state: GameState, completedRound: number
     }
   }
 
+  flushPlayersToCurrent();
   return current;
 }
 

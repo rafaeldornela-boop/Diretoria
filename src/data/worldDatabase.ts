@@ -993,23 +993,43 @@ export function buildAttributesForPosition(pos: Position, overall: number, rand:
 
 export function calculateMarketValue(overall: number, potential: number, age: number): number {
   const effectiveOvr = Math.max(54, overall);
-  const base =
-    effectiveOvr <= 66
-      ? 120_000 + Math.pow(effectiveOvr - 54, 2.05) * 14_500
-      : Math.pow(effectiveOvr - 56, 2.42) * 28_000;
-  const potBonus = Math.max(0, potential - effectiveOvr) * (effectiveOvr <= 68 ? 180_000 : 850_000);
+  const lowBase = 120_000 + Math.pow(effectiveOvr - 54, 2.05) * 14_500;
+  const highBase = Math.pow(Math.max(1, effectiveOvr - 56), 2.42) * 28_000;
+  let base: number;
+  if (effectiveOvr <= 65) {
+    base = lowBase;
+  } else if (effectiveOvr >= 73) {
+    base = highBase;
+  } else {
+    const t = (effectiveOvr - 65) / 8;
+    const smoothT = t * t * (3 - 2 * t);
+    base = lowBase * (1 - smoothT) + highBase * smoothT;
+  }
+  const potSlope =
+    effectiveOvr <= 65
+      ? 180_000
+      : effectiveOvr >= 73
+        ? 850_000
+        : 180_000 + ((effectiveOvr - 65) / 8) * (850_000 - 180_000);
+  const potBonus = Math.max(0, potential - effectiveOvr) * potSlope;
   const ageFactor = age <= 21 ? 1.35 : age <= 25 ? 1.2 : age <= 29 ? 1.0 : age <= 32 ? 0.65 : 0.35;
   return Math.max(100_000, Math.round(((base + potBonus) * ageFactor) / 50_000) * 50_000);
 }
 
 export function calculateWeeklyWage(overall: number): number {
   const effectiveOvr = Math.max(54, overall);
-  if (effectiveOvr <= 66) {
-    const raw = 2_500 + Math.pow(effectiveOvr - 54, 1.85) * 140;
-    return Math.max(2_500, Math.round(raw / 500) * 500);
+  const lowRaw = 2_500 + Math.pow(effectiveOvr - 54, 1.85) * 140;
+  const highRaw = Math.pow(Math.max(1, effectiveOvr - 55), 2.2) * 220;
+  if (effectiveOvr <= 65) {
+    return Math.max(2_500, Math.round(lowRaw / 500) * 500);
   }
-  const raw = Math.pow(effectiveOvr - 55, 2.2) * 220;
-  return Math.max(5_000, Math.round(raw / 500) * 500);
+  if (effectiveOvr >= 73) {
+    return Math.max(5_000, Math.round(highRaw / 500) * 500);
+  }
+  const t = (effectiveOvr - 65) / 8;
+  const smoothT = t * t * (3 - 2 * t);
+  const raw = lowRaw * (1 - smoothT) + highRaw * smoothT;
+  return Math.max(2_500, Math.round(raw / 500) * 500);
 }
 
 export const SQUAD_POSITION_TEMPLATE: Position[] = PROFESSIONAL_SQUAD_POSITION_TEMPLATE;

@@ -4,6 +4,7 @@ import type {
   CupTournament,
   Fixture,
   GameState,
+  League,
   LeagueStanding,
   Player,
   SeasonAward,
@@ -342,19 +343,30 @@ export function createInitialStandings(
 
 export function advanceCupBracketsAfterRound(state: GameState, completedRound: number): GameState {
   let nextFixtures = [...state.fixtures];
+  const nextClubs: Record<string, Club> = { ...state.clubs };
   const nextFinances = [...state.finances];
   const nextTrophies = [...state.trophyCabinet];
-  let userClub = state.clubs[state.userClubId];
+  const userClubId = state.userClubId;
   let town = state.town;
 
   const nextCups = state.cups.map((cup) => {
     const stageIdx = cup.rounds.findIndex((r) => r.calendarRound === completedRound);
     if (stageIdx < 0) return cup;
 
+    const isFinal = stageIdx === cup.rounds.length - 1;
+    // Strict idempotency: skip if final was already crowned or next stage was already seeded
+    if (isFinal && cup.championClubId !== null) {
+      return cup;
+    }
+    if (!isFinal && cup.rounds[stageIdx + 1].fixtureIds.length > 0) {
+      return cup;
+    }
+
     const currentStage = cup.rounds[stageIdx];
     const stageFixtures = currentStage.fixtureIds
       .map((id) => nextFixtures.find((f) => f.id === id))
-      .filter((f): f is Fixture => Boolean(f && f.played));
+      .filter((f): f is Fixture => Boolean(f && f.played))
+      .sort((a, b) => a.id.localeCompare(b.id));
 
     if (stageFixtures.length === 0) return cup;
 
@@ -362,58 +374,78 @@ export function advanceCupBracketsAfterRound(state: GameState, completedRound: n
       .map((f) => f.winnerClubId || (f.homeGoals! >= f.awayGoals! ? f.homeClubId : f.awayClubId))
       .filter(Boolean);
 
-    // Award user prize money for advancing in cup
-    const userWonTie = stageFixtures.some(
-      (f) =>
-        (f.homeClubId === userClub.id || f.awayClubId === userClub.id) &&
-        f.winnerClubId === userClub.id,
-    );
-
-    if (userWonTie) {
-      userClub = {
-        ...userClub,
-        balance: userClub.balance + cup.prizePerWin,
-        transferBudget: userClub.transferBudget + Math.round(cup.prizePerWin * 0.45),
+    // Award cup progression prize money to EVERY winning club (user AND AI equally)
+    for (const winnerId of winners) {
+      const club = nextClubs[winnerId];
+      if (!club || cup.prizePerWin <= 0) continue;
+      const isUser = winnerId === userClubId;
+      const budgetShare = isUser
+        ? Math.round(cup.prizePerWin * 0.45)
+        : club.balance + cup.prizePerWin > 0
+          ? Math.round(cup.prizePerWin * 0.35)
+          : 0;
+      nextClubs[winnerId] = {
+        ...club,
+        balance: club.balance + cup.prizePerWin,
+        transferBudget: club.transferBudget + budgetShare,
       };
-      nextFinances.unshift({
-        id: `fin_cupwin_${cup.id}_s${state.season}_r${completedRound}`,
-        round: completedRound,
-        season: state.season,
-        category: 'Premiação',
-        description: `Classificação em ${cup.shortName} (${currentStage.stageName})`,
-        amount: cup.prizePerWin,
-      });
+      if (isUser) {
+        const winFinId = `fin_cupwin_${cup.id}_s${state.season}_r${completedRound}`;
+        if (!nextFinances.some((r) => r.id === winFinId)) {
+          nextFinances.unshift({
+            id: winFinId,
+            round: completedRound,
+            season: state.season,
+            category: 'Premiação',
+            description: `Classificação em ${cup.shortName} (${currentStage.stageName})`,
+            amount: cup.prizePerWin,
+          });
+        }
+      }
     }
 
-    // If this was the Final, crown the champion
-    if (stageIdx === cup.rounds.length - 1) {
+    // If this was the Final, crown the champion and pay championship prize (user AND AI)
+    if (isFinal) {
       const championId = winners[0] || null;
-      if (championId === userClub.id) {
-        userClub = {
-          ...userClub,
-          balance: userClub.balance + cup.prizeChampion,
-          transferBudget: userClub.transferBudget + Math.round(cup.prizeChampion * 0.55),
-          reputation: Math.min(95, userClub.reputation + (cup.category === 'continental' ? 4 : 2)),
+      const championClub = championId ? nextClubs[championId] : null;
+      if (championId && championClub) {
+        const isUserChamp = championId === userClubId;
+        const repBoost = cup.category === 'continental' ? 4 : 2;
+        const champBudgetShare = isUserChamp
+          ? Math.round(cup.prizeChampion * 0.55)
+          : championClub.balance + cup.prizeChampion > 0
+            ? Math.round(cup.prizeChampion * 0.4)
+            : 0;
+        nextClubs[championId] = {
+          ...championClub,
+          balance: championClub.balance + cup.prizeChampion,
+          transferBudget: championClub.transferBudget + champBudgetShare,
+          reputation: Math.min(95, championClub.reputation + repBoost),
         };
-        nextFinances.unshift({
-          id: `fin_cupchamp_${cup.id}_s${state.season}`,
-          round: completedRound,
-          season: state.season,
-          category: 'Premiação',
-          description: `CAMPEÃO: ${cup.name} (Temporada ${state.season})!`,
-          amount: cup.prizeChampion,
-        });
-        nextTrophies.unshift({
-          season: state.season,
-          title: cup.name,
-          clubName: userClub.name,
-        });
-        town = {
-          ...town,
-          happiness: Math.min(100, town.happiness + 10),
-          population: town.population + 3_500,
-          npcs: town.npcs.map((n) => ({ ...n, approval: Math.min(100, n.approval + 8) })),
-        };
+        if (isUserChamp) {
+          const champFinId = `fin_cupchamp_${cup.id}_s${state.season}`;
+          if (!nextFinances.some((r) => r.id === champFinId)) {
+            nextFinances.unshift({
+              id: champFinId,
+              round: completedRound,
+              season: state.season,
+              category: 'Premiação',
+              description: `CAMPEÃO: ${cup.name} (Temporada ${state.season})!`,
+              amount: cup.prizeChampion,
+            });
+          }
+          nextTrophies.unshift({
+            season: state.season,
+            title: cup.name,
+            clubName: championClub.name,
+          });
+          town = {
+            ...town,
+            happiness: Math.min(100, town.happiness + 10),
+            population: town.population + 3_500,
+            npcs: town.npcs.map((n) => ({ ...n, approval: Math.min(100, n.approval + 8) })),
+          };
+        }
       }
       return {
         ...cup,
@@ -463,10 +495,149 @@ export function advanceCupBracketsAfterRound(state: GameState, completedRound: n
     finances: nextFinances,
     trophyCabinet: nextTrophies,
     town,
-    clubs: {
-      ...state.clubs,
-      [userClub.id]: userClub,
-    },
+    clubs: nextClubs,
+  };
+}
+
+/**
+ * Computes end-of-season league standing prize from existing league `prizePoolFirst`.
+ * Preserves the canonical rank distribution (`Math.max(0.18, 1 - (rank - 1) * step)`).
+ */
+export function computeLeagueStandingPrize(
+  league: League,
+  rank: number,
+  totalTeams: number = 12,
+): number {
+  const safeRank = Math.max(1, rank);
+  const step = totalTeams <= 8 ? 0.11 : 0.08;
+  const mult = Math.max(0.18, 1 - (safeRank - 1) * step);
+  return Math.round(league.prizePoolFirst * mult);
+}
+
+export interface LeaguePrizePayoutEntry {
+  clubId: string;
+  leagueId: string;
+  rank: number;
+  amount: number;
+}
+
+/**
+ * Pays end-of-season league standings prizes to ALL clubs across ALL 9 leagues
+ * (plus a continental domestic/participation distribution for `conmebol_ext` giants
+ * whose domestic leagues are off-screen).
+ *
+ * Strictly deterministic and idempotent (`lastLeaguePrizesSeason`).
+ */
+export function settleEndOfSeasonLeaguePrizes(params: {
+  clubs: Record<string, Club>;
+  leagues: League[];
+  standings: Record<string, Record<string, LeagueStanding>>;
+  userClubId: string;
+  finishedSeason: number;
+  lastLeaguePrizesSeason?: number;
+}): {
+  clubs: Record<string, Club>;
+  payoutsByClubId: Record<string, LeaguePrizePayoutEntry>;
+  userPrizeMoney: number;
+  userLeagueRank: number;
+  totalDistributed: number;
+  alreadySettled: boolean;
+} {
+  const { clubs, leagues, standings, userClubId, finishedSeason, lastLeaguePrizesSeason } = params;
+
+  const userClub = clubs[userClubId];
+  const userTable = sortLeagueStandings(standings[userClub?.leagueId] || {});
+  const userLeagueRank = Math.max(
+    1,
+    userTable.findIndex((s) => s.clubId === userClubId) + 1,
+  );
+  const userLeagueObj = leagues.find((l) => l.id === userClub?.leagueId);
+  const userPrizeMoney = userLeagueObj
+    ? computeLeagueStandingPrize(userLeagueObj, userLeagueRank, userTable.length || 12)
+    : 0;
+
+  if (lastLeaguePrizesSeason === finishedSeason) {
+    return {
+      clubs: { ...clubs },
+      payoutsByClubId: {},
+      userPrizeMoney,
+      userLeagueRank,
+      totalDistributed: 0,
+      alreadySettled: true,
+    };
+  }
+
+  const nextClubs: Record<string, Club> = { ...clubs };
+  const payoutsByClubId: Record<string, LeaguePrizePayoutEntry> = {};
+  let totalDistributed = 0;
+
+  const sortedLeagues = [...leagues].sort((a, b) => a.id.localeCompare(b.id));
+  for (const league of sortedLeagues) {
+    const table = sortLeagueStandings(standings[league.id] || {});
+    const totalTeams = table.length;
+    for (let i = 0; i < totalTeams; i++) {
+      const entry = table[i];
+      const club = nextClubs[entry.clubId];
+      if (!club) continue;
+      const rank = i + 1;
+      const amount = computeLeagueStandingPrize(league, rank, totalTeams);
+      const isUser = club.id === userClubId;
+      const budgetShare = isUser
+        ? Math.round(amount * 0.55)
+        : club.balance + amount > 0
+          ? Math.round(amount * 0.4)
+          : 0;
+
+      nextClubs[club.id] = {
+        ...club,
+        balance: club.balance + amount,
+        transferBudget: club.transferBudget + budgetShare,
+        reputation:
+          rank === 1 && !isUser ? Math.min(96, club.reputation + 1) : club.reputation,
+      };
+      payoutsByClubId[club.id] = {
+        clubId: club.id,
+        leagueId: league.id,
+        rank,
+        amount,
+      };
+      totalDistributed += amount;
+    }
+  }
+
+  // Conmebol external giants (off-screen domestic league merit & Libertadores participation share)
+  const conmebolClubIds = Object.keys(nextClubs)
+    .filter((id) => nextClubs[id].leagueId === 'conmebol_ext')
+    .sort();
+  for (let i = 0; i < conmebolClubIds.length; i++) {
+    const cid = conmebolClubIds[i];
+    const club = nextClubs[cid];
+    if (!club || payoutsByClubId[cid]) continue;
+    const amount =
+      Math.round((14_000_000 + Math.max(0, club.reputation - 76) * 1_800_000) / 100_000) *
+      100_000;
+    const budgetShare = club.balance + amount > 0 ? Math.round(amount * 0.35) : 0;
+    nextClubs[cid] = {
+      ...club,
+      balance: club.balance + amount,
+      transferBudget: club.transferBudget + budgetShare,
+    };
+    payoutsByClubId[cid] = {
+      clubId: cid,
+      leagueId: 'conmebol_ext',
+      rank: i + 1,
+      amount,
+    };
+    totalDistributed += amount;
+  }
+
+  return {
+    clubs: nextClubs,
+    payoutsByClubId,
+    userPrizeMoney,
+    userLeagueRank,
+    totalDistributed,
+    alreadySettled: false,
   };
 }
 

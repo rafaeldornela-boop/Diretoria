@@ -1,6 +1,7 @@
 import type {
   AutonomousMarketMove,
   Club,
+  ClubFinancialSnapshot,
   ClubStaffCoach,
   Fixture,
   GameState,
@@ -15,6 +16,7 @@ import { formatMoney } from '../utils/format';
 import { createMatchRng, deriveMatchSeed } from './matchSeed';
 import { getClubRivalryLevel } from './negotiationEngine';
 import { prependNewsArticles } from './newsEngine';
+import { computeAllClubsFinancialSnapshots } from './seasonRoundFinances';
 
 export const LIVING_UNIVERSE_VERSION = 1;
 
@@ -329,7 +331,15 @@ function inferClubObjective(club: Club, leagueTier: number): ClubSeasonObjective
   return 'permanencia';
 }
 
-function inferFinancialStatus(club: Club): ClubFinancialStatus {
+function inferFinancialStatus(
+  club: Club,
+  snapshot?: ClubFinancialSnapshot | null,
+): ClubFinancialStatus {
+  if (snapshot) {
+    if (snapshot.financialHealth === 'critica') return 'crise';
+    if (snapshot.financialHealth === 'pressionada') return 'atencao';
+    return 'saudavel';
+  }
   const wageBuffer = Math.max(200_000, club.wageBudget * 4);
   if (club.balance < 0) return 'crise';
   if (club.balance < wageBuffer) return 'atencao';
@@ -1522,6 +1532,8 @@ export function advanceLivingUniverseRound(
 
   // 2. Evaluate all 92 clubs in O(92) for sporting, financial, and managerial events
   const clubIds = Object.keys(nextClubs).sort();
+  const financialSnapshots = computeAllClubsFinancialSnapshots(state);
+
   for (const clubId of clubIds) {
     const club = nextClubs[clubId];
     const isUserClub = clubId === state.userClubId;
@@ -1550,8 +1562,9 @@ export function advanceLivingUniverseRound(
       }
     }
 
-    // Financial state refresh
-    const nextFinStatus = inferFinancialStatus(club);
+    // Financial state refresh grounded in real club financial snapshot
+    const finSnap = financialSnapshots[clubId];
+    const nextFinStatus = inferFinancialStatus(club, finSnap);
     const finStatusWorsened =
       (cs.financialStatus === 'saudavel' && nextFinStatus !== 'saudavel') ||
       (cs.financialStatus === 'atencao' && nextFinStatus === 'crise');
@@ -1567,11 +1580,15 @@ export function advanceLivingUniverseRound(
       cs.lastFinanceAlertSeason = season;
       cs.lastFinanceAlertRound = completedRound;
       cs.boardConfidence = clamp(cs.boardConfidence - 5, 10, 100);
+      const alertReason =
+        club.balance < 0
+          ? `Caixa negativo (${formatMoney(club.balance)}) pressiona gestão financeira`
+          : `Despesas/compromissos críticos frente ao caixa (${formatMoney(club.balance)}) pressionam gestão financeira`;
       const consequences: LivingUniverseConsequence[] = [
         {
           target: 'confianca_diretoria',
           delta: -5,
-          reason: `Caixa negativo (${formatMoney(club.balance)}) pressiona gestão financeira`,
+          reason: alertReason,
         },
       ];
 
