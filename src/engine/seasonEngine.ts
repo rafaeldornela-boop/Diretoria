@@ -910,7 +910,7 @@ export function advanceRoundAndSimulateOthers(
   });
 
 
-  const { updatedClub, updatedTown, updatedOwner, newFinances } =
+  const { updatedClub, updatedClubs, updatedTown, updatedOwner, newFinances } =
     applyWeeklyClubFinancesAndTownLoop(working);
 
   // Global Scout Missions Progress (structured missions run in advanceScoutingMissionsRound;
@@ -1005,10 +1005,7 @@ export function advanceRoundAndSimulateOthers(
   const afterTickBeforeMissions: GameState = {
     ...working,
     currentRound: nextRound,
-    clubs: {
-      ...working.clubs,
-      [updatedClub.id]: updatedClub,
-    },
+    clubs: updatedClubs,
     town: updatedTown,
     owner: updatedOwner,
     scouts: nextScouts,
